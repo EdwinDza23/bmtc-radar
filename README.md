@@ -1,0 +1,38 @@
+# BmtcRadar
+
+An interactive map for finding BMTC bus routes, stops, and currently reported vehicles across Bengaluru. Search by bus number, plan a direct trip between stops, filter buses by service type, and zoom in for route and stop detail. The app does not sell tickets or present schedule predictions as live arrivals.
+
+## Run locally
+
+Use Node.js 24, npm, and Python 3.12 or newer. The browser app uses the bundled network snapshot, so it starts without an API key.
+
+```sh
+npm ci
+npm run dev
+```
+
+If the network snapshot needs a refresh, download the Bengaluru BMTC GTFS archive from the [India GTFS project](https://github.com/reclaimchennai/India_GTFS/tree/main/karnataka/bengaluru), save it as `public/data/bmtc-source.zip`, then run:
+
+```sh
+npm run data:import
+```
+
+The importer writes `public/data/network.json`, a compact route-shape file at `public/data/shapes.json`, and small lazy-loaded pattern shards under `public/data/patterns/`. The source archive is ignored by Git; the derived snapshot is kept with the app so route search works offline.
+
+## Live positions
+
+The browser reads the community-hosted [BMTC GTFS-Realtime vehicle position feed](https://maps.reclaim.city/bengaluru/rt/vehicle_positions.pb). It checks on open and refreshes every 20 seconds while the tab is visible. The map moves markers between reports using reported speed or recent observed movement and shows feed age. It skips position reports older than four minutes. Feed coverage, route mapping, and reported coordinates can be incomplete; an empty result does not mean that no bus is running.
+
+The map includes BMTC, Vajra, Vayu Vajra, Electric, and KSRTC service filters, accessible zoom controls, wheel and pinch zoom, light/dark/system appearance, and an IST map clock. Map time can replay positions observed in the current browser session for up to six hours. The public feed does not publish archived positions or trip schedules, so this is not a historical timetable playback feature.
+
+Static routes, stops, and shapes come from [India GTFS](https://github.com/reclaimchennai/India_GTFS/tree/main/karnataka/bengaluru), which lists the Bengaluru feed under the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/). The feed is assembled from community-maintained BMTC data and can contain missing or inaccurate service details. The live endpoint is also a third-party feed, not a BMTC guarantee.
+
+The base map uses CARTO and OpenStreetMap data and includes their attribution control.
+
+## Technology
+
+- React and TypeScript, built with Vite
+- MapLibre GL for the city map, stop clusters, route shapes, and live bus markers
+- Prebuilt shadcn UI components (the same component source format used by 21st.dev) for map controls, filters, and the time dialog
+- Static GTFS import for route and stop browsing
+- A small browser-side GTFS-Realtime protobuf reader for vehicle positions
