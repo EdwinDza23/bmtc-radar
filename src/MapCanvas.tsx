@@ -97,6 +97,101 @@ function advancePosition(lat: number, lon: number, bearing: number, distance: nu
   return { lat: degrees(nextLatitude), lon: ((degrees(nextLongitude) + 540) % 360) - 180 }
 }
 
+const STOP_CLUSTER_BADGE_ID = 'stop-cluster-badge'
+
+function roundedRectPath(
+  context: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+) {
+  context.beginPath()
+  context.moveTo(x + radius, y)
+  context.lineTo(x + width - radius, y)
+  context.quadraticCurveTo(x + width, y, x + width, y + radius)
+  context.lineTo(x + width, y + height - radius)
+  context.quadraticCurveTo(x + width, y + height, x + width - radius, y + height)
+  context.lineTo(x + radius, y + height)
+  context.quadraticCurveTo(x, y + height, x, y + height - radius)
+  context.lineTo(x, y + radius)
+  context.quadraticCurveTo(x, y, x + radius, y)
+  context.closePath()
+}
+
+function createStopClusterBadge(isDark: boolean): {
+  image: ImageData
+  metadata: {
+    pixelRatio: number
+    sdf: boolean
+    stretchX: [number, number][]
+    stretchY: [number, number][]
+    content: [number, number, number, number]
+  }
+} {
+  const pixelRatio = 2
+  const width = 48
+  const height = 28
+  const canvas = document.createElement('canvas')
+  canvas.width = width * pixelRatio
+  canvas.height = height * pixelRatio
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('Could not render stop cluster badge')
+
+  context.scale(pixelRatio, pixelRatio)
+
+  // Horizontal transit-sign pill (43x22) centered vertically at y=14
+  context.save()
+  context.shadowColor = isDark ? 'rgba(0, 0, 0, 0.52)' : 'rgba(17, 46, 35, 0.22)'
+  context.shadowBlur = 2.6
+  context.shadowOffsetY = 1.1
+  roundedRectPath(context, 2.5, 3, 43, 22, 6.5)
+  context.fillStyle = isDark ? '#132620' : '#fffdf9'
+  context.fill()
+  context.restore()
+
+  roundedRectPath(context, 2.5, 3, 43, 22, 6.5)
+  context.lineWidth = 1.4
+  context.strokeStyle = isDark ? '#45b58d' : '#2d8d6c'
+  context.stroke()
+
+  // Fixed left emerald icon chip (18x18) holding the bus-stop signpost glyph
+  const chipColor = isDark ? '#1e7a5d' : '#168567'
+  roundedRectPath(context, 4.5, 5, 18, 18, 4.5)
+  context.fillStyle = chipColor
+  context.fill()
+
+  // Bus-stop signpost: sign head with mini front-bus emblem, pole, and curb base
+  context.fillStyle = '#ffffff'
+  roundedRectPath(context, 9.2, 6.8, 8.6, 7.6, 1.9)
+  context.fill()
+
+  context.fillStyle = chipColor
+  roundedRectPath(context, 10.5, 8.1, 6.0, 2.6, 0.6)
+  context.fill()
+  context.beginPath()
+  context.arc(11.4, 12.6, 0.72, 0, Math.PI * 2)
+  context.arc(15.6, 12.6, 0.72, 0, Math.PI * 2)
+  context.fill()
+
+  context.fillStyle = '#ffffff'
+  context.fillRect(12.75, 14.3, 1.5, 4.6)
+  roundedRectPath(context, 10.5, 18.5, 6.0, 1.3, 0.65)
+  context.fill()
+
+  return {
+    image: context.getImageData(0, 0, canvas.width, canvas.height),
+    metadata: {
+      pixelRatio,
+      sdf: false,
+      stretchX: [[52, 76]],
+      stretchY: [[14, 42]],
+      content: [52, 14, 78, 42],
+    },
+  }
+}
+
 async function loadVectorMarker(name: string): Promise<ImageData> {
   const image = new Image()
   image.src = `/markers/${name}.svg`
@@ -149,6 +244,7 @@ export function MapCanvas({
   >(undefined)
   const callbacks = useRef({ onStop, onVehicle })
   const vehiclesRef = useRef(vehicles)
+  const syncVehiclesRef = useRef<(() => void) | null>(null)
   const motionRef = useRef(new Map<string, VehicleMotion>())
   const trackedVehicleIdRef = useRef(ride?.vehicleId ?? followVehicleId)
   const lastTrackedVehicleRef = useRef<{ id: string; vehicle: Vehicle } | undefined>(undefined)
@@ -169,6 +265,13 @@ export function MapCanvas({
   const [rideLayerState, setRideLayerState] = useState<'idle' | 'loading' | 'ready' | 'error'>(
     'idle',
   )
+  const [stopClusterTooltip, setStopClusterTooltip] = useState<{
+    x: number
+    y: number
+    count: number
+    placement: 'top' | 'bottom'
+  } | null>(null)
+  const hoveredStopClusterId = useRef<number | null>(null)
   const routesById = useMemo(() => new Map(routes.map((route) => [route.id, route])), [routes])
   callbacks.current = { onStop, onVehicle }
   vehiclesRef.current = vehicles
@@ -211,6 +314,7 @@ export function MapCanvas({
     })
 
     map.on('load', async () => {
+      const isDark = mapTheme === 'dark'
       map.addSource('stops', {
         type: 'geojson',
         data: empty,
@@ -233,7 +337,7 @@ export function MapCanvas({
         source: 'active-route',
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
-          'line-color': '#fffdf9',
+          'line-color': isDark ? '#0e1714' : '#fffdf9',
           'line-width': 9,
           'line-opacity': 0.9,
         },
@@ -244,33 +348,31 @@ export function MapCanvas({
         source: 'active-route',
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
-          'line-color': '#168567',
+          'line-color': isDark ? '#28c495' : '#168567',
           'line-width': 5,
           'line-opacity': 0.94,
         },
       })
+      const stopBadge = createStopClusterBadge(isDark)
+      if (!map.hasImage(STOP_CLUSTER_BADGE_ID)) {
+        map.addImage(STOP_CLUSTER_BADGE_ID, stopBadge.image, stopBadge.metadata)
+      }
       map.addLayer({
         id: 'stop-clusters',
-        type: 'circle',
-        source: 'stops',
-        filter: ['has', 'point_count'],
-        paint: {
-          'circle-color': '#e0eee7',
-          'circle-stroke-color': '#ffffff',
-          'circle-stroke-width': 2,
-          'circle-radius': ['step', ['get', 'point_count'], 15, 10, 18, 30, 22],
-        },
-      })
-      map.addLayer({
-        id: 'stop-cluster-count',
         type: 'symbol',
         source: 'stops',
         filter: ['has', 'point_count'],
         layout: {
+          'icon-image': STOP_CLUSTER_BADGE_ID,
+          'icon-text-fit': 'both',
+          'icon-allow-overlap': false,
           'text-field': ['get', 'point_count_abbreviated'],
-          'text-size': 11,
+          'text-size': 11.5,
+          'text-allow-overlap': false,
         },
-        paint: { 'text-color': '#174a3b' },
+        paint: {
+          'text-color': isDark ? '#d8f8eb' : '#144c3c',
+        },
       })
       map.addLayer({
         id: 'stop-dots',
@@ -279,8 +381,8 @@ export function MapCanvas({
         filter: ['!', ['has', 'point_count']],
         paint: {
           'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 2, 13, 4, 17, 6],
-          'circle-color': '#fffdf9',
-          'circle-stroke-color': '#558d77',
+          'circle-color': isDark ? '#13241e' : '#fffdf9',
+          'circle-stroke-color': isDark ? '#4fc49c' : '#558d77',
           'circle-stroke-width': 1.4,
         },
       })
@@ -300,9 +402,9 @@ export function MapCanvas({
           'text-max-width': 10,
         },
         paint: {
-          'text-color': '#345447',
-          'text-halo-color': '#fffdf9',
-          'text-halo-width': 1.2,
+          'text-color': isDark ? '#cde5da' : '#345447',
+          'text-halo-color': isDark ? '#0e1714' : '#fffdf9',
+          'text-halo-width': 1.4,
         },
       })
       map.addLayer({
@@ -311,8 +413,8 @@ export function MapCanvas({
         source: 'vehicles',
         filter: ['has', 'point_count'],
         paint: {
-          'circle-color': '#dcecf4',
-          'circle-stroke-color': '#fffdf9',
+          'circle-color': isDark ? '#1a2e3d' : '#dcecf4',
+          'circle-stroke-color': isDark ? '#488db8' : '#fffdf9',
           'circle-stroke-width': 2,
           'circle-radius': ['step', ['get', 'point_count'], 15, 10, 18, 30, 22],
         },
@@ -327,7 +429,7 @@ export function MapCanvas({
           'text-size': 11,
           'text-allow-overlap': true,
         },
-        paint: { 'text-color': '#15506e' },
+        paint: { 'text-color': isDark ? '#c6e5f7' : '#15506e' },
       })
       let vehicleLayerId = 'vehicle-icons'
       try {
@@ -405,9 +507,15 @@ export function MapCanvas({
         },
       })
 
+      const clearStopClusterTooltip = () => {
+        if (hoveredStopClusterId.current === null) return
+        hoveredStopClusterId.current = null
+        setStopClusterTooltip(null)
+      }
       map.on('click', 'stop-clusters', (event) => {
         const feature = event.features?.[0]
         if (!feature) return
+        clearStopClusterTooltip()
         const source = map.getSource('stops') as GeoJSONSource
         const clusterId = Number(feature.properties?.cluster_id)
         void source.getClusterExpansionZoom(clusterId).then((zoom) => {
@@ -415,6 +523,25 @@ export function MapCanvas({
           map.easeTo({ center: coordinates, zoom })
         })
       })
+      map.on('mousemove', 'stop-clusters', (event) => {
+        const feature = event.features?.[0]
+        if (!feature) {
+          clearStopClusterTooltip()
+          return
+        }
+        const clusterId = Number(feature.properties?.cluster_id)
+        const count = Number(feature.properties?.point_count ?? 0)
+        if (!count || hoveredStopClusterId.current === clusterId) return
+        hoveredStopClusterId.current = clusterId
+        const coordinates = (feature.geometry as Point).coordinates as [number, number]
+        const projected = map.project(coordinates)
+        const canvasWidth = map.getCanvas().clientWidth
+        const x = Math.max(98, Math.min(canvasWidth - 98, projected.x))
+        const placement = projected.y < 72 ? 'bottom' : 'top'
+        setStopClusterTooltip({ x, y: projected.y, count, placement })
+      })
+      map.on('mouseleave', 'stop-clusters', clearStopClusterTooltip)
+      map.on('movestart', clearStopClusterTooltip)
       map.on('click', 'stop-dots', (event) => {
         const stopId = String(event.features?.[0]?.properties?.stopId ?? '')
         if (stopId) callbacks.current.onStop(stopId)
@@ -453,6 +580,8 @@ export function MapCanvas({
     })
 
     return () => {
+      hoveredStopClusterId.current = null
+      setStopClusterTooltip(null)
       map.remove()
       mapRef.current = null
     }
@@ -811,14 +940,21 @@ export function MapCanvas({
         })),
       )
     }
+    syncVehiclesRef.current = update
     update()
     const timer = window.setInterval(update, 750)
     document.addEventListener('visibilitychange', update)
     return () => {
+      syncVehiclesRef.current = null
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', update)
     }
   }, [ready, routesById])
+
+  useEffect(() => {
+    if (!ready) return
+    syncVehiclesRef.current?.()
+  }, [ready, vehicles])
 
   useEffect(() => {
     if (!ready || !mapRef.current) return
@@ -908,6 +1044,20 @@ export function MapCanvas({
       aria-label="Interactive map of Bengaluru bus stops and live buses"
     >
       <div className="map-host" ref={container} />
+      {!ride && stopClusterTooltip && (
+        <div
+          className={`stop-cluster-tooltip is-${stopClusterTooltip.placement}`}
+          style={{ left: stopClusterTooltip.x, top: stopClusterTooltip.y }}
+          role="tooltip"
+        >
+          <strong>
+            {stopClusterTooltip.count.toLocaleString()}{' '}
+            {stopClusterTooltip.count === 1 ? 'bus stop' : 'bus stops'}
+          </strong>
+          <span aria-hidden="true">·</span>
+          <span>Click to zoom</span>
+        </div>
+      )}
       {ride && rideLayerState === 'loading' && (
         <div className="ride-model-status" role="status">
           Loading 3D bus…

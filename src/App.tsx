@@ -279,9 +279,7 @@ function App() {
   const [mapTime, setMapTime] = useState<number | null>(null)
   const [playbackRate, setPlaybackRate] = useState(0)
   const [timeDialogOpen, setTimeDialogOpen] = useState(false)
-  const [activeServices, setActiveServices] = useState<ServiceType[]>(
-    serviceTypes.map(({ id }) => id),
-  )
+  const [activeServices, setActiveServices] = useState<ServiceType[]>([])
   const [showResults, setShowResults] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [originQuery, setOriginQuery] = useState('')
@@ -405,9 +403,11 @@ function App() {
   }, [mapTime, vehicles])
   const filteredMapVehicles = useMemo(
     () =>
-      mapVehicles.filter((vehicle) =>
-        activeServices.includes(serviceTypeFor(vehicle, routeMap.get(vehicle.routeId))),
-      ),
+      activeServices.length === 0
+        ? mapVehicles
+        : mapVehicles.filter((vehicle) =>
+            activeServices.includes(serviceTypeFor(vehicle, routeMap.get(vehicle.routeId))),
+          ),
     [activeServices, mapVehicles, routeMap],
   )
   const trackedMapVehicleId = rideVehicleId || followVehicleId || selectedVehicleId
@@ -1501,15 +1501,6 @@ function App() {
       </div>
 
       <div className="service-filter" role="group" aria-label="Filter buses by service type">
-        <Button
-          variant={activeServices.length === serviceTypes.length ? 'default' : 'outline'}
-          size="sm"
-          className="service-filter-all"
-          onClick={() => setActiveServices(serviceTypes.map(({ id }) => id))}
-          aria-pressed={activeServices.length === serviceTypes.length}
-        >
-          All
-        </Button>
         <ToggleGroup
           type="multiple"
           value={activeServices}
