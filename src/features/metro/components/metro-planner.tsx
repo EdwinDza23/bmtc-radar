@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Clock3,
   Info,
+  LocateFixed,
   MapPin,
   RefreshCw,
   Route as RouteIcon,
@@ -24,6 +25,7 @@ import {
   type MetroJourneyOption,
   type MetroRouteSearchResult,
 } from '../metro-routing'
+import type { MetroTrackingState } from '../metro-tracking'
 import type { GtfsFaresSnapshot, MetroFareCatalog } from '../metro-fare.types'
 import type {
   MetroLine,
@@ -32,6 +34,7 @@ import type {
   MetroStation,
 } from '../metro.types'
 import { MetroFarePanel } from './metro-fare-panel'
+import { MetroFollowPanel } from './metro-follow-panel'
 
 type Props = {
   network: MetroNetworkSnapshot
@@ -49,6 +52,11 @@ type Props = {
   departureTimeSec: number | null
   fareCategory: string
   passengerCount: number
+  followActive: boolean
+  trackingState?: MetroTrackingState
+  trackingPaused: boolean
+  playbackSpeed: 1 | 2 | 4
+  webglFallbackNotice?: string
   onOriginChange: (stationId: string) => void
   onDestinationChange: (stationId: string) => void
   onSwapStations: () => void
@@ -56,6 +64,12 @@ type Props = {
   onDepartureTimeSecChange: (timeSec: number | null) => void
   onFareCategoryChange: (code: string) => void
   onPassengerCountChange: (count: number) => void
+  onToggleFollow: () => void
+  onStartRide3D: () => void
+  onTogglePauseFollow: () => void
+  onPlaybackSpeedChange: (speed: 1 | 2 | 4) => void
+  onSeekTracking: (timeSec: number) => void
+  onRestartTracking: () => void
   onInspectStation: (stationId: string) => void
   onRetrySchedules: () => void
   onRetryFares: () => void
@@ -242,6 +256,11 @@ export function MetroPlanner({
   departureTimeSec,
   fareCategory,
   passengerCount,
+  followActive,
+  trackingState,
+  trackingPaused,
+  playbackSpeed,
+  webglFallbackNotice,
   onOriginChange,
   onDestinationChange,
   onSwapStations,
@@ -249,6 +268,12 @@ export function MetroPlanner({
   onDepartureTimeSecChange,
   onFareCategoryChange,
   onPassengerCountChange,
+  onToggleFollow,
+  onStartRide3D,
+  onTogglePauseFollow,
+  onPlaybackSpeedChange,
+  onSeekTracking,
+  onRestartTracking,
   onInspectStation,
   onRetrySchedules,
   onRetryFares,
@@ -612,6 +637,40 @@ export function MetroPlanner({
             <Info size={13} />
             <span>{activeJourney.serviceNote}</span>
           </div>
+
+          <div className="vehicle-actions metro-journey-actions">
+            <button
+              type="button"
+              className={`secondary-button${followActive ? ' is-active' : ''}`}
+              onClick={onToggleFollow}
+              aria-pressed={followActive}
+            >
+              <LocateFixed size={15} />
+              {followActive ? 'Stop following' : 'Follow journey'}
+            </button>
+            <button type="button" className="primary-button" onClick={onStartRide3D}>
+              <TrainFront size={16} /> Ride in 3D
+            </button>
+          </div>
+
+          {followActive && trackingState && (
+            <MetroFollowPanel
+              journey={activeJourney}
+              tracking={trackingState}
+              linesById={linesById}
+              stationsById={stationsById}
+              paused={trackingPaused}
+              playbackSpeed={playbackSpeed}
+              webglFallbackNotice={webglFallbackNotice}
+              onTogglePause={onTogglePauseFollow}
+              onPlaybackSpeed={onPlaybackSpeedChange}
+              onSeek={onSeekTracking}
+              onRestart={onRestartTracking}
+              onStartRide3D={onStartRide3D}
+              onStopFollow={onToggleFollow}
+              onInspectStation={onInspectStation}
+            />
+          )}
 
           <div className="metro-legs-list">
             {activeJourney.legs.map((leg, idx) => {
