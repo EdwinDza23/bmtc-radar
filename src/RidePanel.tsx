@@ -13,9 +13,10 @@ import {
 import { Button } from './components/ui/button'
 import { Slider } from './components/ui/slider'
 import { ToggleGroup, ToggleGroupItem } from './components/ui/toggle-group'
+import type { RideCamera } from './core/tracking'
 import type { Vehicle } from './types'
 
-export type RideCamera = 'chase' | 'front' | 'orbit'
+export type { RideCamera }
 
 type Props = {
   vehicle?: Vehicle

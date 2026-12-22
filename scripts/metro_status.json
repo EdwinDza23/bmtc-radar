@@ -1,0 +1,35 @@
+{
+  "verifiedAt": "2026-12-22",
+  "source": "BMRCL Official",
+  "sourceUrl": "https://english.bmrc.co.in/",
+  "lines": {
+    "purple": {
+      "status": "OPERATIONAL",
+      "operationalNote": "Whitefield (Kadugodi) to Challaghatta corridor is operational.",
+      "source": "BMRCL Official",
+      "sourceUrl": "https://english.bmrc.co.in/",
+      "lastVerifiedAt": "2026-12-22"
+    },
+    "green": {
+      "status": "OPERATIONAL",
+      "operationalNote": "Madavara to Silk Institute corridor is operational.",
+      "source": "BMRCL Official",
+      "sourceUrl": "https://english.bmrc.co.in/",
+      "lastVerifiedAt": "2026-12-22"
+    },
+    "yellow": {
+      "status": "OPERATIONAL",
+      "operationalNote": "Rashtreeya Vidyalaya Road to Delta Electronics Bommasandra corridor is operational.",
+      "source": "BMRCL Official",
+      "sourceUrl": "https://english.bmrc.co.in/",
+      "lastVerifiedAt": "2026-12-22"
+    },
+    "pink": {
+      "status": "PARTIALLY_OPERATIONAL",
+      "operationalNote": "Only the operational elevated section (Kalena Agrahara to Tavarekere / SG Palya) is available for journeys; the underground section is not yet operational.",
+      "source": "BMRCL Official",
+      "sourceUrl": "https://english.bmrc.co.in/",
+      "lastVerifiedAt": "2026-12-22"
+    }
+  }
+}

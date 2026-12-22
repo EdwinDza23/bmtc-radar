@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "source": "BMRCL Official",
+  "sourceUrl": "https://english.bmrc.co.in/",
+  "lastVerifiedAt": "2026-12-22",
+  "lines": [
+    {
+      "id": "blue",
+      "name": "Blue Line (Phase 2A & 2B)",
+      "shortName": "B",
+      "color": "#0072CE",
+      "textColor": "#FFFFFF",
+      "status": "UNDER_CONSTRUCTION",
+      "operationalNote": "Central Silk Board – KR Puram – Kempegowda International Airport corridor is under construction.",
+      "corridor": "Central Silk Board – KR Puram – Kempegowda International Airport",
+      "verifiedStationCount": null,
+      "expectedOpening": null,
+      "coordinates": null,
+      "stations": [],
+      "isVisible": true,
+      "isJourneyEnabled": false,
+      "source": "BMRCL Official",
+      "sourceUrl": "https://english.bmrc.co.in/",
+      "lastVerifiedAt": "2026-12-22"
+    },
+    {
+      "id": "orange",
+      "name": "Orange Line (Phase 3)",
+      "shortName": "O",
+      "color": "#E67E22",
+      "textColor": "#000000",
+      "status": "APPROVED_PLANNED",
+      "operationalNote": "Phase 3 approved corridors along Outer Ring Road West and Magadi Road.",
+      "corridor": "JP Nagar 4th Phase – Kempapura / Hosahalli – Kadabagere",
+      "verifiedStationCount": null,
+      "expectedOpening": null,
+      "coordinates": null,
+      "stations": [],
+      "isVisible": true,
+      "isJourneyEnabled": false,
+      "source": "BMRCL Official",
+      "sourceUrl": "https://english.bmrc.co.in/",
+      "lastVerifiedAt": "2026-12-22"
+    },
+    {
+      "id": "red",
+      "name": "Red Line (Phase 3A)",
+      "shortName": "R",
+      "color": "#D64545",
+      "textColor": "#FFFFFF",
+      "status": "PROPOSED",
+      "operationalNote": "Hebbal – Sarjapura corridor is proposed and awaiting final sanction.",
+      "corridor": "Hebbal – Sarjapura",
+      "verifiedStationCount": null,
+      "expectedOpening": null,
+      "coordinates": null,
+      "stations": [],
+      "isVisible": true,
+      "isJourneyEnabled": false,
+      "source": "BMRCL Official",
+      "sourceUrl": "https://english.bmrc.co.in/",
+      "lastVerifiedAt": "2026-12-22"
+    }
+  ],
+  "segments": [
+    {
+      "id": "pink-underground",
+      "lineId": "pink",
+      "name": "Pink Line — Underground section",
+      "corridor": "Dairy Circle – Nagawara",
+      "status": "UNDER_CONSTRUCTION",
+      "coordinates": null,
+      "isVisible": true,
+      "isJourneyEnabled": false,
+      "source": "BMRCL Official",
+      "sourceUrl": "https://english.bmrc.co.in/",
+      "lastVerifiedAt": "2026-12-22"
+    }
+  ]
+}

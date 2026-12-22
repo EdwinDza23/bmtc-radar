@@ -11,7 +11,11 @@
     "dev": "vite",
     "build": "npm run typecheck && vite build",
     "typecheck": "tsc --noEmit",
+    "test": "node --test tests/unit/*.test.ts",
+    "test:e2e": "node tests/e2e/bmtc-baseline.mjs",
+    "test:e2e:metro": "node tests/e2e/metro-phase2.mjs",
     "data:import": "python scripts/import_gtfs.py",
+    "data:import:metro": "python scripts/import_metro_gtfs.py",
     "preview": "vite preview",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\" vite.config.ts",
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\" vite.config.ts"

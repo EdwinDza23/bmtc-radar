@@ -21,3 +21,7 @@ For data, this app uses the community-hosted GTFS-Realtime feed above and the st
 ## Base map
 
 The visual basemap is provided by CARTO using OpenStreetMap data. The MapLibre attribution control stays visible on the map.
+
+## Namma Metro network and status
+
+Operational Bengaluru Metro lines, stations, interchanges, and shapes are imported from the `india_gtfs` Bengaluru Metro feed (`karnataka/bengaluru/metro.zip`) and validated against `scripts/metro_status.json` (`BMRCL Official`). Planned and future corridors (`public/data/metro/planned-network.json`) are stored separately from GTFS operational data and carry source attribution and verification dates without fabricated coordinates, station counts, or opening dates.

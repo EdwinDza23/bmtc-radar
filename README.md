@@ -19,6 +19,18 @@ npm run data:import
 
 The importer writes `public/data/network.json`, a compact route-shape file at `public/data/shapes.json`, and small lazy-loaded pattern shards under `public/data/patterns/`. The source archive is ignored by Git; the derived snapshot is kept with the app so route search works offline.
 
+### Metro GTFS and planned network data
+
+Place the Bengaluru Metro GTFS archive at `public/data/metro-source.zip` (ignored by Git) and run:
+
+```sh
+npm run data:import:metro
+```
+
+The Metro importer (`scripts/import_metro_gtfs.py`) validates required and optional GTFS tables, consolidates interchange stations, verifies line operational status against `scripts/metro_status.json`, and atomically writes `network.json`, `shapes.json`, `schedules.json`, `fares-gtfs.json`, and `validation-report.json` under `public/data/metro/`.
+
+Verified official future/planned corridor metadata (without fabricated coordinates or opening dates) is kept separately in `public/data/metro/planned-network.json`. Switching between **BMTC Bus** and **Namma Metro** clears incompatible mode state, cancels stale asynchronous requests, and removes Metro MapLibre sources and layers when returning to BMTC.
+
 ## Live positions
 
 The browser reads the community-hosted [BMTC GTFS-Realtime vehicle position feed](https://maps.reclaim.city/bengaluru/rt/vehicle_positions.pb). It checks on open and refreshes every 20 seconds while the tab is visible. The map moves markers between reports using reported speed or recent observed movement and shows feed age. It skips position reports older than four minutes. Feed coverage, route mapping, and reported coordinates can be incomplete; an empty result does not mean that no bus is running.

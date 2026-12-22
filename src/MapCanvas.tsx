@@ -3,11 +3,47 @@ import * as maplibregl from 'maplibre-gl'
 import type { GeoJSONSource, Map as MapInstance } from 'maplibre-gl'
 import type { FeatureCollection, Point } from 'geojson'
 import type { Route, Stop, Vehicle } from './types'
+import type { RideCamera } from './core/tracking'
+import type { TransportMode } from './core/transport-mode'
+import { decodePolyline } from './core/polyline'
+import type {
+  MetroLine,
+  MetroLineSegment,
+  MetroNetworkFilterCategory,
+  MetroShapesMap,
+  MetroStation,
+} from './features/metro/metro.types'
+import {
+  METRO_INTERACTIVE_LINE_LAYERS,
+  METRO_INTERACTIVE_STATION_LAYERS,
+  buildMetroLinesGeoJson,
+  buildMetroSelectedLineGeoJson,
+  buildMetroStationsGeoJson,
+  ensureMetroLayers,
+  getMetroLinesBounds,
+  removeMetroLayersAndSources,
+  updateMetroLayerData,
+} from './features/metro/metro-map-layers'
 import { vehicleMarker } from './vehicleMarkers'
 import { Button } from './components/ui/button'
 import { Compass, House, LocateFixed, Minus, Plus } from 'lucide-react'
 
+export { decodePolyline }
+
+type MetroMapProps = {
+  lines: MetroLine[]
+  stations: MetroStation[]
+  segments: MetroLineSegment[]
+  shapes: MetroShapesMap
+  activeFilters: MetroNetworkFilterCategory[]
+  selectedLineId: string
+  selectedStationId: string
+  onSelectLine: (lineId: string) => void
+  onSelectStation: (stationId: string) => void
+}
+
 type Props = {
+  mode?: TransportMode
   routes: Route[]
   stops: Stop[]
   vehicles: Vehicle[]
@@ -15,6 +51,7 @@ type Props = {
   focusedStop?: Stop
   onStop: (stopId: string) => void
   onVehicle: (vehicleId: string) => void
+  metro?: MetroMapProps
   locateRequest: number
   location?: { lat: number; lon: number }
   onLocate: (position: { lat: number; lon: number } | undefined) => void
@@ -22,9 +59,21 @@ type Props = {
   sidebarCollapsed: boolean
   mapTheme: 'light' | 'dark'
   followVehicleId?: string
-  ride?: { vehicleId: string; camera: 'chase' | 'front' | 'orbit' }
+  ride?: { vehicleId: string; camera: RideCamera }
   mapTimestamp?: number | null
 }
+
+const BMTC_LAYER_IDS = [
+  'route-casing',
+  'route-line',
+  'stop-clusters',
+  'stop-dots',
+  'stop-labels',
+  'vehicle-clusters',
+  'vehicle-cluster-count',
+  'vehicle-icons',
+  'vehicle-fallback-dots',
+] as const
 
 const empty: FeatureCollection = { type: 'FeatureCollection', features: [] }
 
@@ -220,6 +269,7 @@ function pointCollection<T extends { id: string; lat: number; lon: number }>(
 }
 
 export function MapCanvas({
+  mode = 'bmtc',
   routes,
   stops,
   vehicles,
@@ -227,6 +277,7 @@ export function MapCanvas({
   focusedStop,
   onStop,
   onVehicle,
+  metro,
   locateRequest,
   location,
   onLocate,
@@ -243,6 +294,11 @@ export function MapCanvas({
     { center: [number, number]; zoom: number; bearing: number; pitch: number } | undefined
   >(undefined)
   const callbacks = useRef({ onStop, onVehicle })
+  const modeRef = useRef<TransportMode>(mode)
+  const metroCallbacksRef = useRef({
+    onSelectLine: metro?.onSelectLine,
+    onSelectStation: metro?.onSelectStation,
+  })
   const vehiclesRef = useRef(vehicles)
   const syncVehiclesRef = useRef<(() => void) | null>(null)
   const motionRef = useRef(new Map<string, VehicleMotion>())
@@ -271,9 +327,24 @@ export function MapCanvas({
     count: number
     placement: 'top' | 'bottom'
   } | null>(null)
+  const [metroStationTooltip, setMetroStationTooltip] = useState<{
+    x: number
+    y: number
+    name: string
+    isInterchange: boolean
+    lines: string
+  } | null>(null)
   const hoveredStopClusterId = useRef<number | null>(null)
+  const loadedMapRef = useRef<MapInstance | null>(null)
+  const lastFocusedMetroLineRef = useRef('')
+  const lastFocusedMetroStationRef = useRef('')
   const routesById = useMemo(() => new Map(routes.map((route) => [route.id, route])), [routes])
   callbacks.current = { onStop, onVehicle }
+  modeRef.current = mode
+  metroCallbacksRef.current = {
+    onSelectLine: metro?.onSelectLine,
+    onSelectStation: metro?.onSelectStation,
+  }
   vehiclesRef.current = vehicles
   rideRef.current = ride
   trackedVehicleIdRef.current = ride?.vehicleId ?? followVehicleId
@@ -513,6 +584,7 @@ export function MapCanvas({
         setStopClusterTooltip(null)
       }
       map.on('click', 'stop-clusters', (event) => {
+        if (modeRef.current !== 'bmtc') return
         const feature = event.features?.[0]
         if (!feature) return
         clearStopClusterTooltip()
@@ -524,6 +596,10 @@ export function MapCanvas({
         })
       })
       map.on('mousemove', 'stop-clusters', (event) => {
+        if (modeRef.current !== 'bmtc') {
+          clearStopClusterTooltip()
+          return
+        }
         const feature = event.features?.[0]
         if (!feature) {
           clearStopClusterTooltip()
@@ -541,12 +617,17 @@ export function MapCanvas({
         setStopClusterTooltip({ x, y: projected.y, count, placement })
       })
       map.on('mouseleave', 'stop-clusters', clearStopClusterTooltip)
-      map.on('movestart', clearStopClusterTooltip)
+      map.on('movestart', () => {
+        clearStopClusterTooltip()
+        setMetroStationTooltip(null)
+      })
       map.on('click', 'stop-dots', (event) => {
+        if (modeRef.current !== 'bmtc') return
         const stopId = String(event.features?.[0]?.properties?.stopId ?? '')
         if (stopId) callbacks.current.onStop(stopId)
       })
       const expandVehicleCluster = (event: maplibregl.MapLayerMouseEvent) => {
+        if (modeRef.current !== 'bmtc') return
         const feature = event.features?.[0]
         if (!feature) return
         const source = map.getSource('vehicles') as GeoJSONSource
@@ -559,6 +640,7 @@ export function MapCanvas({
       map.on('click', 'vehicle-clusters', expandVehicleCluster)
       map.on('click', 'vehicle-cluster-count', expandVehicleCluster)
       map.on('click', vehicleLayerId, (event) => {
+        if (modeRef.current !== 'bmtc') return
         const vehicleId = String(event.features?.[0]?.properties?.vehicleId ?? '')
         if (vehicleId) callbacks.current.onVehicle(vehicleId)
       })
@@ -570,9 +652,67 @@ export function MapCanvas({
         'vehicle-cluster-count',
         vehicleLayerId,
       ]) {
-        map.on('mouseenter', layer, () => (map.getCanvas().style.cursor = 'pointer'))
-        map.on('mouseleave', layer, () => (map.getCanvas().style.cursor = ''))
+        map.on('mouseenter', layer, () => {
+          if (modeRef.current === 'bmtc') map.getCanvas().style.cursor = 'pointer'
+        })
+        map.on('mouseleave', layer, () => {
+          if (modeRef.current === 'bmtc') map.getCanvas().style.cursor = ''
+        })
       }
+      map.on('click', (event) => {
+        if (modeRef.current !== 'metro') return
+        const stationLayers = METRO_INTERACTIVE_STATION_LAYERS.filter((id) => map.getLayer(id))
+        if (stationLayers.length) {
+          const stationHits = map.queryRenderedFeatures(event.point, {
+            layers: [...stationLayers],
+          })
+          const stationId = String(stationHits[0]?.properties?.stationId ?? '')
+          if (stationId) {
+            metroCallbacksRef.current.onSelectStation?.(stationId)
+            return
+          }
+        }
+        const lineLayers = METRO_INTERACTIVE_LINE_LAYERS.filter((id) => map.getLayer(id))
+        if (lineLayers.length) {
+          const lineHits = map.queryRenderedFeatures(event.point, {
+            layers: [...lineLayers],
+          })
+          const lineId = String(lineHits[0]?.properties?.lineId ?? '')
+          if (lineId) {
+            metroCallbacksRef.current.onSelectLine?.(lineId)
+          }
+        }
+      })
+      map.on('mousemove', (event) => {
+        if (modeRef.current !== 'metro') return
+        const stationLayers = METRO_INTERACTIVE_STATION_LAYERS.filter((id) => map.getLayer(id))
+        const lineLayers = METRO_INTERACTIVE_LINE_LAYERS.filter((id) => map.getLayer(id))
+        const stationHits = stationLayers.length
+          ? map.queryRenderedFeatures(event.point, { layers: [...stationLayers] })
+          : []
+        if (stationHits[0]?.properties?.stationId) {
+          map.getCanvas().style.cursor = 'pointer'
+          const props = stationHits[0].properties
+          const coords = (stationHits[0].geometry as Point).coordinates as [number, number]
+          const projected = map.project(coords)
+          const canvasWidth = map.getCanvas().clientWidth
+          setMetroStationTooltip({
+            x: Math.max(100, Math.min(canvasWidth - 100, projected.x)),
+            y: projected.y,
+            name: String(props.name ?? ''),
+            isInterchange: Boolean(props.isInterchange),
+            lines: String(props.lineShortNames ?? ''),
+          })
+          return
+        }
+        setMetroStationTooltip(null)
+        const lineHits = lineLayers.length
+          ? map.queryRenderedFeatures(event.point, { layers: [...lineLayers] })
+          : []
+        map.getCanvas().style.cursor = lineHits.length ? 'pointer' : ''
+      })
+      map.on('mouseout', () => setMetroStationTooltip(null))
+      loadedMapRef.current = map
       setReady(true)
     })
     map.on('error', (event) => {
@@ -580,6 +720,7 @@ export function MapCanvas({
     })
 
     return () => {
+      loadedMapRef.current = null
       hoveredStopClusterId.current = null
       setStopClusterTooltip(null)
       map.remove()
@@ -833,16 +974,109 @@ export function MapCanvas({
   }, [followVehicleId, ready, ride?.camera, ride?.vehicleId])
 
   useEffect(() => {
+    const map = mapRef.current
+    if (!ready || !map || loadedMapRef.current !== map) return
+    const isDark = mapTheme === 'dark'
+    if (mode === 'metro') {
+      for (const id of BMTC_LAYER_IDS) {
+        if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', 'none')
+      }
+      hoveredStopClusterId.current = null
+      setStopClusterTooltip(null)
+      ensureMetroLayers(map, isDark)
+    } else {
+      setMetroStationTooltip(null)
+      lastFocusedMetroLineRef.current = ''
+      lastFocusedMetroStationRef.current = ''
+      removeMetroLayersAndSources(map)
+      for (const id of BMTC_LAYER_IDS) {
+        if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', 'visible')
+      }
+    }
+  }, [mapTheme, mode, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!ready || !map || loadedMapRef.current !== map || mode !== 'metro' || !metro) return
+    ensureMetroLayers(map, mapTheme === 'dark')
+    const linesById = new Map(metro.lines.map((item) => [item.id, item]))
+    updateMetroLayerData(map, {
+      lines: buildMetroLinesGeoJson(
+        metro.lines,
+        metro.shapes,
+        metro.activeFilters,
+        metro.selectedLineId,
+      ),
+      selectedLine: buildMetroSelectedLineGeoJson(metro.lines, metro.shapes, metro.selectedLineId),
+      stations: buildMetroStationsGeoJson(
+        metro.stations,
+        linesById,
+        metro.activeFilters,
+        metro.selectedStationId,
+        metro.selectedLineId,
+        metro.segments,
+      ),
+    })
+  }, [mapTheme, metro, mode, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!ready || !map || mode !== 'metro' || !metro) return
+    if (!metro.selectedStationId) {
+      lastFocusedMetroStationRef.current = ''
+      return
+    }
+    if (lastFocusedMetroStationRef.current === metro.selectedStationId) return
+    const station = metro.stations.find((item) => item.id === metro.selectedStationId)
+    if (!station) return
+    lastFocusedMetroStationRef.current = metro.selectedStationId
+    map.flyTo({
+      center: [station.lon, station.lat],
+      zoom: Math.max(map.getZoom(), 14.2),
+      padding: mapPadding(map, sidebarCollapsed),
+      duration: 700,
+    })
+  }, [metro?.selectedStationId, metro?.stations, mode, ready, sidebarCollapsed])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!ready || !map || mode !== 'metro' || !metro) return
+    if (!metro.selectedLineId) {
+      lastFocusedMetroLineRef.current = ''
+      return
+    }
+    if (metro.selectedStationId || lastFocusedMetroLineRef.current === metro.selectedLineId) return
+    lastFocusedMetroLineRef.current = metro.selectedLineId
+    const bounds = getMetroLinesBounds(metro.lines, metro.shapes, metro.selectedLineId)
+    if (!bounds) return
+    map.fitBounds(bounds, {
+      padding: mapPadding(map, sidebarCollapsed),
+      maxZoom: 13.5,
+      duration: 750,
+    })
+  }, [
+    metro?.lines,
+    metro?.selectedLineId,
+    metro?.selectedStationId,
+    metro?.shapes,
+    mode,
+    ready,
+    sidebarCollapsed,
+  ])
+
+  useEffect(() => {
     if (!ready || !mapRef.current) return
     const source = mapRef.current.getSource('stops') as GeoJSONSource | undefined
     source?.setData(
-      pointCollection(stops, (stop) => ({
-        stopId: stop.id,
-        stopName: stop.name,
-        routeCount: stop.routes.length,
-      })),
+      mode === 'bmtc'
+        ? pointCollection(stops, (stop) => ({
+            stopId: stop.id,
+            stopName: stop.name,
+            routeCount: stop.routes.length,
+          }))
+        : empty,
     )
-  }, [ready, stops])
+  }, [mode, ready, stops])
 
   useEffect(() => {
     if (!ready) return
@@ -883,6 +1117,12 @@ export function MapCanvas({
 
   useEffect(() => {
     if (!ready) return
+    if (mode !== 'bmtc') {
+      const source = mapRef.current?.getSource('vehicles') as GeoJSONSource | undefined
+      source?.setData(empty)
+      syncVehiclesRef.current = null
+      return
+    }
     const update = () => {
       if (document.visibilityState !== 'visible') return
       const now =
@@ -949,7 +1189,7 @@ export function MapCanvas({
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', update)
     }
-  }, [ready, routesById])
+  }, [mode, ready, routesById])
 
   useEffect(() => {
     if (!ready) return
@@ -959,7 +1199,7 @@ export function MapCanvas({
   useEffect(() => {
     if (!ready || !mapRef.current) return
     const source = mapRef.current.getSource('active-route') as GeoJSONSource | undefined
-    if (!line || line.length < 2) {
+    if (mode !== 'bmtc' || !line || line.length < 2) {
       source?.setData(empty)
       return
     }
@@ -981,17 +1221,17 @@ export function MapCanvas({
       maxZoom: 13.7,
       duration: 800,
     })
-  }, [line, ready, sidebarCollapsed])
+  }, [line, mode, ready, sidebarCollapsed])
 
   useEffect(() => {
-    if (!ready || !mapRef.current || !focusedStop) return
+    if (!ready || !mapRef.current || mode !== 'bmtc' || !focusedStop) return
     mapRef.current.flyTo({
       center: [focusedStop.lon, focusedStop.lat],
       zoom: 14.6,
       padding: mapPadding(mapRef.current, sidebarCollapsed),
       duration: 750,
     })
-  }, [focusedStop, ready, sidebarCollapsed])
+  }, [focusedStop, mode, ready, sidebarCollapsed])
 
   useEffect(() => {
     if (!ready || !mapRef.current || !locateRequest) return
@@ -1041,10 +1281,14 @@ export function MapCanvas({
   return (
     <div
       className={`map-canvas${ride ? ' is-riding' : ''}`}
-      aria-label="Interactive map of Bengaluru bus stops and live buses"
+      aria-label={
+        mode === 'metro'
+          ? 'Interactive map of Bengaluru Namma Metro lines and stations'
+          : 'Interactive map of Bengaluru bus stops and live buses'
+      }
     >
       <div className="map-host" ref={container} />
-      {!ride && stopClusterTooltip && (
+      {mode === 'bmtc' && !ride && stopClusterTooltip && (
         <div
           className={`stop-cluster-tooltip is-${stopClusterTooltip.placement}`}
           style={{ left: stopClusterTooltip.x, top: stopClusterTooltip.y }}
@@ -1056,6 +1300,17 @@ export function MapCanvas({
           </strong>
           <span aria-hidden="true">·</span>
           <span>Click to zoom</span>
+        </div>
+      )}
+      {mode === 'metro' && metroStationTooltip && (
+        <div
+          className="stop-cluster-tooltip is-top metro-station-tooltip"
+          style={{ left: metroStationTooltip.x, top: metroStationTooltip.y }}
+          role="tooltip"
+        >
+          <strong>{metroStationTooltip.name}</strong>
+          {metroStationTooltip.isInterchange && <span className="metro-tooltip-badge">⇄</span>}
+          {metroStationTooltip.lines && <span>{metroStationTooltip.lines}</span>}
         </div>
       )}
       {ride && rideLayerState === 'loading' && (
@@ -1097,6 +1352,19 @@ export function MapCanvas({
             onClick={() => {
               const map = mapRef.current
               if (!map) return
+              if (mode === 'metro' && metro) {
+                const metroBounds = getMetroLinesBounds(metro.lines, metro.shapes)
+                if (metroBounds) {
+                  map.fitBounds(metroBounds, {
+                    padding: mapPadding(map, sidebarCollapsed),
+                    maxZoom: 12.8,
+                    duration: 450,
+                  })
+                  return
+                }
+                map.easeTo({ center: [77.5946, 12.9716], zoom: 11, bearing: 0, duration: 450 })
+                return
+              }
               const bounds = new maplibregl.LngLatBounds()
               for (const vehicle of vehicles) bounds.extend([vehicle.lon, vehicle.lat])
               if (vehicles.length) {
@@ -1109,8 +1377,8 @@ export function MapCanvas({
                 map.easeTo({ center: [77.5946, 12.9716], zoom: 11, bearing: 0, duration: 450 })
               }
             }}
-            aria-label="Show all buses"
-            title="Show all buses"
+            aria-label={mode === 'metro' ? 'Show Metro network' : 'Show all buses'}
+            title={mode === 'metro' ? 'Show Metro network' : 'Show all buses'}
           >
             <House />
           </Button>
@@ -1150,29 +1418,4 @@ export function MapCanvas({
       </div>
     </div>
   )
-}
-
-export function decodePolyline(encoded: string): [number, number][] {
-  const coordinates: [number, number][] = []
-  let index = 0
-  let latitude = 0
-  let longitude = 0
-  while (index < encoded.length) {
-    const values: number[] = []
-    for (let component = 0; component < 2; component++) {
-      let result = 0
-      let shift = 0
-      let byte: number
-      do {
-        byte = encoded.charCodeAt(index++) - 63
-        result |= (byte & 0x1f) << shift
-        shift += 5
-      } while (byte >= 0x20 && index < encoded.length)
-      values.push(result & 1 ? ~(result >> 1) : result >> 1)
-    }
-    latitude += values[0]!
-    longitude += values[1]!
-    coordinates.push([longitude / 100_000, latitude / 100_000])
-  }
-  return coordinates
 }
