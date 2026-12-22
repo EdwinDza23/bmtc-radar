@@ -21,6 +21,9 @@ type Props = {
   onRequestLocate: () => void
   sidebarCollapsed: boolean
   mapTheme: 'light' | 'dark'
+  followVehicleId?: string
+  ride?: { vehicleId: string; camera: 'chase' | 'front' | 'orbit' }
+  mapTimestamp?: number | null
 }
 
 const empty: FeatureCollection = { type: 'FeatureCollection', features: [] }
@@ -47,7 +50,10 @@ type VehicleMotion = {
   timestamp: number
 }
 
-function distanceMeters(a: VehicleMotion, b: VehicleMotion) {
+function distanceMeters(
+  a: Pick<VehicleMotion, 'lat' | 'lon'>,
+  b: Pick<VehicleMotion, 'lat' | 'lon'>,
+) {
   const radians = (degrees: number) => (degrees * Math.PI) / 180
   const dLat = radians(b.lat - a.lat)
   const dLon = radians(b.lon - a.lon)
@@ -65,6 +71,10 @@ function bearingBetween(a: VehicleMotion, b: VehicleMotion) {
   const y = Math.sin(dLon) * Math.cos(lat2)
   const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon)
   return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360
+}
+
+function shortestAngle(degrees: number) {
+  return (((degrees % 360) + 540) % 360) - 180
 }
 
 function advancePosition(lat: number, lon: number, bearing: number, distance: number) {
@@ -128,18 +138,43 @@ export function MapCanvas({
   onRequestLocate,
   sidebarCollapsed,
   mapTheme,
+  followVehicleId,
+  ride,
+  mapTimestamp,
 }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<MapInstance | null>(null)
-  const viewRef = useRef<{ center: [number, number]; zoom: number; bearing: number } | undefined>(undefined)
+  const viewRef = useRef<
+    { center: [number, number]; zoom: number; bearing: number; pitch: number } | undefined
+  >(undefined)
   const callbacks = useRef({ onStop, onVehicle })
   const vehiclesRef = useRef(vehicles)
   const motionRef = useRef(new Map<string, VehicleMotion>())
+  const trackedVehicleIdRef = useRef(ride?.vehicleId ?? followVehicleId)
+  const lastTrackedVehicleRef = useRef<{ id: string; vehicle: Vehicle } | undefined>(undefined)
+  const rideRef = useRef(ride)
+  const mapTimestampRef = useRef(mapTimestamp)
+  const wasRiding = useRef(false)
+  const returnView = useRef<
+    { center: [number, number]; zoom: number; bearing: number; pitch: number } | undefined
+  >(undefined)
+  const pointerDown = useRef(false)
+  const activePointers = useRef(new Set<number>())
+  const orbitOffset = useRef(0)
+  const lastRideHeading = useRef(0)
+  const cameraKey = useRef('')
+  const cameraTransitionUntil = useRef(0)
   const handledLocateRequest = useRef(0)
   const [ready, setReady] = useState(false)
+  const [rideLayerState, setRideLayerState] = useState<'idle' | 'loading' | 'ready' | 'error'>(
+    'idle',
+  )
   const routesById = useMemo(() => new Map(routes.map((route) => [route.id, route])), [routes])
   callbacks.current = { onStop, onVehicle }
   vehiclesRef.current = vehicles
+  rideRef.current = ride
+  trackedVehicleIdRef.current = ride?.vehicleId ?? followVehicleId
+  mapTimestampRef.current = mapTimestamp
 
   useEffect(() => {
     if (!container.current) return
@@ -153,6 +188,7 @@ export function MapCanvas({
       center: viewRef.current?.center ?? [77.5946, 12.9716],
       zoom: viewRef.current?.zoom ?? 11,
       bearing: viewRef.current?.bearing ?? 0,
+      pitch: viewRef.current?.pitch ?? 0,
       minZoom: 9,
       maxZoom: 18,
       attributionControl: false,
@@ -162,10 +198,16 @@ export function MapCanvas({
     map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-left')
     map.scrollZoom.enable()
     map.touchZoomRotate.enable()
+    map.dragRotate.enable()
     map.doubleClickZoom.enable()
     map.on('moveend', () => {
       const center = map.getCenter()
-      viewRef.current = { center: [center.lng, center.lat], zoom: map.getZoom(), bearing: map.getBearing() }
+      viewRef.current = {
+        center: [center.lng, center.lat],
+        zoom: map.getZoom(),
+        bearing: map.getBearing(),
+        pitch: map.getPitch(),
+      }
     })
 
     map.on('load', async () => {
@@ -417,6 +459,251 @@ export function MapCanvas({
   }, [mapTheme])
 
   useEffect(() => {
+    const map = mapRef.current
+    if (!ready || !map) return
+    if (ride && !wasRiding.current) {
+      const center = map.getCenter()
+      returnView.current = {
+        center: [center.lng, center.lat],
+        zoom: map.getZoom(),
+        bearing: map.getBearing(),
+        pitch: map.getPitch(),
+      }
+      wasRiding.current = true
+    } else if (!ride && wasRiding.current) {
+      wasRiding.current = false
+      if (returnView.current) map.easeTo({ ...returnView.current, duration: 650 })
+      returnView.current = undefined
+    }
+  }, [ready, Boolean(ride)])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!ready || !map || !ride || !map.isStyleLoaded()) return
+    let cancelled = false
+
+    const nativeBuildings = (map.getStyle().layers ?? [])
+      .map((layer) => {
+        if (
+          layer.type !== 'fill' ||
+          !('source' in layer) ||
+          typeof layer.source !== 'string' ||
+          !('source-layer' in layer) ||
+          layer['source-layer'] !== 'building'
+        )
+          return undefined
+        return { id: layer.id, source: layer.source, sourceLayer: layer['source-layer'] }
+      })
+      .filter((layer): layer is { id: string; source: string; sourceLayer: string } =>
+        Boolean(layer),
+      )
+    const hiddenBuildingLayers: string[] = []
+    const buildingSource = nativeBuildings[0]
+    if (
+      buildingSource?.source &&
+      buildingSource.sourceLayer &&
+      !map.getLayer('bmtc-ride-buildings')
+    ) {
+      for (const layer of nativeBuildings) {
+        map.setLayoutProperty(layer.id, 'visibility', 'none')
+        hiddenBuildingLayers.push(layer.id)
+      }
+      const before = map.getStyle().layers?.find((layer) => layer.type === 'symbol')?.id
+      map.addLayer(
+        {
+          id: 'bmtc-ride-buildings',
+          type: 'fill-extrusion',
+          source: buildingSource.source,
+          'source-layer': buildingSource.sourceLayer,
+          minzoom: 14,
+          paint: {
+            'fill-extrusion-color': mapTheme === 'dark' ? '#586b7d' : '#d9d2c4',
+            'fill-extrusion-height': ['coalesce', ['get', 'render_height'], ['get', 'height'], 8],
+            'fill-extrusion-base': [
+              'coalesce',
+              ['get', 'render_min_height'],
+              ['get', 'min_height'],
+              0,
+            ],
+            'fill-extrusion-opacity': 0.92,
+            'fill-extrusion-vertical-gradient': true,
+          },
+        },
+        before,
+      )
+    }
+
+    const markerLayer = map.getLayer('vehicle-icons')
+      ? 'vehicle-icons'
+      : map.getLayer('vehicle-fallback-dots')
+        ? 'vehicle-fallback-dots'
+        : undefined
+    if (markerLayer) {
+      map.setFilter(markerLayer, [
+        'all',
+        ['!', ['has', 'point_count']],
+        ['!=', ['get', 'vehicleId'], ride.vehicleId],
+      ])
+    }
+    if (map.getLayer('bmtc-ride-bus')) {
+      setRideLayerState('ready')
+    } else {
+      setRideLayerState('loading')
+      void import('./ride3d')
+        .then(({ createRideBusLayer }) => {
+          if (
+            cancelled ||
+            mapRef.current !== map ||
+            rideRef.current?.vehicleId !== ride.vehicleId ||
+            map.getLayer('bmtc-ride-bus')
+          )
+            return
+          map.addLayer(
+            createRideBusLayer(() => {
+              const currentRide = rideRef.current
+              if (!currentRide || currentRide.camera === 'front') return undefined
+              const motion = motionRef.current.get(currentRide.vehicleId)
+              if (!motion) return undefined
+              const displaySeconds =
+                mapTimestampRef.current === null || mapTimestampRef.current === undefined
+                  ? Date.now() / 1000
+                  : mapTimestampRef.current / 1000
+              const elapsed = Math.max(0, Math.min(18, displaySeconds - motion.timestamp))
+              const position =
+                motion.speed !== undefined && motion.bearing !== undefined && elapsed > 0
+                  ? advancePosition(motion.lat, motion.lon, motion.bearing, motion.speed * elapsed)
+                  : { lat: motion.lat, lon: motion.lon }
+              return { ...position, bearing: motion.bearing }
+            }),
+          )
+          setRideLayerState('ready')
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return
+          console.warn('The 3D bus layer could not be loaded:', error)
+          setRideLayerState('error')
+        })
+    }
+
+    return () => {
+      cancelled = true
+      if (mapRef.current === map) {
+        if (map.getLayer('bmtc-ride-bus')) map.removeLayer('bmtc-ride-bus')
+        if (map.getLayer('bmtc-ride-buildings')) map.removeLayer('bmtc-ride-buildings')
+        const markerLayer = map.getLayer('vehicle-icons')
+          ? 'vehicle-icons'
+          : map.getLayer('vehicle-fallback-dots')
+            ? 'vehicle-fallback-dots'
+            : undefined
+        if (markerLayer) map.setFilter(markerLayer, ['!', ['has', 'point_count']])
+        for (const id of hiddenBuildingLayers) {
+          if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', 'visible')
+        }
+        setRideLayerState('idle')
+      }
+    }
+  }, [mapTheme, ready, ride?.vehicleId])
+
+  useEffect(() => {
+    const map = mapRef.current
+    const id = ride?.vehicleId ?? followVehicleId
+    if (!ready || !map || !id) return
+
+    const canvas = map.getCanvas()
+    const onPointerDown = (event: PointerEvent) => {
+      activePointers.current.add(event.pointerId)
+      pointerDown.current = true
+    }
+    const onPointerUp = (event: PointerEvent) => {
+      activePointers.current.delete(event.pointerId)
+      pointerDown.current = activePointers.current.size > 0
+      if (pointerDown.current) return
+      if (rideRef.current?.camera === 'orbit') {
+        orbitOffset.current = shortestAngle(
+          map.getBearing() - lastRideHeading.current - performance.now() * 0.003,
+        )
+      }
+    }
+    canvas.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointercancel', onPointerUp)
+
+    let frame = 0
+    let lastCameraUpdate = 0
+    const tick = (now: number) => {
+      frame = requestAnimationFrame(tick)
+      if (document.visibilityState !== 'visible' || pointerDown.current) return
+      if (now - lastCameraUpdate < 30) return
+      const motion = motionRef.current.get(id)
+      if (!motion) return
+      const displaySeconds =
+        mapTimestampRef.current === null || mapTimestampRef.current === undefined
+          ? Date.now() / 1000
+          : mapTimestampRef.current / 1000
+      const elapsed = Math.max(0, Math.min(18, displaySeconds - motion.timestamp))
+      const point =
+        motion.speed !== undefined && motion.bearing !== undefined && elapsed > 0
+          ? advancePosition(motion.lat, motion.lon, motion.bearing, motion.speed * elapsed)
+          : { lat: motion.lat, lon: motion.lon }
+      const riding = rideRef.current?.vehicleId === id
+      const camera = riding ? rideRef.current?.camera : undefined
+      const ahead = camera === 'front' ? 150 : camera === 'chase' ? 52 : 0
+      const center =
+        ahead && motion.bearing !== undefined
+          ? advancePosition(point.lat, point.lon, motion.bearing, ahead)
+          : point
+      const baseBearing = motion.bearing ?? map.getBearing()
+      lastRideHeading.current = baseBearing
+      const bearing =
+        camera === 'orbit'
+          ? shortestAngle(baseBearing + orbitOffset.current + now * 0.003)
+          : camera
+            ? baseBearing
+            : 0
+      const target = {
+        center: [center.lon, center.lat] as [number, number],
+        zoom: camera ? (camera === 'front' ? 17 : 16.6) : 15.4,
+        bearing,
+        pitch: camera ? (camera === 'front' ? 73 : camera === 'chase' ? 65 : 61) : 0,
+      }
+      const nextCameraKey = `${id}:${camera ?? 'follow'}`
+      if (cameraKey.current !== nextCameraKey) {
+        cameraKey.current = nextCameraKey
+        cameraTransitionUntil.current = now + 620
+        map.easeTo({ ...target, duration: 620 })
+        lastCameraUpdate = now
+        return
+      }
+      if (now < cameraTransitionUntil.current) return
+      const current = map.getCenter()
+      const distance = distanceMeters(
+        { lat: current.lat, lon: current.lng },
+        { lat: center.lat, lon: center.lon },
+      )
+      const bearingDelta = Math.abs(shortestAngle(target.bearing - map.getBearing()))
+      if (
+        distance < 1.2 &&
+        bearingDelta < 0.25 &&
+        Math.abs(target.pitch - map.getPitch()) < 0.2 &&
+        Math.abs(target.zoom - map.getZoom()) < 0.02
+      )
+        return
+      lastCameraUpdate = now
+      map.jumpTo(target)
+    }
+    frame = requestAnimationFrame(tick)
+
+    return () => {
+      cancelAnimationFrame(frame)
+      canvas.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerUp)
+      activePointers.current.clear()
+      pointerDown.current = false
+    }
+  }, [followVehicleId, ready, ride?.camera, ride?.vehicleId])
+
+  useEffect(() => {
     if (!ready || !mapRef.current) return
     const source = mapRef.current.getSource('stops') as GeoJSONSource | undefined
     source?.setData(
@@ -445,7 +732,7 @@ export function MapCanvas({
         const seconds = vehicle.timestamp - prior.timestamp
         const distance = distanceMeters(prior, sample)
         const measuredSpeed = distance / seconds
-        if (seconds >= 3 && seconds <= 240 && measuredSpeed <= 38) {
+        if (seconds >= 0.8 && seconds <= 240 && measuredSpeed <= 38) {
           sample.speed ??= measuredSpeed
           sample.bearing ??= bearingBetween(prior, sample)
         }
@@ -454,13 +741,25 @@ export function MapCanvas({
       next.set(vehicle.id, sample)
     }
     motionRef.current = next
-  }, [ready, vehicles])
+    const trackedId = ride?.vehicleId ?? followVehicleId
+    const trackedVehicle = vehicles.find((vehicle) => vehicle.id === trackedId)
+    if (trackedId && trackedVehicle)
+      lastTrackedVehicleRef.current = { id: trackedId, vehicle: trackedVehicle }
+    if (trackedId && !next.has(trackedId)) {
+      const lastKnown = previous.get(trackedId)
+      if (lastKnown && Date.now() / 1000 - lastKnown.timestamp <= 240)
+        next.set(trackedId, lastKnown)
+    }
+  }, [followVehicleId, ready, ride?.vehicleId, vehicles])
 
   useEffect(() => {
     if (!ready) return
     const update = () => {
       if (document.visibilityState !== 'visible') return
-      const now = Date.now() / 1000
+      const now =
+        mapTimestampRef.current === null || mapTimestampRef.current === undefined
+          ? Date.now() / 1000
+          : mapTimestampRef.current / 1000
       const moving = vehiclesRef.current.map((vehicle) => {
         const motion = motionRef.current.get(vehicle.id)
         if (
@@ -479,6 +778,28 @@ export function MapCanvas({
         )
         return { ...vehicle, ...point }
       })
+      const trackedId = trackedVehicleIdRef.current
+      const lastTracked = lastTrackedVehicleRef.current
+      const lastMotion = trackedId ? motionRef.current.get(trackedId) : undefined
+      if (
+        trackedId &&
+        lastTracked?.id === trackedId &&
+        lastMotion &&
+        !moving.some((vehicle) => vehicle.id === trackedId) &&
+        now - lastMotion.timestamp <= 240
+      ) {
+        const seconds = Math.min(18, Math.max(0, now - lastMotion.timestamp))
+        const point =
+          lastMotion.speed !== undefined && lastMotion.bearing !== undefined && seconds > 0
+            ? advancePosition(
+                lastMotion.lat,
+                lastMotion.lon,
+                lastMotion.bearing,
+                lastMotion.speed * seconds,
+              )
+            : { lat: lastMotion.lat, lon: lastMotion.lon }
+        moving.push({ ...lastTracked.vehicle, ...point, bearing: lastMotion.bearing })
+      }
       const source = mapRef.current?.getSource('vehicles') as GeoJSONSource | undefined
       source?.setData(
         pointCollection(moving, (vehicle) => ({
@@ -516,6 +837,7 @@ export function MapCanvas({
         },
       ],
     })
+    if (rideRef.current) return
     const bounds = new maplibregl.LngLatBounds()
     for (const point of line) bounds.extend(point)
     mapRef.current.fitBounds(bounds, {
@@ -581,8 +903,21 @@ export function MapCanvas({
   }, [location, ready])
 
   return (
-    <div className="map-canvas" aria-label="Interactive map of Bengaluru bus stops and live buses">
+    <div
+      className={`map-canvas${ride ? ' is-riding' : ''}`}
+      aria-label="Interactive map of Bengaluru bus stops and live buses"
+    >
       <div className="map-host" ref={container} />
+      {ride && rideLayerState === 'loading' && (
+        <div className="ride-model-status" role="status">
+          Loading 3D bus…
+        </div>
+      )}
+      {ride && rideLayerState === 'error' && (
+        <div className="ride-model-status" role="status">
+          The bus model could not load. The route map remains available.
+        </div>
+      )}
       <div className="map-control-rail" role="toolbar" aria-label="Map controls">
         <div className="map-control-group">
           <Button
@@ -615,7 +950,11 @@ export function MapCanvas({
               const bounds = new maplibregl.LngLatBounds()
               for (const vehicle of vehicles) bounds.extend([vehicle.lon, vehicle.lat])
               if (vehicles.length) {
-                map.fitBounds(bounds, { padding: mapPadding(map, sidebarCollapsed), maxZoom: 14, duration: 450 })
+                map.fitBounds(bounds, {
+                  padding: mapPadding(map, sidebarCollapsed),
+                  maxZoom: 14,
+                  duration: 450,
+                })
               } else {
                 map.easeTo({ center: [77.5946, 12.9716], zoom: 11, bearing: 0, duration: 450 })
               }
@@ -631,7 +970,12 @@ export function MapCanvas({
             variant="outline"
             size="icon"
             className="map-control-button"
-            onClick={() => mapRef.current?.easeTo({ zoom: Math.min(18, (mapRef.current?.getZoom() ?? 11) + 1), duration: 220 })}
+            onClick={() =>
+              mapRef.current?.easeTo({
+                zoom: Math.min(18, (mapRef.current?.getZoom() ?? 11) + 1),
+                duration: 220,
+              })
+            }
             aria-label="Zoom in"
             title="Zoom in"
           >
@@ -641,7 +985,12 @@ export function MapCanvas({
             variant="outline"
             size="icon"
             className="map-control-button"
-            onClick={() => mapRef.current?.easeTo({ zoom: Math.max(9, (mapRef.current?.getZoom() ?? 11) - 1), duration: 220 })}
+            onClick={() =>
+              mapRef.current?.easeTo({
+                zoom: Math.max(9, (mapRef.current?.getZoom() ?? 11) - 1),
+                duration: 220,
+              })
+            }
             aria-label="Zoom out"
             title="Zoom out"
           >

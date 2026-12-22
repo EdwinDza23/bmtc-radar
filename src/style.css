@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
 @custom-variant dark (&:is(.dark *));
 
@@ -1245,15 +1245,17 @@ a:focus-visible {
 .map-status {
   position: absolute;
   z-index: 2;
-  top: 18px;
-  right: 19px;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 38px;
-  padding: 0 12px;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 11px;
+  white-space: nowrap;
   border: 1px solid rgba(31, 55, 42, 0.1);
-  border-radius: 12px;
+  border-radius: 999px;
   background: rgba(255, 255, 253, 0.93);
   box-shadow: 0 7px 22px rgba(27, 48, 36, 0.1);
   color: #758078;
@@ -1265,8 +1267,8 @@ a:focus-visible {
   font-size: 10px;
 }
 .status-pip {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: #bd9a57;
 }
@@ -1407,10 +1409,12 @@ a:focus-visible {
     font-size: 23px;
   }
   .map-status {
-    top: 11px;
-    right: 11px;
-    min-height: 34px;
-    gap: 6px;
+    top: 12px;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    min-height: 26px;
+    gap: 5px;
     padding: 0 9px;
     font-size: 9px;
   }
@@ -1555,9 +1559,6 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-.map-status {
-  top: 62px;
 }
 .map-time-trigger,
 .theme-button {
@@ -1933,9 +1934,12 @@ a:focus-visible {
     transform: none;
   }
   .map-status {
-    top: 53px;
-    right: 9px;
-    min-height: 30px;
+    top: 12px;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    min-height: 24px;
+    padding: 0 8px;
   }
   .map-time-dialog {
     gap: 16px !important;
@@ -1952,5 +1956,445 @@ a:focus-visible {
   .service-filter,
   .theme-controls {
     transition: none !important;
+  }
+}
+
+.map-status {
+  border-color: rgba(40, 161, 116, 0.24);
+  background: rgba(234, 246, 240, 0.95);
+  box-shadow: 0 7px 22px rgba(27, 48, 36, 0.12);
+}
+.map-status strong {
+  color: #2f6a52;
+}
+.status-pip.live {
+  box-shadow: 0 0 0 3px rgba(40, 161, 116, 0.2);
+}
+.dark .map-status {
+  border-color: rgba(94, 196, 160, 0.3) !important;
+  background: rgba(22, 47, 38, 0.95) !important;
+}
+.dark .map-status strong {
+  color: #9fe3c6 !important;
+}
+
+.vehicle-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+.vehicle-actions .primary-button,
+.vehicle-actions .secondary-button {
+  margin-top: 0;
+}
+.secondary-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid #d9e6de;
+  border-radius: 10px;
+  color: #28624b;
+  background: #f0f6f2;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.secondary-button:hover,
+.secondary-button.is-active {
+  border-color: #acd1bd;
+  color: #0e644e;
+  background: #e3f2e9;
+}
+
+.map-canvas.is-riding .map-control-rail {
+  display: none;
+}
+.ride-model-status {
+  position: absolute;
+  z-index: 7;
+  top: 16px;
+  left: 50%;
+  max-width: calc(100vw - 24px);
+  padding: 8px 12px;
+  transform: translateX(-50%);
+  border: 1px solid rgba(177, 201, 220, 0.18);
+  border-radius: 10px;
+  color: #eaf2f8;
+  background: rgba(19, 34, 49, 0.92);
+  box-shadow: 0 7px 22px rgba(5, 16, 25, 0.28);
+  font-size: 11px;
+  text-align: center;
+}
+.app-shell.is-riding .explorer,
+.app-shell.is-riding .map-top-controls,
+.app-shell.is-riding .service-filter,
+.app-shell.is-riding .map-status,
+.app-shell.is-riding .map-time-trigger {
+  display: none;
+}
+.app-shell.is-riding .maplibregl-ctrl-bottom-left {
+  bottom: 10px !important;
+}
+.app-shell.is-riding .maplibregl-ctrl-bottom-right {
+  bottom: 10px !important;
+}
+
+.ride-panel {
+  position: absolute;
+  z-index: 8;
+  bottom: 16px;
+  left: 50%;
+  width: min(790px, calc(100vw - 30px));
+  padding: 11px 13px 12px;
+  transform: translateX(-50%);
+  border: 1px solid rgba(177, 201, 220, 0.18);
+  border-radius: 20px;
+  color: #edf4fa;
+  background: rgba(19, 34, 49, 0.96);
+  box-shadow:
+    0 16px 54px rgba(5, 16, 25, 0.42),
+    0 2px 8px rgba(5, 16, 25, 0.22);
+  backdrop-filter: blur(18px);
+}
+.ride-panel-head,
+.ride-route-title,
+.ride-telemetry,
+.ride-playback,
+.ride-control-row,
+.ride-status {
+  display: flex;
+  align-items: center;
+}
+.ride-panel-head {
+  min-height: 42px;
+  gap: 9px;
+  padding-bottom: 6px;
+}
+.ride-panel .ride-exit,
+.ride-panel .ride-hide,
+.ride-panel .ride-close {
+  color: #c6d5e1;
+}
+.ride-panel .ride-exit:hover,
+.ride-panel .ride-hide:hover,
+.ride-panel .ride-close:hover {
+  color: white;
+  background: rgba(211, 229, 245, 0.1);
+}
+.ride-route-title {
+  min-width: 0;
+  flex: 1;
+  gap: 10px;
+}
+.ride-route-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 42px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 10px;
+  color: #dff7ed;
+  background: #17684f;
+  font-size: 12px;
+  font-weight: 800;
+}
+.ride-route-title > div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.ride-route-title strong {
+  overflow: hidden;
+  font:
+    750 14px/1.3 'Manrope Variable',
+    'Inter Variable',
+    sans-serif;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ride-route-title span:not(.ride-route-badge) {
+  color: #9fb1c3;
+  font-size: 10px;
+}
+.ride-close {
+  display: none;
+}
+.ride-telemetry {
+  min-height: 57px;
+  gap: 14px;
+  padding: 3px 8px 10px;
+}
+.ride-speed-block {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: baseline;
+  column-gap: 5px;
+  min-width: 112px;
+  padding-right: 15px;
+  border-right: 1px solid rgba(167, 190, 210, 0.22);
+}
+.ride-speed-block strong {
+  font:
+    820 26px/1.05 'Manrope Variable',
+    'Inter Variable',
+    sans-serif;
+  letter-spacing: -0.06em;
+}
+.ride-speed-block > span {
+  color: #bed0de;
+  font-size: 10px;
+  font-weight: 650;
+}
+.ride-speed-block small {
+  grid-column: 1 / -1;
+  margin-top: 2px;
+  color: #91a5b8;
+  font-size: 9px;
+}
+.ride-next-stop {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 3px;
+}
+.ride-next-label {
+  color: #8299ad;
+  font-size: 8px;
+  font-weight: 760;
+  letter-spacing: 0.09em;
+}
+.ride-next-stop strong {
+  overflow: hidden;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ride-next-stop small {
+  overflow: hidden;
+  color: #9fb1c3;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ride-playback {
+  flex: none;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 47px;
+}
+.ride-playback > span {
+  color: #9fb1c3;
+  font-size: 8px;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+}
+.ride-panel .ride-play-button {
+  width: 37px;
+  height: 37px;
+  border-radius: 50%;
+  color: #fff;
+  background: #1678e8;
+}
+.ride-panel .ride-play-button:hover {
+  background: #2d8cf7;
+}
+.ride-timeline-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 0 7px 11px;
+}
+.ride-timeline-row > span {
+  flex: none;
+  color: #9db0c0;
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+.ride-timeline-row [data-slot='slider'] {
+  min-height: 16px;
+  cursor: pointer;
+}
+.ride-timeline-row [data-slot='slider-track'] {
+  height: 5px;
+  background: #394c5f;
+}
+.ride-timeline-row [data-slot='slider-range'] {
+  background: #1678e8;
+}
+.ride-timeline-row [data-slot='slider-thumb'] {
+  width: 15px;
+  height: 15px;
+  border-color: #1678e8;
+}
+.ride-control-row {
+  justify-content: space-between;
+  gap: 9px;
+  padding: 5px;
+  border-radius: 13px;
+  background: rgba(70, 91, 111, 0.31);
+}
+.ride-speed-options {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.ride-panel .ride-speed-option {
+  min-width: 42px;
+  height: 34px;
+  color: #b9c9d7;
+  font-size: 11px;
+}
+.ride-panel .ride-speed-option[data-variant='secondary'] {
+  color: #eaf3fa;
+  background: rgba(31, 51, 71, 0.94);
+}
+.ride-camera-options {
+  flex: 1;
+  justify-content: center;
+  gap: 3px;
+  overflow: hidden;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(23, 40, 57, 0.62);
+}
+.ride-camera-options .ride-camera-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 82px;
+  height: 32px;
+  gap: 6px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 8px;
+  color: #a8bac9;
+  background: transparent;
+  font-size: 11px;
+}
+.ride-camera-options .ride-camera-option[data-state='on'] {
+  color: #79b8ff;
+  background: #223a52;
+}
+.ride-status {
+  flex: none;
+  gap: 5px;
+  max-width: 156px;
+  color: #9fb1c3;
+  font-size: 9px;
+}
+.ride-status svg {
+  flex: none;
+}
+.ride-status span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ride-panel .ride-live-button {
+  flex: none;
+  height: 25px;
+  padding-inline: 7px;
+  color: #85c5ff;
+  font-size: 9px;
+}
+.ride-show-controls {
+  position: absolute;
+  z-index: 8;
+  right: 16px;
+  bottom: 16px;
+  min-height: 42px;
+  border-radius: 13px;
+  color: #fff;
+  background: #1678e8;
+  box-shadow: 0 10px 30px rgba(5, 16, 25, 0.35);
+}
+.ride-show-controls:hover {
+  background: #2d8cf7;
+}
+
+@media (max-width: 650px) {
+  .ride-panel {
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    width: calc(100vw - 16px);
+    padding: 8px 9px 9px;
+    border-radius: 16px;
+  }
+  .ride-panel-head {
+    min-height: 36px;
+    gap: 5px;
+  }
+  .ride-panel .ride-exit,
+  .ride-panel .ride-hide {
+    width: 32px;
+    height: 32px;
+  }
+  .ride-hide {
+    display: none;
+  }
+  .ride-close {
+    display: inline-flex;
+  }
+  .ride-route-title strong {
+    font-size: 12px;
+  }
+  .ride-route-badge {
+    min-width: 36px;
+    height: 29px;
+    font-size: 10px;
+  }
+  .ride-telemetry {
+    min-height: 51px;
+    gap: 9px;
+    padding: 2px 6px 8px;
+  }
+  .ride-speed-block {
+    min-width: 87px;
+    padding-right: 9px;
+  }
+  .ride-speed-block strong {
+    font-size: 22px;
+  }
+  .ride-next-stop strong {
+    font-size: 12px;
+  }
+  .ride-next-stop small {
+    font-size: 9px;
+  }
+  .ride-timeline-row {
+    gap: 7px;
+    padding: 0 5px 8px;
+  }
+  .ride-control-row {
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 4px;
+  }
+  .ride-speed-options {
+    order: 2;
+  }
+  .ride-camera-options {
+    order: 1;
+    flex: 1 1 100%;
+  }
+  .ride-camera-options .ride-camera-option {
+    flex: 1;
+    min-width: 0;
+    padding: 0 5px;
+    font-size: 10px;
+  }
+  .ride-status {
+    order: 3;
+    flex: 1;
+    justify-content: flex-end;
+  }
+  .ride-show-controls {
+    right: 10px;
+    bottom: calc(10px + env(safe-area-inset-bottom));
   }
 }
