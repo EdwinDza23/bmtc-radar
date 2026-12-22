@@ -3,3 +3,10 @@ node_modules/
 dist/
 public/data/bmtc-source.zip
 *.log
+
+#documents
+docs
+planning
+.env
+trainradar
+rules

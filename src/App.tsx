@@ -26,6 +26,8 @@ import {
   X,
 } from 'lucide-react'
 import { MapCanvas, decodePolyline } from './MapCanvas'
+import { RidePanel, type RideCamera } from './RidePanel'
+import { closestPattern, nextStopAlongRoute } from './routeProgress'
 import { fetchVehicles } from './realtime'
 import type { Network, Pattern, Route, Stop, Vehicle } from './types'
 import { serviceTypeFor, serviceTypes, type ServiceType } from './vehicleMarkers'
@@ -76,6 +78,45 @@ function ago(seconds: number) {
   if (seconds < 60) return `${Math.floor(seconds)} sec ago`
   const minutes = Math.floor(seconds / 60)
   return `${minutes} min ago`
+}
+
+type VehicleSnapshot = { timestamp: number; vehicles: Vehicle[] }
+
+function vehiclesAtTime(snapshots: VehicleSnapshot[], timestamp: number) {
+  let before: VehicleSnapshot | undefined
+  let after: VehicleSnapshot | undefined
+  for (const snapshot of snapshots) {
+    if (snapshot.timestamp <= timestamp) before = snapshot
+    if (snapshot.timestamp >= timestamp) {
+      after = snapshot
+      break
+    }
+  }
+  if (!before) return []
+  const nearestDelta = Math.min(
+    Math.abs(timestamp - before.timestamp),
+    after ? Math.abs(after.timestamp - timestamp) : Infinity,
+  )
+  if (nearestDelta > 90_000) return []
+  if (!after || after.timestamp === before.timestamp) return before.vehicles
+
+  const fraction = Math.max(
+    0,
+    Math.min(1, (timestamp - before.timestamp) / (after.timestamp - before.timestamp)),
+  )
+  const nextById = new Map(after.vehicles.map((vehicle) => [vehicle.id, vehicle]))
+  return before.vehicles.map((vehicle) => {
+    const next = nextById.get(vehicle.id)
+    if (!next) return vehicle
+    return {
+      ...vehicle,
+      lat: vehicle.lat + (next.lat - vehicle.lat) * fraction,
+      lon: vehicle.lon + (next.lon - vehicle.lon) * fraction,
+      bearing: vehicle.bearing ?? next.bearing,
+      speed: vehicle.speed ?? next.speed,
+      timestamp: timestamp / 1000,
+    }
+  })
 }
 
 function distanceMeters(aLat: number, aLon: number, bLat: number, bLon: number) {
@@ -204,7 +245,7 @@ function App() {
   const [shapeError, setShapeError] = useState('')
   const [loadingShapes, setLoadingShapes] = useState(false)
   const [vehicles, setVehicles] = useState<Vehicle[]>([])
-  const historyRef = useRef<{ timestamp: number; vehicles: Vehicle[] }[]>([])
+  const historyRef = useRef<VehicleSnapshot[]>([])
   const [feedTimestamp, setFeedTimestamp] = useState(0)
   const [feedError, setFeedError] = useState('')
   const [refreshing, setRefreshing] = useState(false)
@@ -215,6 +256,11 @@ function App() {
   const [selectedPatternId, setSelectedPatternId] = useState('')
   const [selectedStopId, setSelectedStopId] = useState('')
   const [selectedVehicleId, setSelectedVehicleId] = useState('')
+  const [followVehicleId, setFollowVehicleId] = useState('')
+  const [rideVehicleId, setRideVehicleId] = useState('')
+  const [rideCamera, setRideCamera] = useState<RideCamera>('chase')
+  const [rideControlsVisible, setRideControlsVisible] = useState(true)
+  const [ridePlaybackSpeed, setRidePlaybackSpeed] = useState<1 | 2 | 4>(1)
   const [location, setLocation] = useState<{ lat: number; lon: number }>()
   const [locateRequest, setLocateRequest] = useState(0)
   const [locating, setLocating] = useState(false)
@@ -233,9 +279,7 @@ function App() {
   const [mapTime, setMapTime] = useState<number | null>(null)
   const [playbackRate, setPlaybackRate] = useState(0)
   const [timeDialogOpen, setTimeDialogOpen] = useState(false)
-  const [activeServices, setActiveServices] = useState<ServiceType[]>(
-    serviceTypes.map(({ id }) => id),
-  )
+  const [activeServices, setActiveServices] = useState<ServiceType[]>([])
   const [showResults, setShowResults] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [originQuery, setOriginQuery] = useState('')
@@ -276,7 +320,9 @@ function App() {
       )
       const timestamp = result.timestamp * 1000
       historyRef.current = [
-        ...historyRef.current.filter((snapshot) => snapshot.timestamp > timestamp - 6 * 60 * 60_000),
+        ...historyRef.current.filter(
+          (snapshot) => snapshot.timestamp > timestamp - 6 * 60 * 60_000,
+        ),
         { timestamp, vehicles: currentVehicles },
       ].slice(-1080)
       setVehicles(currentVehicles)
@@ -327,9 +373,18 @@ function App() {
 
   useEffect(() => {
     if (mapTime === null || playbackRate === 0) return
-    const timer = window.setInterval(() => setMapTime((time) => (time === null ? null : time + playbackRate * 1000)), 1000)
+    const timer = window.setInterval(
+      () =>
+        setMapTime((time) => {
+          if (time === null) return null
+          if (!rideVehicleId) return time + playbackRate * 1000
+          const latest = historyRef.current.at(-1)?.timestamp ?? time
+          return Math.min(latest, time + playbackRate * 1000)
+        }),
+      1000,
+    )
     return () => window.clearInterval(timer)
-  }, [mapTime === null, playbackRate])
+  }, [mapTime === null, playbackRate, rideVehicleId])
 
   const stopMap = useMemo(
     () => new Map((network?.stops ?? []).map((stop) => [stop.id, stop])),
@@ -344,26 +399,32 @@ function App() {
   const resolvedTheme = themeMode === 'system' ? (systemDark ? 'dark' : 'light') : themeMode
   const mapVehicles = useMemo(() => {
     if (mapTime === null) return vehicles
-    const snapshot = historyRef.current.reduce<{ timestamp: number; vehicles: Vehicle[] } | undefined>(
-      (best, candidate) =>
-        !best || Math.abs(candidate.timestamp - mapTime) < Math.abs(best.timestamp - mapTime)
-          ? candidate
-          : best,
-      undefined,
-    )
-    if (!snapshot || Math.abs(snapshot.timestamp - mapTime) > 90_000) return []
-    return snapshot.vehicles
+    return vehiclesAtTime(historyRef.current, mapTime)
   }, [mapTime, vehicles])
   const filteredMapVehicles = useMemo(
     () =>
-      mapVehicles.filter((vehicle) =>
-        activeServices.includes(serviceTypeFor(vehicle, routeMap.get(vehicle.routeId))),
-      ),
+      activeServices.length === 0
+        ? mapVehicles
+        : mapVehicles.filter((vehicle) =>
+            activeServices.includes(serviceTypeFor(vehicle, routeMap.get(vehicle.routeId))),
+          ),
     [activeServices, mapVehicles, routeMap],
   )
+  const trackedMapVehicleId = rideVehicleId || followVehicleId || selectedVehicleId
+  const vehiclesForMap = useMemo(() => {
+    if (filteredMapVehicles.some((vehicle) => vehicle.id === trackedMapVehicleId))
+      return filteredMapVehicles
+    const tracked = mapVehicles.find((vehicle) => vehicle.id === trackedMapVehicleId)
+    return tracked ? [...filteredMapVehicles, tracked] : filteredMapVehicles
+  }, [filteredMapVehicles, mapVehicles, trackedMapVehicleId])
   const selectedVehicle = mapVehicles.find((vehicle) => vehicle.id === selectedVehicleId)
+  const rideVehicle = mapVehicles.find((vehicle) => vehicle.id === rideVehicleId)
+  const rideRoute = routeMap.get(rideVehicle?.routeId ?? selectedRouteId)
   const mapDayStart = istDayStart(mapTime ?? clock)
-  const selectedMinute = Math.max(0, Math.min(1439, Math.floor(((mapTime ?? clock) - mapDayStart) / 60_000)))
+  const selectedMinute = Math.max(
+    0,
+    Math.min(1439, Math.floor(((mapTime ?? clock) - mapDayStart) / 60_000)),
+  )
   const routePatterns = useMemo(() => {
     if (!selectedRoute) return []
     return (patternShards[selectedRoute.patternBucket] ?? []).filter(
@@ -405,13 +466,13 @@ function App() {
   }, [patternErrors, patternShards, selectedRoute?.patternBucket])
 
   useEffect(() => {
-    if (
-      routePatterns.length &&
-      !routePatterns.some((pattern) => pattern.id === selectedPatternId)
-    ) {
-      setSelectedPatternId(routePatterns[0]!.id)
-    }
-  }, [routePatterns, selectedPatternId])
+    if (!routePatterns.length || routePatterns.some((pattern) => pattern.id === selectedPatternId))
+      return
+    const match = selectedVehicle
+      ? closestPattern(routePatterns, stopMap, selectedVehicle)
+      : undefined
+    setSelectedPatternId(match?.id ?? routePatterns[0]!.id)
+  }, [routePatterns, selectedPatternId, selectedVehicle, stopMap])
 
   useEffect(() => {
     if (
@@ -447,6 +508,22 @@ function App() {
       .filter((stop): stop is Stop => Boolean(stop))
       .map((stop) => [stop.lon, stop.lat] as [number, number])
   }, [selectedPattern, shapeMap, stopMap])
+
+  const nextRideStop = useMemo(
+    () => nextStopAlongRoute(selectedPattern, routeLine, stopMap, rideVehicle ?? selectedVehicle),
+    [rideVehicle, routeLine, selectedPattern, selectedVehicle, stopMap],
+  )
+  const historyRange = useMemo(() => {
+    const first = historyRef.current[0]?.timestamp
+    const last = historyRef.current.at(-1)?.timestamp
+    return { start: first, end: last }
+  }, [feedTimestamp, vehicles])
+
+  useEffect(() => {
+    if (!rideVehicleId || mapTime === null || playbackRate === 0) return
+    const latest = historyRange.end
+    if (latest !== undefined && mapTime >= latest) setPlaybackRate(0)
+  }, [historyRange.end, mapTime, playbackRate, rideVehicleId])
 
   const matchedRoutes = useMemo(() => {
     if (!network) return []
@@ -493,6 +570,7 @@ function App() {
     setSelectedPatternId('')
     setSelectedStopId('')
     setSelectedVehicleId('')
+    setFollowVehicleId('')
     setQuery('')
     setShowResults(false)
   }, [])
@@ -502,6 +580,7 @@ function App() {
     setSelectedPatternId(patternId)
     setSelectedStopId('')
     setSelectedVehicleId('')
+    setFollowVehicleId('')
     setQuery('')
     setShowResults(false)
   }, [])
@@ -561,6 +640,7 @@ function App() {
     setSelectedRouteId('')
     setSelectedPatternId('')
     setSelectedVehicleId('')
+    setFollowVehicleId('')
     setQuery('')
     setShowResults(false)
   }, [])
@@ -573,12 +653,57 @@ function App() {
     [openStop, stopMap],
   )
 
-  const handleVehicleId = useCallback((vehicleId: string) => {
-    setSelectedVehicleId(vehicleId)
-    setSelectedRouteId('')
-    setSelectedPatternId('')
-    setSelectedStopId('')
-  }, [])
+  const handleVehicleId = useCallback(
+    (vehicleId: string) => {
+      const vehicle = mapVehicles.find((candidate) => candidate.id === vehicleId)
+      setSelectedVehicleId(vehicleId)
+      setSelectedRouteId(vehicle?.routeId ?? '')
+      setSelectedPatternId('')
+      setSelectedStopId('')
+      setFollowVehicleId('')
+      setRideVehicleId((current) => (current ? vehicleId : current))
+    },
+    [mapVehicles],
+  )
+
+  const startRide = () => {
+    if (!selectedVehicle) return
+    setRideVehicleId(selectedVehicle.id)
+    setRideCamera('chase')
+    setRideControlsVisible(true)
+    setFollowVehicleId(selectedVehicle.id)
+    if (playbackRate !== 0 && ![1, 2, 4].includes(playbackRate)) setPlaybackRate(ridePlaybackSpeed)
+  }
+
+  const exitRide = () => {
+    setRideVehicleId('')
+    setFollowVehicleId('')
+    setPlaybackRate(0)
+  }
+
+  const toggleRidePlayback = () => {
+    if (playbackRate > 0) {
+      setPlaybackRate(0)
+      return
+    }
+    if (mapTime === null) {
+      setMapTime(historyRange.end ?? clock)
+      return
+    }
+    const end = historyRange.end
+    if (end !== undefined && end - mapTime < 2_000 && historyRange.start !== undefined) {
+      setMapTime(end - Math.min(120_000, Math.max(0, end - historyRange.start)))
+    }
+    if (historyRange.start !== undefined && end !== undefined && end > historyRange.start) {
+      setPlaybackRate(ridePlaybackSpeed)
+      return
+    }
+  }
+
+  const chooseRidePlaybackSpeed = (speed: 1 | 2 | 4) => {
+    setRidePlaybackSpeed(speed)
+    if (playbackRate > 0) setPlaybackRate(speed)
+  }
 
   const handleLocate = useCallback((point: { lat: number; lon: number } | undefined) => {
     setLocation(point)
@@ -654,11 +779,11 @@ function App() {
   }
 
   return (
-    <main className="app-shell">
+    <main className={`app-shell${rideVehicleId ? ' is-riding' : ''}`}>
       <MapCanvas
         routes={network.routes}
         stops={network.stops}
-        vehicles={filteredMapVehicles}
+        vehicles={vehiclesForMap}
         line={routeLine}
         focusedStop={selectedStop}
         onStop={handleStopId}
@@ -669,6 +794,9 @@ function App() {
         onRequestLocate={locate}
         sidebarCollapsed={sidebarCollapsed}
         mapTheme={resolvedTheme}
+        followVehicleId={followVehicleId}
+        ride={rideVehicleId ? { vehicleId: rideVehicleId, camera: rideCamera } : undefined}
+        mapTimestamp={mapTime}
       />
 
       <aside className={`explorer ${sidebarCollapsed ? 'is-collapsed' : ''}`}>
@@ -822,6 +950,23 @@ function App() {
                 <div className="fact-row">
                   <span>Vehicle ID</span>
                   <strong>{selectedVehicle.id}</strong>
+                </div>
+                <div className="vehicle-actions">
+                  <button
+                    className={`secondary-button${followVehicleId === selectedVehicle.id ? ' is-active' : ''}`}
+                    onClick={() =>
+                      setFollowVehicleId((current) =>
+                        current === selectedVehicle.id ? '' : selectedVehicle.id,
+                      )
+                    }
+                    aria-pressed={followVehicleId === selectedVehicle.id}
+                  >
+                    <LocateFixed size={15} />
+                    {followVehicleId === selectedVehicle.id ? 'Stop following' : 'Follow bus'}
+                  </button>
+                  <button className="primary-button" onClick={startRide}>
+                    <BusFront size={16} /> Ride in 3D
+                  </button>
                 </div>
                 {routeMap.get(selectedVehicle.routeId) && (
                   <button
@@ -1262,6 +1407,40 @@ function App() {
         </footer>
       </aside>
 
+      {rideVehicleId && (
+        <RidePanel
+          vehicle={rideVehicle}
+          routeNumber={rideRoute?.number}
+          routeName={rideRoute?.name}
+          nextStop={
+            nextRideStop
+              ? { name: nextRideStop.stop.name, distance: nextRideStop.distance }
+              : undefined
+          }
+          camera={rideCamera}
+          visible={rideControlsVisible}
+          time={mapTime}
+          playbackRate={playbackRate}
+          playbackSpeed={ridePlaybackSpeed}
+          historyStart={historyRange.start}
+          historyEnd={historyRange.end}
+          onCamera={setRideCamera}
+          onTogglePlayback={toggleRidePlayback}
+          onPlaybackSpeed={chooseRidePlaybackSpeed}
+          onSeek={(time) => {
+            setPlaybackRate(0)
+            setMapTime(time)
+          }}
+          onLive={() => {
+            setPlaybackRate(0)
+            setMapTime(null)
+          }}
+          onHide={() => setRideControlsVisible(false)}
+          onShow={() => setRideControlsVisible(true)}
+          onExit={exitRide}
+        />
+      )}
+
       <div className="map-top-controls">
         <Button
           variant="outline"
@@ -1275,11 +1454,13 @@ function App() {
           <ChevronDown size={14} />
         </Button>
         <div className="theme-controls" role="group" aria-label="Map appearance">
-          {([
-            ['light', Sun, 'Light mode'],
-            ['dark', Moon, 'Dark mode'],
-            ['system', Monitor, 'Use system theme'],
-          ] as const).map(([mode, Icon, title]) => (
+          {(
+            [
+              ['light', Sun, 'Light mode'],
+              ['dark', Moon, 'Dark mode'],
+              ['system', Monitor, 'Use system theme'],
+            ] as const
+          ).map(([mode, Icon, title]) => (
             <Button
               key={mode}
               variant={themeMode === mode ? 'default' : 'outline'}
@@ -1316,19 +1497,10 @@ function App() {
                 ? `${filteredMapVehicles.length.toLocaleString()} buses shown`
                 : 'Map data loaded'}
         </span>
-        {refreshing && <RefreshCw className="status-spin" size={14} />}
+        {refreshing && <RefreshCw className="status-spin" size={12} />}
       </div>
 
       <div className="service-filter" role="group" aria-label="Filter buses by service type">
-        <Button
-          variant={activeServices.length === serviceTypes.length ? 'default' : 'outline'}
-          size="sm"
-          className="service-filter-all"
-          onClick={() => setActiveServices(serviceTypes.map(({ id }) => id))}
-          aria-pressed={activeServices.length === serviceTypes.length}
-        >
-          All
-        </Button>
         <ToggleGroup
           type="multiple"
           value={activeServices}
@@ -1379,7 +1551,9 @@ function App() {
               <ChevronLeft />
             </Button>
             <div className="time-readout">
-              <strong>{formatIstTime(mapTime ?? clock)} <small>IST</small></strong>
+              <strong>
+                {formatIstTime(mapTime ?? clock)} <small>IST</small>
+              </strong>
               <span>{formatIstDate(mapTime ?? clock)}</span>
             </div>
             <Button
@@ -1407,13 +1581,15 @@ function App() {
               }}
             />
             <div className="time-slider-labels">
-              <span>00:00</span><span>12:00</span><span>23:59</span>
+              <span>00:00</span>
+              <span>12:00</span>
+              <span>23:59</span>
             </div>
           </div>
           <section className="playback-speed" aria-label="Playback speed">
             <h3>Playback speed</h3>
             <div className="playback-options">
-              {([0, 1, 10, 60, 300] as const).map((speed) => (
+              {([0, 1, 2, 4, 10, 60, 300] as const).map((speed) => (
                 <Button
                   key={speed}
                   variant={playbackRate === speed ? 'default' : 'outline'}
@@ -1424,7 +1600,15 @@ function App() {
                   }}
                   aria-pressed={playbackRate === speed}
                 >
-                  {speed === 0 ? (playbackRate === 0 ? <Pause size={15} /> : <Play size={15} />) : `${speed}×`}
+                  {speed === 0 ? (
+                    playbackRate === 0 ? (
+                      <Pause size={15} />
+                    ) : (
+                      <Play size={15} />
+                    )
+                  ) : (
+                    `${speed}×`
+                  )}
                   {speed === 0 && 'Pause'}
                 </Button>
               ))}
