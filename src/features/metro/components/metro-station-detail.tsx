@@ -12,10 +12,20 @@ type Props = {
   linesById: Map<string, MetroLine>
   segments: readonly MetroLineSegment[]
   onSelectLine: (lineId: string) => void
+  onPlanFrom?: (stationId: string) => void
+  onPlanTo?: (stationId: string) => void
   onBack: () => void
 }
 
-export function MetroStationDetail({ station, linesById, segments, onSelectLine, onBack }: Props) {
+export function MetroStationDetail({
+  station,
+  linesById,
+  segments,
+  onSelectLine,
+  onPlanFrom,
+  onPlanTo,
+  onBack,
+}: Props) {
   const connectedLines = station.lineIds
     .map((id) => linesById.get(id))
     .filter((line): line is MetroLine => Boolean(line))
@@ -61,11 +71,30 @@ export function MetroStationDetail({ station, linesById, segments, onSelectLine,
             </strong>
             <p>
               {journeyEnabled
-                ? 'This station is operational. Route planning and fare estimation will arrive in Phase 3.'
+                ? 'This station is operational and available for route planning and fare estimation.'
                 : getLineStatusMessage(station.status)}
             </p>
           </div>
         </div>
+
+        {journeyEnabled && (onPlanFrom || onPlanTo) && (
+          <div className="metro-station-plan-actions">
+            {onPlanFrom && (
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => onPlanFrom(station.id)}
+              >
+                Plan from here
+              </button>
+            )}
+            {onPlanTo && (
+              <button type="button" className="primary-button" onClick={() => onPlanTo(station.id)}>
+                Plan to here
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="metro-facts">
           <div className="fact-row">

@@ -3409,3 +3409,687 @@ a:focus-visible {
     transform: none;
   }
 }
+
+/* Metro Phase 3: Journey Planner, Route Alternatives & Fare Engine */
+.metro-planner .journey-heading {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.metro-daypass-toggle {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 9px;
+  background: var(--card);
+  color: var(--green-dark);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.dark .metro-daypass-toggle {
+  color: #7ee3be;
+}
+.metro-station-field > label {
+  color: #728078;
+  font-size: 9px;
+  font-weight: 700;
+}
+.dark .metro-station-field > label {
+  color: #93a89d;
+}
+.metro-field-clear {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  background: transparent;
+  cursor: pointer;
+}
+.metro-field-clear:hover {
+  color: var(--foreground);
+  background: var(--secondary);
+}
+.metro-station-suggestions button {
+  align-items: flex-start;
+}
+.metro-station-suggestions button.is-highlighted {
+  background: #ecf5f0;
+}
+.dark .metro-station-suggestions button.is-highlighted {
+  background: #1d322a;
+}
+.metro-station-suggestions button > span.metro-suggestion-badges {
+  flex: none;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  padding-top: 4px;
+}
+.metro-line-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.metro-suggestion-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.metro-suggestion-copy strong {
+  white-space: normal;
+  line-height: 1.3;
+}
+
+.metro-departure-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+.metro-departure-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  font-weight: 700;
+}
+.metro-departure-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.metro-preset-chip {
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 10px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.metro-preset-chip.is-active {
+  border-color: #168567;
+  background: #168567;
+  color: #ffffff;
+}
+.dark .metro-preset-chip.is-active {
+  border-color: #1fa37c;
+  background: #1fa37c;
+}
+.metro-time-input {
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.metro-planner-state,
+.metro-no-route-card {
+  margin-top: 10px;
+  padding: 10px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  font-size: 11px;
+}
+.metro-no-route-card strong {
+  display: block;
+  color: var(--foreground);
+  font-size: 11.5px;
+}
+.metro-no-route-card p {
+  margin: 4px 0 0;
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+.metro-no-service-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.metro-no-service-actions .secondary-button {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 10.5px;
+}
+
+.metro-alternatives-wrap {
+  margin-top: 12px;
+}
+.metro-route-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.metro-route-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--card);
+  color: var(--foreground);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+.metro-route-card:hover {
+  border-color: #70b79d;
+}
+.metro-route-card.is-selected {
+  border-color: #168567;
+  box-shadow: 0 0 0 2px rgba(22, 133, 103, 0.16);
+}
+.dark .metro-route-card.is-selected {
+  border-color: #25b88c;
+  box-shadow: 0 0 0 2px rgba(37, 184, 140, 0.22);
+}
+.metro-route-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.metro-route-category {
+  font-size: 10px;
+  font-weight: 750;
+  color: var(--green-dark);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.dark .metro-route-category {
+  color: #7ee3be;
+}
+.metro-route-duration {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 800;
+}
+.metro-est-pill {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: 9px;
+  font-weight: 700;
+}
+.metro-route-lines-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.metro-route-line-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.metro-route-arrow {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.metro-route-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  color: var(--muted-foreground);
+  font-size: 10px;
+}
+
+.metro-journey-details {
+  margin-top: 11px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.metro-journey-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.metro-journey-summary-grid > div {
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--card);
+}
+.metro-journey-summary-grid span {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 9px;
+}
+.metro-journey-summary-grid strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 750;
+}
+.metro-service-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.metro-service-note svg {
+  flex: none;
+  margin-top: 1px;
+}
+.metro-legs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 9px;
+}
+.metro-leg-card {
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+.metro-leg-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.metro-leg-title {
+  min-width: 0;
+  flex: 1;
+}
+.metro-leg-title strong {
+  display: block;
+  font-size: 11px;
+}
+.metro-leg-title small {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 9.5px;
+}
+.metro-leg-expand {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--muted-foreground);
+  background: transparent;
+  cursor: pointer;
+}
+.metro-leg-expand:hover {
+  color: var(--foreground);
+  background: var(--secondary);
+}
+.metro-leg-endpoints {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border);
+}
+.metro-leg-endpoints button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  text-align: left;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.metro-leg-endpoints button span {
+  color: var(--muted-foreground);
+  font-size: 10px;
+}
+.metro-leg-frequency {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  color: var(--muted-foreground);
+  font-size: 9.5px;
+}
+.metro-leg-station-list {
+  margin: 7px 0 0;
+  padding: 6px 0 0 2px;
+  border-top: 1px solid var(--border);
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.metro-leg-station-list button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+.metro-leg-station-list button:hover {
+  background: var(--secondary);
+}
+.metro-leg-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 2px solid;
+  flex: none;
+}
+.metro-interchange-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-top: 6px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid #f0cf88;
+  background: #fef7e6;
+  color: #6b4205;
+  font-size: 10px;
+  line-height: 1.4;
+}
+.dark .metro-interchange-callout {
+  border-color: rgba(251, 210, 134, 0.3);
+  background: rgba(217, 155, 66, 0.14);
+  color: #fbd286;
+}
+.metro-interchange-callout svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.metro-fare-card {
+  margin-top: 12px;
+  padding: 11px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+}
+.metro-fare-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.metro-fare-head h3 {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  font-weight: 750;
+}
+.metro-fare-version-pill {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: 9.5px;
+  font-weight: 700;
+}
+.metro-fare-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 9px;
+}
+.metro-fare-tab {
+  min-height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: 10.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.metro-fare-tab.is-active {
+  border-color: #168567;
+  background: #168567;
+  color: #ffffff;
+}
+.dark .metro-fare-tab.is-active {
+  border-color: #1fa37c;
+  background: #1fa37c;
+}
+.metro-group-size-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+.metro-group-size-row label {
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.metro-group-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.metro-group-controls input {
+  width: 66px;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: 11px;
+  font-weight: 700;
+}
+.metro-fare-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 10px;
+  line-height: 1.4;
+}
+.metro-fare-alert.is-warning {
+  background: #fef3db;
+  color: #7c4a03;
+}
+.metro-fare-alert.is-info {
+  background: #e3f0fc;
+  color: #0d4b82;
+}
+.dark .metro-fare-alert.is-warning {
+  background: rgba(217, 155, 66, 0.18);
+  color: #fbd286;
+}
+.dark .metro-fare-alert.is-info {
+  background: rgba(0, 114, 206, 0.2);
+  color: #99ccff;
+}
+.metro-fare-unavailable {
+  margin-top: 9px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--secondary);
+}
+.metro-fare-unavailable strong {
+  display: block;
+  font-size: 11px;
+}
+.metro-fare-unavailable p {
+  margin: 3px 0 0;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.metro-fare-breakdown {
+  margin-top: 9px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--secondary);
+}
+.metro-fare-price-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.metro-fare-category-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+}
+.metro-fare-discount-pill {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #dff4eb;
+  color: #0e5a43;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+.dark .metro-fare-discount-pill {
+  background: rgba(31, 163, 124, 0.24);
+  color: #96ebd0;
+}
+.metro-fare-amount-stack {
+  text-align: right;
+}
+.metro-fare-price {
+  display: block;
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--green-dark);
+}
+.dark .metro-fare-price {
+  color: #7ee3be;
+}
+.metro-fare-savings {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 9.5px;
+}
+.metro-fare-conditions {
+  margin: 7px 0 0;
+  padding-left: 15px;
+  color: var(--muted-foreground);
+  font-size: 9.5px;
+  line-height: 1.45;
+}
+.metro-daypass-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 9px;
+}
+.metro-daypass-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--secondary);
+}
+.metro-daypass-row strong {
+  display: block;
+  font-size: 11px;
+}
+.metro-daypass-row small {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 9.5px;
+}
+.metro-fare-meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.metro-fare-meta span {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 9px;
+}
+.metro-fare-meta strong {
+  display: block;
+  margin-top: 1px;
+  font-size: 9.5px;
+  font-weight: 700;
+  word-break: break-word;
+}
+.metro-fare-disclaimer {
+  margin: 8px 0 0 !important;
+  color: var(--muted-foreground) !important;
+  font-size: 9.5px !important;
+  line-height: 1.4 !important;
+}
+.metro-fare-muted {
+  margin: 6px 0 0 !important;
+  color: var(--muted-foreground) !important;
+  font-size: 10.5px !important;
+}
+.metro-station-plan-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.metro-station-plan-actions button {
+  min-height: 38px;
+}
+@media (max-width: 700px) {
+  .metro-fare-tab,
+  .metro-preset-chip {
+    min-height: 38px;
+  }
+  .metro-fare-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

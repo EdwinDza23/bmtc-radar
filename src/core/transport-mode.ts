@@ -51,6 +51,12 @@ export type ModeTransientState = {
     selectedLineId: string
     selectedDirection: string
     selectedStationId: string
+    originStationId: string
+    destinationStationId: string
+    selectedJourneyId: string
+    departureTimeSec: number | null
+    fareCategory: string
+    passengerCount: number
   }
 }
 
@@ -89,6 +95,12 @@ export function createEmptyTransientState(): ModeTransientState {
       selectedLineId: '',
       selectedDirection: '',
       selectedStationId: '',
+      originStationId: '',
+      destinationStationId: '',
+      selectedJourneyId: '',
+      departureTimeSec: null,
+      fareCategory: 'SMART_CARD',
+      passengerCount: 25,
     },
   }
 }

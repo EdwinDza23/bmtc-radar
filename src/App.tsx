@@ -54,12 +54,17 @@ import {
   buildMetroDisplayLines,
   loadMetroNetwork,
   loadMetroPlannedNetwork,
+  loadMetroSchedules,
   loadMetroShapes,
 } from './features/metro/metro-network'
+import { loadMetroFareCatalog, loadMetroGtfsFares } from './features/metro/metro-fares'
+import type { GtfsFaresSnapshot, MetroFareCatalog } from './features/metro/metro-fare.types'
+import type { MetroJourneyOption } from './features/metro/metro-routing'
 import type {
   MetroNetworkFilterCategory,
   MetroNetworkSnapshot,
   MetroPlannedNetworkSnapshot,
+  MetroScheduleSnapshot,
   MetroShapesMap,
 } from './features/metro/metro.types'
 import { MetroNetworkFilters } from './features/metro/components/metro-network-filters'
@@ -184,6 +189,15 @@ function App() {
   const [metroNetwork, setMetroNetwork] = useState<MetroNetworkSnapshot>()
   const [metroPlanned, setMetroPlanned] = useState<MetroPlannedNetworkSnapshot>()
   const [metroShapes, setMetroShapes] = useState<MetroShapesMap>({})
+  const [metroSchedules, setMetroSchedules] = useState<MetroScheduleSnapshot>()
+  const [metroSchedulesLoading, setMetroSchedulesLoading] = useState(false)
+  const [metroSchedulesError, setMetroSchedulesError] = useState('')
+  const [metroSchedulesRetryCount, setMetroSchedulesRetryCount] = useState(0)
+  const [metroFareCatalog, setMetroFareCatalog] = useState<MetroFareCatalog>()
+  const [metroGtfsFares, setMetroGtfsFares] = useState<GtfsFaresSnapshot>()
+  const [metroFaresLoading, setMetroFaresLoading] = useState(false)
+  const [metroFaresError, setMetroFaresError] = useState('')
+  const [metroFaresRetryCount, setMetroFaresRetryCount] = useState(0)
   const [metroLoading, setMetroLoading] = useState(false)
   const [metroError, setMetroError] = useState('')
   const [metroRetryCount, setMetroRetryCount] = useState(0)
@@ -193,6 +207,12 @@ function App() {
   const [selectedMetroLineId, setSelectedMetroLineId] = useState('')
   const [selectedMetroDirection, setSelectedMetroDirection] = useState('')
   const [selectedMetroStationId, setSelectedMetroStationId] = useState('')
+  const [metroOriginStationId, setMetroOriginStationId] = useState('')
+  const [metroDestinationStationId, setMetroDestinationStationId] = useState('')
+  const [metroSelectedJourney, setMetroSelectedJourney] = useState<MetroJourneyOption | undefined>()
+  const [metroDepartureTimeSec, setMetroDepartureTimeSec] = useState<number | null>(null)
+  const [metroFareCategory, setMetroFareCategory] = useState('SMART_CARD')
+  const [metroPassengerCount, setMetroPassengerCount] = useState(25)
   const [metroFilters, setMetroFilters] =
     useState<MetroNetworkFilterCategory[]>(DEFAULT_METRO_FILTERS)
 
@@ -365,6 +385,67 @@ function App() {
 
     return () => controller.abort()
   }, [metroNetwork, metroPlanned, metroRetryCount, metroShapes, transportMode])
+
+  useEffect(() => {
+    if (transportMode !== 'metro' || metroSchedules) return
+    const controller = new AbortController()
+    const epoch = modeEpochRef.current
+    setMetroSchedulesLoading(true)
+    setMetroSchedulesError('')
+    loadMetroSchedules(controller.signal)
+      .then((loaded) => {
+        if (
+          controller.signal.aborted ||
+          !isModeResponseCurrent('metro', epoch, activeModeRef.current, modeEpochRef.current)
+        ) {
+          return
+        }
+        setMetroSchedules(loaded)
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        if (!isModeResponseCurrent('metro', epoch, activeModeRef.current, modeEpochRef.current)) {
+          return
+        }
+        setMetroSchedulesError(
+          error instanceof Error ? error.message : 'Could not load Metro schedules',
+        )
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setMetroSchedulesLoading(false)
+      })
+    return () => controller.abort()
+  }, [metroSchedules, metroSchedulesRetryCount, transportMode])
+
+  useEffect(() => {
+    if (transportMode !== 'metro' || (metroFareCatalog && metroGtfsFares)) return
+    const controller = new AbortController()
+    const epoch = modeEpochRef.current
+    setMetroFaresLoading(true)
+    setMetroFaresError('')
+    Promise.all([loadMetroFareCatalog(controller.signal), loadMetroGtfsFares(controller.signal)])
+      .then(([catalog, gtfs]) => {
+        if (
+          controller.signal.aborted ||
+          !isModeResponseCurrent('metro', epoch, activeModeRef.current, modeEpochRef.current)
+        ) {
+          return
+        }
+        setMetroFareCatalog(catalog)
+        setMetroGtfsFares(gtfs)
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        if (!isModeResponseCurrent('metro', epoch, activeModeRef.current, modeEpochRef.current)) {
+          return
+        }
+        setMetroFaresError(error instanceof Error ? error.message : 'Could not load Metro fares')
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setMetroFaresLoading(false)
+      })
+    return () => controller.abort()
+  }, [metroFareCatalog, metroFaresRetryCount, metroGtfsFares, transportMode])
 
   useEffect(() => {
     const timer = window.setInterval(() => setClock(Date.now()), 15_000)
@@ -619,12 +700,18 @@ function App() {
     setPlaybackRate(0)
     setTimeDialogOpen(false)
 
-    // Clear all Metro transient selection and search state.
+    // Clear all Metro transient selection, search, and planner state.
     setSelectedMetroLineId('')
     setSelectedMetroDirection('')
     setSelectedMetroStationId('')
     setMetroQuery('')
     setMetroShowResults(false)
+    setMetroOriginStationId('')
+    setMetroDestinationStationId('')
+    setMetroSelectedJourney(undefined)
+    setMetroDepartureTimeSec(null)
+    setMetroFareCategory('SMART_CARD')
+    setMetroPassengerCount(25)
 
     setTransportMode(nextMode)
   }, [])
@@ -871,6 +958,7 @@ function App() {
                 activeFilters: metroFilters,
                 selectedLineId: selectedMetroLineId,
                 selectedStationId: selectedMetroStationId,
+                selectedJourney: metroSelectedJourney,
                 onSelectLine: openMetroLine,
                 onSelectStation: openMetroStation,
               }
@@ -938,6 +1026,13 @@ function App() {
         {transportMode === 'metro' ? (
           <MetroSidebar
             network={metroNetwork}
+            schedules={metroSchedules}
+            schedulesLoading={metroSchedulesLoading}
+            schedulesError={metroSchedulesError}
+            fareCatalog={metroFareCatalog}
+            gtfsFares={metroGtfsFares}
+            faresLoading={metroFaresLoading}
+            faresError={metroFaresError}
             displayLines={displayMetroLines}
             loading={metroLoading}
             error={metroError}
@@ -947,6 +1042,12 @@ function App() {
             selectedLineId={selectedMetroLineId}
             selectedDirection={selectedMetroDirection}
             selectedStationId={selectedMetroStationId}
+            originStationId={metroOriginStationId}
+            destinationStationId={metroDestinationStationId}
+            selectedJourney={metroSelectedJourney}
+            departureTimeSec={metroDepartureTimeSec}
+            fareCategory={metroFareCategory}
+            passengerCount={metroPassengerCount}
             activeFilters={metroFilters}
             location={location}
             onQueryChange={setMetroQuery}
@@ -955,10 +1056,32 @@ function App() {
             onSelectLine={openMetroLine}
             onSelectDirection={setSelectedMetroDirection}
             onSelectStation={openMetroStation}
+            onOriginChange={setMetroOriginStationId}
+            onDestinationChange={setMetroDestinationStationId}
+            onSwapStations={() => {
+              setMetroOriginStationId(metroDestinationStationId)
+              setMetroDestinationStationId(metroOriginStationId)
+            }}
+            onSelectJourney={setMetroSelectedJourney}
+            onDepartureTimeSecChange={setMetroDepartureTimeSec}
+            onFareCategoryChange={setMetroFareCategory}
+            onPassengerCountChange={setMetroPassengerCount}
+            onPlanFromStation={(stationId) => {
+              setMetroOriginStationId(stationId)
+              if (metroDestinationStationId === stationId) setMetroDestinationStationId('')
+              clearMetroSelection()
+            }}
+            onPlanToStation={(stationId) => {
+              setMetroDestinationStationId(stationId)
+              if (metroOriginStationId === stationId) setMetroOriginStationId('')
+              clearMetroSelection()
+            }}
             onClearSelection={clearMetroSelection}
             onResetFilters={() => setMetroFilters(DEFAULT_METRO_FILTERS)}
             onLocate={locate}
             onRetryLoad={() => setMetroRetryCount((count) => count + 1)}
+            onRetrySchedules={() => setMetroSchedulesRetryCount((count) => count + 1)}
+            onRetryFares={() => setMetroFaresRetryCount((count) => count + 1)}
           />
         ) : (
           <>

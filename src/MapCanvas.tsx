@@ -16,14 +16,17 @@ import type {
 import {
   METRO_INTERACTIVE_LINE_LAYERS,
   METRO_INTERACTIVE_STATION_LAYERS,
+  buildMetroJourneyGeoJson,
   buildMetroLinesGeoJson,
   buildMetroSelectedLineGeoJson,
   buildMetroStationsGeoJson,
   ensureMetroLayers,
+  getMetroJourneyBounds,
   getMetroLinesBounds,
   removeMetroLayersAndSources,
   updateMetroLayerData,
 } from './features/metro/metro-map-layers'
+import type { MetroJourneyOption } from './features/metro/metro-routing'
 import { vehicleMarker } from './vehicleMarkers'
 import { Button } from './components/ui/button'
 import { Compass, House, LocateFixed, Minus, Plus } from 'lucide-react'
@@ -38,6 +41,7 @@ type MetroMapProps = {
   activeFilters: MetroNetworkFilterCategory[]
   selectedLineId: string
   selectedStationId: string
+  selectedJourney?: MetroJourneyOption
   onSelectLine: (lineId: string) => void
   onSelectStation: (stationId: string) => void
 }
@@ -338,6 +342,7 @@ export function MapCanvas({
   const loadedMapRef = useRef<MapInstance | null>(null)
   const lastFocusedMetroLineRef = useRef('')
   const lastFocusedMetroStationRef = useRef('')
+  const lastFocusedMetroJourneyRef = useRef('')
   const routesById = useMemo(() => new Map(routes.map((route) => [route.id, route])), [routes])
   callbacks.current = { onStop, onVehicle }
   modeRef.current = mode
@@ -988,6 +993,7 @@ export function MapCanvas({
       setMetroStationTooltip(null)
       lastFocusedMetroLineRef.current = ''
       lastFocusedMetroStationRef.current = ''
+      lastFocusedMetroJourneyRef.current = ''
       removeMetroLayersAndSources(map)
       for (const id of BMTC_LAYER_IDS) {
         if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', 'visible')
@@ -1000,12 +1006,20 @@ export function MapCanvas({
     if (!ready || !map || loadedMapRef.current !== map || mode !== 'metro' || !metro) return
     ensureMetroLayers(map, mapTheme === 'dark')
     const linesById = new Map(metro.lines.map((item) => [item.id, item]))
+    const stationsById = new Map(metro.stations.map((item) => [item.id, item]))
+    const journeyGeo = buildMetroJourneyGeoJson(
+      metro.selectedJourney,
+      linesById,
+      stationsById,
+      metro.shapes,
+    )
     updateMetroLayerData(map, {
       lines: buildMetroLinesGeoJson(
         metro.lines,
         metro.shapes,
         metro.activeFilters,
         metro.selectedLineId,
+        Boolean(metro.selectedJourney),
       ),
       selectedLine: buildMetroSelectedLineGeoJson(metro.lines, metro.shapes, metro.selectedLineId),
       stations: buildMetroStationsGeoJson(
@@ -1016,8 +1030,30 @@ export function MapCanvas({
         metro.selectedLineId,
         metro.segments,
       ),
+      journeyRoute: journeyGeo.route,
+      journeyStops: journeyGeo.stops,
     })
   }, [mapTheme, metro, mode, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!ready || !map || mode !== 'metro' || !metro) return
+    const journeyId = metro.selectedJourney?.id ?? ''
+    if (!journeyId) {
+      lastFocusedMetroJourneyRef.current = ''
+      return
+    }
+    if (lastFocusedMetroJourneyRef.current === journeyId) return
+    lastFocusedMetroJourneyRef.current = journeyId
+    const stationsById = new Map(metro.stations.map((item) => [item.id, item]))
+    const bounds = getMetroJourneyBounds(metro.selectedJourney, stationsById, metro.shapes)
+    if (!bounds) return
+    map.fitBounds(bounds, {
+      padding: mapPadding(map, sidebarCollapsed),
+      maxZoom: 14.2,
+      duration: 750,
+    })
+  }, [metro?.selectedJourney, metro?.shapes, metro?.stations, mode, ready, sidebarCollapsed])
 
   useEffect(() => {
     const map = mapRef.current

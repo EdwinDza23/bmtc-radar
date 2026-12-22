@@ -13,8 +13,15 @@ import type {
   MetroShapesMap,
   MetroStation,
 } from './metro.types.ts'
+import type { MetroJourneyOption } from './metro-routing.ts'
 
-export const METRO_SOURCE_IDS = ['metro-lines', 'metro-selected-line', 'metro-stations'] as const
+export const METRO_SOURCE_IDS = [
+  'metro-lines',
+  'metro-selected-line',
+  'metro-journey-route',
+  'metro-stations',
+  'metro-journey-stops',
+] as const
 
 export const METRO_LAYER_IDS = [
   'metro-lines-casing',
@@ -25,11 +32,16 @@ export const METRO_LAYER_IDS = [
   'metro-lines-operational',
   'metro-selected-line-casing',
   'metro-selected-line-core',
+  'metro-journey-casing',
+  'metro-journey-line',
   'metro-station-selected-ring',
   'metro-station-interchange-halo',
   'metro-stations-circles',
   'metro-station-interchange-labels',
   'metro-station-labels',
+  'metro-journey-stops-halo',
+  'metro-journey-stops-circles',
+  'metro-journey-stops-labels',
 ] as const
 
 export const METRO_INTERACTIVE_STATION_LAYERS = [
@@ -81,6 +93,7 @@ export function buildMetroLinesGeoJson(
   shapes: MetroShapesMap,
   activeFilters: readonly MetroNetworkFilterCategory[],
   selectedLineId = '',
+  hasSelectedJourney = false,
 ): FeatureCollection<LineString> {
   const features: Feature<LineString>[] = []
 
@@ -104,7 +117,7 @@ export function buildMetroLinesGeoJson(
               status: line.status,
               renderStyle,
               isSelected: line.id === selectedLineId,
-              dimmed: Boolean(selectedLineId && line.id !== selectedLineId),
+              dimmed: hasSelectedJourney || Boolean(selectedLineId && line.id !== selectedLineId),
               isJourneyEnabled: line.isJourneyEnabled,
             },
           })
@@ -132,7 +145,7 @@ export function buildMetroLinesGeoJson(
             status: seg.status,
             renderStyle: segStyle,
             isSelected: line.id === selectedLineId,
-            dimmed: Boolean(selectedLineId && line.id !== selectedLineId),
+            dimmed: hasSelectedJourney || Boolean(selectedLineId && line.id !== selectedLineId),
             isJourneyEnabled: false,
           },
         })
@@ -242,6 +255,156 @@ export function getMetroLinesBounds(
     }
   }
 
+  return found ? [minLon, minLat, maxLon, maxLat] : null
+}
+
+function nearestCoordIndex(coords: readonly [number, number][], target: [number, number]): number {
+  let bestIdx = 0
+  let bestDist = Infinity
+  for (let i = 0; i < coords.length; i++) {
+    const dx = coords[i]![0] - target[0]
+    const dy = coords[i]![1] - target[1]
+    const d = dx * dx + dy * dy
+    if (d < bestDist) {
+      bestDist = d
+      bestIdx = i
+    }
+  }
+  return bestIdx
+}
+
+function sliceLegCoordinates(
+  legStationIds: readonly string[],
+  shapeId: string,
+  shapes: MetroShapesMap,
+  stationsById: Map<string, MetroStation>,
+): [number, number][] {
+  const board = stationsById.get(legStationIds[0] ?? '')
+  const alight = stationsById.get(legStationIds.at(-1) ?? '')
+  const encoded = shapeId ? shapes[shapeId] : undefined
+  if (encoded && board && alight) {
+    const decoded = decodePolyline(encoded)
+    if (decoded.length >= 2) {
+      const startIdx = nearestCoordIndex(decoded, [board.lon, board.lat])
+      const endIdx = nearestCoordIndex(decoded, [alight.lon, alight.lat])
+      if (startIdx < endIdx) {
+        return decoded.slice(startIdx, endIdx + 1)
+      }
+      if (startIdx > endIdx) {
+        return decoded.slice(endIdx, startIdx + 1).reverse()
+      }
+    }
+  }
+  return legStationIds
+    .map((id) => stationsById.get(id))
+    .filter((s): s is MetroStation => Boolean(s))
+    .map((s) => [s.lon, s.lat] as [number, number])
+}
+
+export function buildMetroJourneyGeoJson(
+  journey: MetroJourneyOption | undefined,
+  linesById: Map<string, MetroLine>,
+  stationsById: Map<string, MetroStation>,
+  shapes: MetroShapesMap,
+): {
+  route: FeatureCollection<LineString>
+  stops: FeatureCollection<Point>
+} {
+  if (!journey) {
+    return {
+      route: { type: 'FeatureCollection', features: [] },
+      stops: { type: 'FeatureCollection', features: [] },
+    }
+  }
+
+  const routeFeatures: Feature<LineString>[] = []
+  for (let i = 0; i < journey.legs.length; i++) {
+    const leg = journey.legs[i]!
+    const coords = sliceLegCoordinates(leg.stationIds, leg.shapeId, shapes, stationsById)
+    if (coords.length < 2) continue
+    const line = linesById.get(leg.lineId)
+    routeFeatures.push({
+      type: 'Feature',
+      id: `journey-leg-${i}-${leg.lineId}`,
+      geometry: { type: 'LineString', coordinates: coords },
+      properties: {
+        legIndex: i,
+        lineId: leg.lineId,
+        lineName: line?.name ?? leg.lineId,
+        color: line?.color ?? '#168567',
+      },
+    })
+  }
+
+  const interchangeIds = new Set(journey.interchanges.map((ix) => ix.stationId))
+  const stopFeatures: Feature<Point>[] = []
+  for (let i = 0; i < journey.orderedStationIds.length; i++) {
+    const sid = journey.orderedStationIds[i]!
+    const station = stationsById.get(sid)
+    if (!station) continue
+    const isOrigin = sid === journey.originStationId
+    const isDest = sid === journey.destinationStationId
+    const isInterchange = interchangeIds.has(sid)
+    const role = isOrigin
+      ? 'origin'
+      : isDest
+        ? 'destination'
+        : isInterchange
+          ? 'interchange'
+          : 'intermediate'
+    const legForStation = journey.legs.find((l) => l.stationIds.includes(sid)) ?? journey.legs[0]
+    const lineColor = (legForStation && linesById.get(legForStation.lineId)?.color) ?? '#168567'
+    const labelText = isOrigin
+      ? `Start · ${station.name}`
+      : isDest
+        ? `End · ${station.name}`
+        : isInterchange
+          ? `${station.name} ⇄`
+          : station.name
+
+    stopFeatures.push({
+      type: 'Feature',
+      id: `journey-stop-${sid}`,
+      geometry: { type: 'Point', coordinates: [station.lon, station.lat] },
+      properties: {
+        stationId: sid,
+        name: station.name,
+        role,
+        isMajor: role !== 'intermediate',
+        color: lineColor,
+        labelText,
+      },
+    })
+  }
+
+  return {
+    route: { type: 'FeatureCollection', features: routeFeatures },
+    stops: { type: 'FeatureCollection', features: stopFeatures },
+  }
+}
+
+export function getMetroJourneyBounds(
+  journey: MetroJourneyOption | undefined,
+  stationsById: Map<string, MetroStation>,
+  shapes: MetroShapesMap,
+): [number, number, number, number] | null {
+  if (!journey) return null
+  let minLon = Infinity
+  let minLat = Infinity
+  let maxLon = -Infinity
+  let maxLat = -Infinity
+  let found = false
+
+  for (const leg of journey.legs) {
+    const coords = sliceLegCoordinates(leg.stationIds, leg.shapeId, shapes, stationsById)
+    for (const [lon, lat] of coords) {
+      found = true
+      if (lon < minLon) minLon = lon
+      if (lat < minLat) minLat = lat
+      if (lon > maxLon) maxLon = lon
+      if (lat > maxLat) maxLat = lat
+    }
+  }
   return found ? [minLon, minLat, maxLon, maxLat] : null
 }
 
@@ -357,6 +520,28 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
       },
     },
     {
+      id: 'metro-journey-casing',
+      type: 'line',
+      source: 'metro-journey-route',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': casingColor,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 9.5, 14, 13, 17, 16],
+        'line-opacity': 0.96,
+      },
+    },
+    {
+      id: 'metro-journey-line',
+      type: 'line',
+      source: 'metro-journey-route',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 5.2, 14, 7.5, 17, 9.5],
+        'line-opacity': 1,
+      },
+    },
+    {
       id: 'metro-station-selected-ring',
       type: 'circle',
       source: 'metro-stations',
@@ -438,6 +623,79 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
         'text-halo-width': 1.5,
       },
     },
+    {
+      id: 'metro-journey-stops-halo',
+      type: 'circle',
+      source: 'metro-journey-stops',
+      filter: ['==', ['get', 'isMajor'], true],
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 8.5, 14, 11.5, 17, 14],
+        'circle-color': [
+          'match',
+          ['get', 'role'],
+          'origin',
+          'rgba(22, 133, 103, 0.24)',
+          'destination',
+          'rgba(18, 88, 66, 0.26)',
+          'rgba(245, 158, 11, 0.25)',
+        ],
+        'circle-stroke-color': [
+          'match',
+          ['get', 'role'],
+          'origin',
+          '#168567',
+          'destination',
+          '#0f4c3a',
+          '#d97706',
+        ],
+        'circle-stroke-width': 2.2,
+      },
+    },
+    {
+      id: 'metro-journey-stops-circles',
+      type: 'circle',
+      source: 'metro-journey-stops',
+      paint: {
+        'circle-radius': [
+          'case',
+          ['get', 'isMajor'],
+          ['interpolate', ['linear'], ['zoom'], 10, 5.5, 14, 7.2, 17, 9],
+          ['interpolate', ['linear'], ['zoom'], 10, 3.2, 14, 4.8, 17, 6.2],
+        ],
+        'circle-color': [
+          'match',
+          ['get', 'role'],
+          'origin',
+          '#168567',
+          'destination',
+          '#0f4c3a',
+          'interchange',
+          '#f59e0b',
+          stationFill,
+        ],
+        'circle-stroke-color': ['case', ['get', 'isMajor'], stationFill, ['get', 'color']],
+        'circle-stroke-width': ['case', ['get', 'isMajor'], 2.4, 2],
+      },
+    },
+    {
+      id: 'metro-journey-stops-labels',
+      type: 'symbol',
+      source: 'metro-journey-stops',
+      filter: ['==', ['get', 'isMajor'], true],
+      layout: {
+        'text-field': ['get', 'labelText'],
+        'text-size': ['interpolate', ['linear'], ['zoom'], 10, 11, 14, 13],
+        'text-offset': [0, 1.45],
+        'text-anchor': 'top',
+        'text-allow-overlap': true,
+        'text-max-width': 14,
+      },
+      paint: {
+        'text-color': labelColor,
+        'text-halo-color': labelHalo,
+        'text-halo-width': 2,
+      },
+    },
   ]
 
   for (const layer of layerDefs) {
@@ -450,6 +708,7 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
   if (map.setPaintProperty) {
     map.setPaintProperty('metro-lines-casing', 'line-color', casingColor)
     map.setPaintProperty('metro-selected-line-casing', 'line-color', selectedRingColor)
+    map.setPaintProperty('metro-journey-casing', 'line-color', casingColor)
     map.setPaintProperty('metro-station-selected-ring', 'circle-stroke-color', selectedRingColor)
     map.setPaintProperty('metro-station-interchange-halo', 'circle-color', stationFill)
     map.setPaintProperty('metro-station-interchange-halo', 'circle-stroke-color', labelColor)
@@ -458,6 +717,8 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
     map.setPaintProperty('metro-station-interchange-labels', 'text-halo-color', labelHalo)
     map.setPaintProperty('metro-station-labels', 'text-color', labelColor)
     map.setPaintProperty('metro-station-labels', 'text-halo-color', labelHalo)
+    map.setPaintProperty('metro-journey-stops-labels', 'text-color', labelColor)
+    map.setPaintProperty('metro-journey-stops-labels', 'text-halo-color', labelHalo)
   }
 }
 
@@ -467,6 +728,8 @@ export function updateMetroLayerData(
     lines: FeatureCollection<LineString>
     selectedLine: FeatureCollection<LineString>
     stations: FeatureCollection<Point>
+    journeyRoute?: FeatureCollection<LineString>
+    journeyStops?: FeatureCollection<Point>
   },
 ): void {
   const setGeoJson = (sourceId: string, data: FeatureCollection) => {
@@ -479,6 +742,8 @@ export function updateMetroLayerData(
   setGeoJson('metro-lines', payload.lines)
   setGeoJson('metro-selected-line', payload.selectedLine)
   setGeoJson('metro-stations', payload.stations)
+  setGeoJson('metro-journey-route', payload.journeyRoute ?? EMPTY_COLLECTION)
+  setGeoJson('metro-journey-stops', payload.journeyStops ?? EMPTY_COLLECTION)
 }
 
 export function removeMetroLayersAndSources(map: MetroMapHost): void {
