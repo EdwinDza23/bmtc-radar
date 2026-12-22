@@ -23,14 +23,48 @@ import {
   Route as RouteIcon,
   Search,
   Sun,
+  TrainFront,
   X,
 } from 'lucide-react'
-import { MapCanvas, decodePolyline } from './MapCanvas'
+import { MapCanvas } from './MapCanvas'
 import { RidePanel, type RideCamera } from './RidePanel'
 import { closestPattern, nextStopAlongRoute } from './routeProgress'
 import { fetchVehicles } from './realtime'
 import type { Network, Pattern, Route, Stop, Vehicle } from './types'
 import { serviceTypeFor, serviceTypes, type ServiceType } from './vehicleMarkers'
+import { ago, formatIstDate, formatIstTime, istDayStart } from './core/time'
+import {
+  DEFAULT_TRANSPORT_MODE,
+  isModeResponseCurrent,
+  isTransportMode,
+  type TransportMode,
+} from './core/transport-mode'
+import {
+  distanceMeters,
+  filterBmtcRoutes,
+  filterBmtcStops,
+  matchDirectBmtcJourneys,
+  routeDirection,
+  vehiclesAtTime,
+  type JourneyOption,
+  type VehicleSnapshot,
+} from './features/bmtc/bmtc-helpers'
+import {
+  DEFAULT_METRO_FILTERS,
+  buildMetroDisplayLines,
+  loadMetroNetwork,
+  loadMetroPlannedNetwork,
+  loadMetroShapes,
+} from './features/metro/metro-network'
+import type {
+  MetroNetworkFilterCategory,
+  MetroNetworkSnapshot,
+  MetroPlannedNetworkSnapshot,
+  MetroShapesMap,
+} from './features/metro/metro.types'
+import { MetroNetworkFilters } from './features/metro/components/metro-network-filters'
+import { MetroSidebar } from './features/metro/components/metro-sidebar'
+import { decodePolyline } from './core/polyline'
 import { Button } from './components/ui/button'
 import {
   Dialog,
@@ -43,98 +77,6 @@ import { Slider } from './components/ui/slider'
 import { ToggleGroup, ToggleGroupItem } from './components/ui/toggle-group'
 
 type ThemeMode = 'light' | 'dark' | 'system'
-
-function istDayStart(timestamp: number) {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(timestamp)
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]))
-  return Date.UTC(Number(values.year), Number(values.month) - 1, Number(values.day)) - 330 * 60_000
-}
-
-function formatIstTime(timestamp: number) {
-  return new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).format(timestamp)
-}
-
-function formatIstDate(timestamp: number) {
-  return new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-  }).format(timestamp)
-}
-
-function ago(seconds: number) {
-  if (seconds < 8) return 'just now'
-  if (seconds < 60) return `${Math.floor(seconds)} sec ago`
-  const minutes = Math.floor(seconds / 60)
-  return `${minutes} min ago`
-}
-
-type VehicleSnapshot = { timestamp: number; vehicles: Vehicle[] }
-
-function vehiclesAtTime(snapshots: VehicleSnapshot[], timestamp: number) {
-  let before: VehicleSnapshot | undefined
-  let after: VehicleSnapshot | undefined
-  for (const snapshot of snapshots) {
-    if (snapshot.timestamp <= timestamp) before = snapshot
-    if (snapshot.timestamp >= timestamp) {
-      after = snapshot
-      break
-    }
-  }
-  if (!before) return []
-  const nearestDelta = Math.min(
-    Math.abs(timestamp - before.timestamp),
-    after ? Math.abs(after.timestamp - timestamp) : Infinity,
-  )
-  if (nearestDelta > 90_000) return []
-  if (!after || after.timestamp === before.timestamp) return before.vehicles
-
-  const fraction = Math.max(
-    0,
-    Math.min(1, (timestamp - before.timestamp) / (after.timestamp - before.timestamp)),
-  )
-  const nextById = new Map(after.vehicles.map((vehicle) => [vehicle.id, vehicle]))
-  return before.vehicles.map((vehicle) => {
-    const next = nextById.get(vehicle.id)
-    if (!next) return vehicle
-    return {
-      ...vehicle,
-      lat: vehicle.lat + (next.lat - vehicle.lat) * fraction,
-      lon: vehicle.lon + (next.lon - vehicle.lon) * fraction,
-      bearing: vehicle.bearing ?? next.bearing,
-      speed: vehicle.speed ?? next.speed,
-      timestamp: timestamp / 1000,
-    }
-  })
-}
-
-function distanceMeters(aLat: number, aLon: number, bLat: number, bLon: number) {
-  const radians = (degrees: number) => (degrees * Math.PI) / 180
-  const dLat = radians(bLat - aLat)
-  const dLon = radians(bLon - aLon)
-  const q =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(radians(aLat)) * Math.cos(radians(bLat)) * Math.sin(dLon / 2) ** 2
-  return 6_371_000 * 2 * Math.atan2(Math.sqrt(q), Math.sqrt(1 - q))
-}
-
-function routeDirection(pattern: Pattern, stops: Map<string, Stop>) {
-  const first = stops.get(pattern.stopIds[0] ?? '')?.name
-  const last = stops.get(pattern.stopIds.at(-1) ?? '')?.name
-  const destination = pattern.headsign || last || 'Route direction'
-  return `${first ? `${first} → ` : ''}${destination}`
-}
 
 function RouteBadge({ route }: { route: Route }) {
   const color = `#${route.color || '158263'}`
@@ -177,8 +119,6 @@ function StopRow({ stop, onClick }: { stop: Stop; onClick: () => void }) {
     </button>
   )
 }
-
-type JourneyOption = { route: Route; pattern: Pattern; stopCount: number }
 
 function StopPicker({
   label,
@@ -236,6 +176,26 @@ function StopPicker({
 }
 
 function App() {
+  const [transportMode, setTransportMode] = useState<TransportMode>(DEFAULT_TRANSPORT_MODE)
+  const activeModeRef = useRef<TransportMode>(DEFAULT_TRANSPORT_MODE)
+  const modeEpochRef = useRef(0)
+  const bmtcAsyncAbortRef = useRef<AbortController | undefined>(undefined)
+  const metroAbortRef = useRef<AbortController | undefined>(undefined)
+  const [metroNetwork, setMetroNetwork] = useState<MetroNetworkSnapshot>()
+  const [metroPlanned, setMetroPlanned] = useState<MetroPlannedNetworkSnapshot>()
+  const [metroShapes, setMetroShapes] = useState<MetroShapesMap>({})
+  const [metroLoading, setMetroLoading] = useState(false)
+  const [metroError, setMetroError] = useState('')
+  const [metroRetryCount, setMetroRetryCount] = useState(0)
+  const [metroQuery, setMetroQuery] = useState('')
+  const [metroSearchTab, setMetroSearchTab] = useState<'lines' | 'stations'>('lines')
+  const [metroShowResults, setMetroShowResults] = useState(false)
+  const [selectedMetroLineId, setSelectedMetroLineId] = useState('')
+  const [selectedMetroDirection, setSelectedMetroDirection] = useState('')
+  const [selectedMetroStationId, setSelectedMetroStationId] = useState('')
+  const [metroFilters, setMetroFilters] =
+    useState<MetroNetworkFilterCategory[]>(DEFAULT_METRO_FILTERS)
+
   const [network, setNetwork] = useState<Network>()
   const [networkError, setNetworkError] = useState('')
   const [patternShards, setPatternShards] = useState<Record<number, Pattern[]>>({})
@@ -307,13 +267,16 @@ function App() {
   }, [])
 
   const refresh = useCallback(async () => {
+    if (activeModeRef.current !== 'bmtc') return
     requestRef.current?.abort()
     const controller = new AbortController()
+    const epoch = modeEpochRef.current
     requestRef.current = controller
     setRefreshing(true)
     setFeedError('')
     try {
       const result = await fetchVehicles(controller.signal)
+      if (!isModeResponseCurrent('bmtc', epoch, activeModeRef.current, modeEpochRef.current)) return
       const now = Date.now() / 1000
       const currentVehicles = result.vehicles.filter(
         (vehicle) => now - vehicle.timestamp <= 240 && vehicle.timestamp <= now + 60,
@@ -329,6 +292,7 @@ function App() {
       setFeedTimestamp(result.timestamp)
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return
+      if (!isModeResponseCurrent('bmtc', epoch, activeModeRef.current, modeEpochRef.current)) return
       setFeedError(error instanceof Error ? error.message : 'Live positions are unavailable')
     } finally {
       if (requestRef.current === controller) {
@@ -339,15 +303,68 @@ function App() {
   }, [])
 
   useEffect(() => {
+    if (transportMode !== 'bmtc') {
+      requestRef.current?.abort()
+      return
+    }
     void refresh()
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refresh()
+      if (document.visibilityState === 'visible' && activeModeRef.current === 'bmtc') void refresh()
     }, 20_000)
     return () => {
       window.clearInterval(timer)
       requestRef.current?.abort()
     }
-  }, [refresh])
+  }, [refresh, transportMode])
+
+  useEffect(() => {
+    if (transportMode !== 'metro') {
+      metroAbortRef.current?.abort()
+      return
+    }
+    if (metroNetwork && metroPlanned && Object.keys(metroShapes).length > 0) return
+    metroAbortRef.current?.abort()
+    const controller = new AbortController()
+    const epoch = modeEpochRef.current
+    metroAbortRef.current = controller
+    setMetroLoading(true)
+    setMetroError('')
+
+    Promise.all([
+      loadMetroNetwork(controller.signal),
+      loadMetroShapes(controller.signal),
+      loadMetroPlannedNetwork(controller.signal),
+    ])
+      .then(([loadedNetwork, loadedShapes, loadedPlanned]) => {
+        if (
+          controller.signal.aborted ||
+          !isModeResponseCurrent('metro', epoch, activeModeRef.current, modeEpochRef.current)
+        ) {
+          return
+        }
+        setMetroNetwork(loadedNetwork)
+        setMetroShapes(loadedShapes)
+        setMetroPlanned(loadedPlanned)
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        if (
+          controller.signal.aborted ||
+          !isModeResponseCurrent('metro', epoch, activeModeRef.current, modeEpochRef.current)
+        ) {
+          return
+        }
+        setMetroError(error instanceof Error ? error.message : 'Could not load the Metro network')
+      })
+      .finally(() => {
+        if (metroAbortRef.current === controller) {
+          metroAbortRef.current = undefined
+          setMetroLoading(false)
+        }
+      })
+
+    return () => controller.abort()
+  }, [metroNetwork, metroPlanned, metroRetryCount, metroShapes, transportMode])
 
   useEffect(() => {
     const timer = window.setInterval(() => setClock(Date.now()), 15_000)
@@ -525,44 +542,22 @@ function App() {
     if (latest !== undefined && mapTime >= latest) setPlaybackRate(0)
   }, [historyRange.end, mapTime, playbackRate, rideVehicleId])
 
-  const matchedRoutes = useMemo(() => {
-    if (!network) return []
-    const normalized = query.trim().toLocaleLowerCase()
-    const candidates = normalized
-      ? network.routes.filter(
-          (route) =>
-            route.number.toLocaleLowerCase().includes(normalized) ||
-            route.name.toLocaleLowerCase().includes(normalized),
-        )
-      : network.routes.slice(0, 12)
-    return candidates.slice(0, 30)
-  }, [network, query])
-  const matchedStops = useMemo(() => {
-    if (!network) return []
-    const normalized = query.trim().toLocaleLowerCase()
-    if (!normalized) return network.stops.slice(0, 12)
-    return network.stops
-      .filter(
-        (stop) =>
-          stop.name.toLocaleLowerCase().includes(normalized) ||
-          stop.id.toLocaleLowerCase().includes(normalized),
-      )
-      .slice(0, 30)
-  }, [network, query])
+  const matchedRoutes = useMemo(
+    () => (network ? filterBmtcRoutes(network.routes, query) : []),
+    [network, query],
+  )
+  const matchedStops = useMemo(
+    () => (network ? filterBmtcStops(network.stops, query) : []),
+    [network, query],
+  )
 
   const originSuggestions = useMemo(() => {
-    const normalized = originQuery.trim().toLocaleLowerCase()
-    if (!network || !normalized || originStopId) return []
-    return network.stops
-      .filter((stop) => stop.name.toLocaleLowerCase().includes(normalized))
-      .slice(0, 6)
+    if (!network || !originQuery.trim() || originStopId) return []
+    return filterBmtcStops(network.stops, originQuery, 6)
   }, [network, originQuery, originStopId])
   const destinationSuggestions = useMemo(() => {
-    const normalized = destinationQuery.trim().toLocaleLowerCase()
-    if (!network || !normalized || destinationStopId) return []
-    return network.stops
-      .filter((stop) => stop.name.toLocaleLowerCase().includes(normalized))
-      .slice(0, 6)
+    if (!network || !destinationQuery.trim() || destinationStopId) return []
+    return filterBmtcStops(network.stops, destinationQuery, 6)
   }, [destinationQuery, destinationStopId, network])
 
   const clearSelection = useCallback(() => {
@@ -585,12 +580,86 @@ function App() {
     setShowResults(false)
   }, [])
 
+  const clearMetroSelection = useCallback(() => {
+    setSelectedMetroLineId('')
+    setSelectedMetroDirection('')
+    setSelectedMetroStationId('')
+    setMetroQuery('')
+    setMetroShowResults(false)
+  }, [])
+
+  const switchTransportMode = useCallback((nextMode: TransportMode) => {
+    if (activeModeRef.current === nextMode) return
+    activeModeRef.current = nextMode
+    modeEpochRef.current += 1
+    requestRef.current?.abort()
+    bmtcAsyncAbortRef.current?.abort()
+    metroAbortRef.current?.abort()
+    setRefreshing(false)
+    setMetroLoading(false)
+
+    // Clear all BMTC transient selection, search, planner, playback, and tracking state.
+    setSelectedRouteId('')
+    setSelectedPatternId('')
+    setSelectedStopId('')
+    setSelectedVehicleId('')
+    setFollowVehicleId('')
+    setRideVehicleId('')
+    setQuery('')
+    setShowResults(false)
+    setOriginQuery('')
+    setDestinationQuery('')
+    setOriginStopId('')
+    setDestinationStopId('')
+    setActiveJourneyField('')
+    setJourneyResults([])
+    setJourneyError('')
+    setJourneyLoading(false)
+    setMapTime(null)
+    setPlaybackRate(0)
+    setTimeDialogOpen(false)
+
+    // Clear all Metro transient selection and search state.
+    setSelectedMetroLineId('')
+    setSelectedMetroDirection('')
+    setSelectedMetroStationId('')
+    setMetroQuery('')
+    setMetroShowResults(false)
+
+    setTransportMode(nextMode)
+  }, [])
+
+  const displayMetroLines = useMemo(
+    () => (metroNetwork ? buildMetroDisplayLines(metroNetwork, metroPlanned) : []),
+    [metroNetwork, metroPlanned],
+  )
+
+  const openMetroLine = useCallback((lineId: string) => {
+    setSelectedMetroLineId(lineId)
+    setSelectedMetroDirection('')
+    setSelectedMetroStationId('')
+    setMetroQuery('')
+    setMetroShowResults(false)
+  }, [])
+
+  const openMetroStation = useCallback((stationId: string) => {
+    setSelectedMetroStationId(stationId)
+    setSelectedMetroLineId('')
+    setSelectedMetroDirection('')
+    setMetroQuery('')
+    setMetroShowResults(false)
+  }, [])
+
   const findJourneys = useCallback(async () => {
     if (!network || !originStopId || !destinationStopId || originStopId === destinationStopId)
       return
     const origin = stopMap.get(originStopId)
     const destination = stopMap.get(destinationStopId)
     if (!origin || !destination) return
+    bmtcAsyncAbortRef.current?.abort()
+    const controller = new AbortController()
+    bmtcAsyncAbortRef.current = controller
+    const epoch = modeEpochRef.current
     setJourneyLoading(true)
     setJourneyError('')
     setJourneyResults([])
@@ -607,31 +676,34 @@ function App() {
         buckets.map(async (bucket) => {
           const cached = patternShards[bucket]
           if (cached) return [bucket, cached] as const
-          const response = await fetch(`/data/patterns/${String(bucket).padStart(2, '0')}.json`)
+          const response = await fetch(`/data/patterns/${String(bucket).padStart(2, '0')}.json`, {
+            signal: controller.signal,
+          })
           if (!response.ok) throw new Error(`Route patterns returned ${response.status}`)
           return [bucket, (await response.json()) as Pattern[]] as const
         }),
       )
+      if (!isModeResponseCurrent('bmtc', epoch, activeModeRef.current, modeEpochRef.current)) return
       const shards = Object.fromEntries(loaded) as Record<number, Pattern[]>
       setPatternShards((current) => ({ ...current, ...shards }))
-      const options = loaded
-        .flatMap(([, patterns]) => patterns)
-        .filter((pattern) => commonRouteIds.has(pattern.routeId))
-        .flatMap((pattern) => {
-          const start = pattern.stopIds.indexOf(originStopId)
-          const end = pattern.stopIds.indexOf(destinationStopId)
-          const route = routeMap.get(pattern.routeId)
-          return route && start >= 0 && end > start
-            ? [{ route, pattern, stopCount: end - start }]
-            : []
-        })
-        .sort((a, b) => a.stopCount - b.stopCount || a.route.number.localeCompare(b.route.number))
-      setJourneyResults(options.slice(0, 12))
+      const options = matchDirectBmtcJourneys(
+        loaded.flatMap(([, patterns]) => patterns),
+        commonRouteIds,
+        originStopId,
+        destinationStopId,
+        routeMap,
+      )
+      setJourneyResults(options)
       if (!options.length) setJourneyError('No direct bus route was found between these stops.')
     } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return
+      if (!isModeResponseCurrent('bmtc', epoch, activeModeRef.current, modeEpochRef.current)) return
       setJourneyError(error instanceof Error ? error.message : 'Journey options are unavailable')
     } finally {
-      setJourneyLoading(false)
+      if (bmtcAsyncAbortRef.current === controller) {
+        bmtcAsyncAbortRef.current = undefined
+        setJourneyLoading(false)
+      }
     }
   }, [network, originStopId, patternShards, routeMap, stopMap, destinationStopId])
 
@@ -781,6 +853,7 @@ function App() {
   return (
     <main className={`app-shell${rideVehicleId ? ' is-riding' : ''}`}>
       <MapCanvas
+        mode={transportMode}
         routes={network.routes}
         stops={network.stops}
         vehicles={vehiclesForMap}
@@ -788,6 +861,21 @@ function App() {
         focusedStop={selectedStop}
         onStop={handleStopId}
         onVehicle={handleVehicleId}
+        metro={
+          transportMode === 'metro' && metroNetwork
+            ? {
+                lines: displayMetroLines,
+                stations: metroNetwork.stations,
+                segments: metroNetwork.segments,
+                shapes: metroShapes,
+                activeFilters: metroFilters,
+                selectedLineId: selectedMetroLineId,
+                selectedStationId: selectedMetroStationId,
+                onSelectLine: openMetroLine,
+                onSelectStation: openMetroStation,
+              }
+            : undefined
+        }
         locateRequest={locateRequest}
         location={location}
         onLocate={handleLocate}
@@ -801,7 +889,11 @@ function App() {
 
       <aside className={`explorer ${sidebarCollapsed ? 'is-collapsed' : ''}`}>
         <header className="brand-row">
-          <button className="brand" onClick={clearSelection} aria-label="BmtcRadar home">
+          <button
+            className="brand"
+            onClick={transportMode === 'metro' ? clearMetroSelection : clearSelection}
+            aria-label="BmtcRadar home"
+          >
             <span className="brand-mark">
               <Radio size={20} strokeWidth={2.25} />
             </span>
@@ -820,591 +912,652 @@ function App() {
           </button>
         </header>
 
-        <div className="search-wrap">
-          <Search className="search-icon" size={18} />
-          <input
-            aria-label="Search BMTC bus routes or stops"
-            placeholder="Search bus number or stop"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value)
-              setShowResults(true)
-            }}
-            onFocus={() => setShowResults(true)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') setShowResults(false)
-              if (event.key === 'Enter') {
-                const firstRoute = matchedRoutes[0]
-                if (searchMode === 'routes' && firstRoute) openRoute(firstRoute)
-                if (searchMode === 'stops' && matchedStops[0]) openStop(matchedStops[0])
+        <div className="mode-switcher">
+          <ToggleGroup
+            type="single"
+            value={transportMode}
+            onValueChange={(value) => {
+              if (isTransportMode(value) && value !== transportMode) {
+                switchTransportMode(value)
               }
             }}
-          />
-          {query && (
-            <button className="search-clear" onClick={() => setQuery('')} aria-label="Clear search">
-              <X size={15} />
-            </button>
-          )}
-          <button
-            className="locate-button"
-            onClick={locate}
-            title="Use my location"
-            aria-label="Use my location"
+            aria-label="Transport mode"
+            className="mode-switcher-group"
           >
-            <LocateFixed size={17} />
-          </button>
-          {showResults && (
-            <div className="search-popover">
-              <div className="search-tabs">
-                <button
-                  className={searchMode === 'routes' ? 'active' : ''}
-                  onClick={() => setSearchMode('routes')}
-                >
-                  <BusFront size={14} /> Bus number
-                </button>
-                <button
-                  className={searchMode === 'stops' ? 'active' : ''}
-                  onClick={() => setSearchMode('stops')}
-                >
-                  <MapPin size={14} /> Stops
-                </button>
-              </div>
-              <div className="search-results">
-                {searchMode === 'routes'
-                  ? matchedRoutes.map((route) => (
-                      <RouteRow key={route.id} route={route} onClick={() => openRoute(route)} />
-                    ))
-                  : matchedStops.map((stop) => (
-                      <StopRow key={stop.id} stop={stop} onClick={() => openStop(stop)} />
-                    ))}
-                {((searchMode === 'routes' && matchedRoutes.length === 0) ||
-                  (searchMode === 'stops' && matchedStops.length === 0)) && (
-                  <p className="empty-results">
-                    No {searchMode === 'routes' ? 'bus number' : 'stops'} found for “{query}”.
-                  </p>
-                )}
-              </div>
-            </div>
-          )}
+            <ToggleGroupItem value="bmtc" className="mode-switcher-item">
+              <BusFront size={15} />
+              <span>BMTC Bus</span>
+            </ToggleGroupItem>
+            <ToggleGroupItem value="metro" className="mode-switcher-item">
+              <TrainFront size={15} />
+              <span>Namma Metro</span>
+            </ToggleGroupItem>
+          </ToggleGroup>
         </div>
 
-        <div className="feed-strip">
-          <span
-            className={`feed-indicator ${feedError ? 'offline' : feedTimestamp ? 'on' : 'pending'}`}
+        {transportMode === 'metro' ? (
+          <MetroSidebar
+            network={metroNetwork}
+            displayLines={displayMetroLines}
+            loading={metroLoading}
+            error={metroError}
+            query={metroQuery}
+            searchTab={metroSearchTab}
+            showResults={metroShowResults}
+            selectedLineId={selectedMetroLineId}
+            selectedDirection={selectedMetroDirection}
+            selectedStationId={selectedMetroStationId}
+            activeFilters={metroFilters}
+            location={location}
+            onQueryChange={setMetroQuery}
+            onSearchTabChange={setMetroSearchTab}
+            onShowResultsChange={setMetroShowResults}
+            onSelectLine={openMetroLine}
+            onSelectDirection={setSelectedMetroDirection}
+            onSelectStation={openMetroStation}
+            onClearSelection={clearMetroSelection}
+            onResetFilters={() => setMetroFilters(DEFAULT_METRO_FILTERS)}
+            onLocate={locate}
+            onRetryLoad={() => setMetroRetryCount((count) => count + 1)}
           />
-          <span className="feed-copy">
-            <strong>
-              {feedError
-                ? 'Live feed unavailable'
-                : feedTimestamp
-                  ? 'BMTC buses on map'
-                  : 'Connecting to live feed'}
-            </strong>
-            <small>
-              {feedError
-                ? 'Schedule and stops still work'
-                : feedTimestamp
-                  ? `${vehicles.length.toLocaleString()} vehicles · ${ago(secondsOld ?? 0)}`
-                  : 'Checking current positions'}
-            </small>
-          </span>
-          <button
-            className={`refresh-button ${refreshing ? 'spinning' : ''}`}
-            onClick={() => void refresh()}
-            disabled={refreshing}
-            aria-label="Refresh live bus positions"
-            title="Refresh live bus positions"
-          >
-            <RefreshCw size={16} />
-          </button>
-        </div>
-
-        <div className="panel-scroll">
-          {selectedVehicle ? (
-            <>
-              <div className="panel-heading">
-                <button className="back-button" onClick={clearSelection}>
-                  <ArrowLeft size={17} /> Explore
-                </button>
+        ) : (
+          <>
+            <div className="search-wrap">
+              <Search className="search-icon" size={18} />
+              <input
+                aria-label="Search BMTC bus routes or stops"
+                placeholder="Search bus number or stop"
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value)
+                  setShowResults(true)
+                }}
+                onFocus={() => setShowResults(true)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') setShowResults(false)
+                  if (event.key === 'Enter') {
+                    const firstRoute = matchedRoutes[0]
+                    if (searchMode === 'routes' && firstRoute) openRoute(firstRoute)
+                    if (searchMode === 'stops' && matchedStops[0]) openStop(matchedStops[0])
+                  }
+                }}
+              />
+              {query && (
                 <button
-                  className="close-button"
-                  onClick={clearSelection}
-                  aria-label="Close bus details"
+                  className="search-clear"
+                  onClick={() => setQuery('')}
+                  aria-label="Clear search"
                 >
-                  <X size={18} />
+                  <X size={15} />
                 </button>
-              </div>
-              <section className="vehicle-detail">
-                <span className="eyebrow">
-                  <span className="live-dot" /> LIVE VEHICLE
-                </span>
-                <h1>{routeMap.get(selectedVehicle.routeId)?.number ?? 'BMTC bus'}</h1>
-                <p>
-                  {routeMap.get(selectedVehicle.routeId)?.name ||
-                    'Live position reported by the bus feed'}
-                </p>
-                <div className="fact-row">
-                  <span>Last position</span>
-                  <strong>{ago(Math.max(0, clock / 1000 - selectedVehicle.timestamp))}</strong>
-                </div>
-                <div className="fact-row">
-                  <span>Vehicle ID</span>
-                  <strong>{selectedVehicle.id}</strong>
-                </div>
-                <div className="vehicle-actions">
-                  <button
-                    className={`secondary-button${followVehicleId === selectedVehicle.id ? ' is-active' : ''}`}
-                    onClick={() =>
-                      setFollowVehicleId((current) =>
-                        current === selectedVehicle.id ? '' : selectedVehicle.id,
-                      )
-                    }
-                    aria-pressed={followVehicleId === selectedVehicle.id}
-                  >
-                    <LocateFixed size={15} />
-                    {followVehicleId === selectedVehicle.id ? 'Stop following' : 'Follow bus'}
-                  </button>
-                  <button className="primary-button" onClick={startRide}>
-                    <BusFront size={16} /> Ride in 3D
-                  </button>
-                </div>
-                {routeMap.get(selectedVehicle.routeId) && (
-                  <button
-                    className="primary-button"
-                    onClick={() => openRoute(routeMap.get(selectedVehicle.routeId)!)}
-                  >
-                    <RouteIcon size={16} /> Open route
-                  </button>
-                )}
-              </section>
-            </>
-          ) : selectedRoute ? (
-            <>
-              <div className="panel-heading">
-                <button className="back-button" onClick={clearSelection}>
-                  <ArrowLeft size={17} /> Explore
-                </button>
-                <button
-                  className="close-button"
-                  onClick={clearSelection}
-                  aria-label="Close route details"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-              <section className="route-detail">
-                <div className="route-title">
-                  <RouteBadge route={selectedRoute} />
-                  <div>
-                    <span className="eyebrow">BMTC BUS ROUTE</span>
-                    <h1>{selectedRoute.name || 'Bengaluru service'}</h1>
+              )}
+              <button
+                className="locate-button"
+                onClick={locate}
+                title="Use my location"
+                aria-label="Use my location"
+              >
+                <LocateFixed size={17} />
+              </button>
+              {showResults && (
+                <div className="search-popover">
+                  <div className="search-tabs">
+                    <button
+                      className={searchMode === 'routes' ? 'active' : ''}
+                      onClick={() => setSearchMode('routes')}
+                    >
+                      <BusFront size={14} /> Bus number
+                    </button>
+                    <button
+                      className={searchMode === 'stops' ? 'active' : ''}
+                      onClick={() => setSearchMode('stops')}
+                    >
+                      <MapPin size={14} /> Stops
+                    </button>
                   </div>
-                </div>
-                {routePatterns.length > 1 && (
-                  <label className="direction-select">
-                    <span>Direction and stop pattern</span>
-                    <span className="select-control">
-                      <select
-                        value={selectedPattern?.id ?? ''}
-                        onChange={(event) => setSelectedPatternId(event.target.value)}
-                      >
-                        {routePatterns.map((pattern) => (
-                          <option key={pattern.id} value={pattern.id}>
-                            {routeDirection(pattern, stopMap)}
-                          </option>
+                  <div className="search-results">
+                    {searchMode === 'routes'
+                      ? matchedRoutes.map((route) => (
+                          <RouteRow key={route.id} route={route} onClick={() => openRoute(route)} />
+                        ))
+                      : matchedStops.map((stop) => (
+                          <StopRow key={stop.id} stop={stop} onClick={() => openStop(stop)} />
                         ))}
-                      </select>
-                      <ChevronDown size={16} />
-                    </span>
-                  </label>
-                )}
-                {!routePatterns.length && (
-                  <div className="empty-card pattern-message">
-                    {patternErrors[selectedRoute.patternBucket] ? (
-                      <>
-                        <span>{patternErrors[selectedRoute.patternBucket]}</span>
-                        <button
-                          className="inline-retry"
-                          onClick={() =>
-                            setPatternErrors((current) => {
-                              const next = { ...current }
-                              delete next[selectedRoute.patternBucket]
-                              return next
-                            })
-                          }
-                        >
-                          Retry
-                        </button>
-                      </>
-                    ) : selectedRoute.patternCount ? (
-                      <span>Loading this route’s stop patterns…</span>
-                    ) : (
-                      <span>No stop pattern is included in this snapshot.</span>
+                    {((searchMode === 'routes' && matchedRoutes.length === 0) ||
+                      (searchMode === 'stops' && matchedStops.length === 0)) && (
+                      <p className="empty-results">
+                        No {searchMode === 'routes' ? 'bus number' : 'stops'} found for “{query}”.
+                      </p>
                     )}
                   </div>
-                )}
-                {selectedPattern && (
-                  <div className="route-summary">
-                    <span>
-                      <CircleDot size={15} /> {selectedPattern.stopIds.length} stops
-                    </span>
-                    <span>
-                      <RouteIcon size={15} /> Direction {Number(selectedPattern.direction) + 1}
-                    </span>
-                    {loadingShapes && <span className="geometry-note">Loading route shape…</span>}
-                    {shapeError && <span className="geometry-note">Showing stop sequence</span>}
-                  </div>
-                )}
-                <div className="route-live-card">
-                  <div className="live-card-icon">
-                    <BusFront size={19} />
-                  </div>
-                  <div>
-                    <strong>
-                      {routeVehicles.length
-                        ? `${routeVehicles.length} live ${routeVehicles.length === 1 ? 'bus' : 'buses'}`
-                        : 'No live bus found'}
-                    </strong>
-                    <small>
-                      {routeVehicles.length
-                        ? 'Positions refreshed from the feed'
-                        : 'This route may not have a current vehicle report'}
-                    </small>
-                  </div>
                 </div>
-                {selectedPattern && (
-                  <>
-                    <div className="stops-heading">
-                      <span>Stops on this direction</span>
-                      <small>Tap a stop to see nearby buses</small>
+              )}
+            </div>
+
+            <div className="feed-strip">
+              <span
+                className={`feed-indicator ${feedError ? 'offline' : feedTimestamp ? 'on' : 'pending'}`}
+              />
+              <span className="feed-copy">
+                <strong>
+                  {feedError
+                    ? 'Live feed unavailable'
+                    : feedTimestamp
+                      ? 'BMTC buses on map'
+                      : 'Connecting to live feed'}
+                </strong>
+                <small>
+                  {feedError
+                    ? 'Schedule and stops still work'
+                    : feedTimestamp
+                      ? `${vehicles.length.toLocaleString()} vehicles · ${ago(secondsOld ?? 0)}`
+                      : 'Checking current positions'}
+                </small>
+              </span>
+              <button
+                className={`refresh-button ${refreshing ? 'spinning' : ''}`}
+                onClick={() => void refresh()}
+                disabled={refreshing}
+                aria-label="Refresh live bus positions"
+                title="Refresh live bus positions"
+              >
+                <RefreshCw size={16} />
+              </button>
+            </div>
+
+            <div className="panel-scroll">
+              {selectedVehicle ? (
+                <>
+                  <div className="panel-heading">
+                    <button className="back-button" onClick={clearSelection}>
+                      <ArrowLeft size={17} /> Explore
+                    </button>
+                    <button
+                      className="close-button"
+                      onClick={clearSelection}
+                      aria-label="Close bus details"
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+                  <section className="vehicle-detail">
+                    <span className="eyebrow">
+                      <span className="live-dot" /> LIVE VEHICLE
+                    </span>
+                    <h1>{routeMap.get(selectedVehicle.routeId)?.number ?? 'BMTC bus'}</h1>
+                    <p>
+                      {routeMap.get(selectedVehicle.routeId)?.name ||
+                        'Live position reported by the bus feed'}
+                    </p>
+                    <div className="fact-row">
+                      <span>Last position</span>
+                      <strong>{ago(Math.max(0, clock / 1000 - selectedVehicle.timestamp))}</strong>
                     </div>
-                    <ol className="stop-timeline">
-                      {selectedPattern.stopIds.map((stopId, index) => {
-                        const stop = stopMap.get(stopId)
-                        if (!stop) return null
-                        return (
-                          <li key={`${stopId}-${index}`}>
-                            <button onClick={() => openStop(stop)}>
-                              <span className="timeline-dot">{index + 1}</span>
-                              <span className="timeline-copy">
-                                <strong>{stop.name}</strong>
-                                <small>{stop.routes.length} routes serve this stop</small>
+                    <div className="fact-row">
+                      <span>Vehicle ID</span>
+                      <strong>{selectedVehicle.id}</strong>
+                    </div>
+                    <div className="vehicle-actions">
+                      <button
+                        className={`secondary-button${followVehicleId === selectedVehicle.id ? ' is-active' : ''}`}
+                        onClick={() =>
+                          setFollowVehicleId((current) =>
+                            current === selectedVehicle.id ? '' : selectedVehicle.id,
+                          )
+                        }
+                        aria-pressed={followVehicleId === selectedVehicle.id}
+                      >
+                        <LocateFixed size={15} />
+                        {followVehicleId === selectedVehicle.id ? 'Stop following' : 'Follow bus'}
+                      </button>
+                      <button className="primary-button" onClick={startRide}>
+                        <BusFront size={16} /> Ride in 3D
+                      </button>
+                    </div>
+                    {routeMap.get(selectedVehicle.routeId) && (
+                      <button
+                        className="primary-button"
+                        onClick={() => openRoute(routeMap.get(selectedVehicle.routeId)!)}
+                      >
+                        <RouteIcon size={16} /> Open route
+                      </button>
+                    )}
+                  </section>
+                </>
+              ) : selectedRoute ? (
+                <>
+                  <div className="panel-heading">
+                    <button className="back-button" onClick={clearSelection}>
+                      <ArrowLeft size={17} /> Explore
+                    </button>
+                    <button
+                      className="close-button"
+                      onClick={clearSelection}
+                      aria-label="Close route details"
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+                  <section className="route-detail">
+                    <div className="route-title">
+                      <RouteBadge route={selectedRoute} />
+                      <div>
+                        <span className="eyebrow">BMTC BUS ROUTE</span>
+                        <h1>{selectedRoute.name || 'Bengaluru service'}</h1>
+                      </div>
+                    </div>
+                    {routePatterns.length > 1 && (
+                      <label className="direction-select">
+                        <span>Direction and stop pattern</span>
+                        <span className="select-control">
+                          <select
+                            value={selectedPattern?.id ?? ''}
+                            onChange={(event) => setSelectedPatternId(event.target.value)}
+                          >
+                            {routePatterns.map((pattern) => (
+                              <option key={pattern.id} value={pattern.id}>
+                                {routeDirection(pattern, stopMap)}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown size={16} />
+                        </span>
+                      </label>
+                    )}
+                    {!routePatterns.length && (
+                      <div className="empty-card pattern-message">
+                        {patternErrors[selectedRoute.patternBucket] ? (
+                          <>
+                            <span>{patternErrors[selectedRoute.patternBucket]}</span>
+                            <button
+                              className="inline-retry"
+                              onClick={() =>
+                                setPatternErrors((current) => {
+                                  const next = { ...current }
+                                  delete next[selectedRoute.patternBucket]
+                                  return next
+                                })
+                              }
+                            >
+                              Retry
+                            </button>
+                          </>
+                        ) : selectedRoute.patternCount ? (
+                          <span>Loading this route’s stop patterns…</span>
+                        ) : (
+                          <span>No stop pattern is included in this snapshot.</span>
+                        )}
+                      </div>
+                    )}
+                    {selectedPattern && (
+                      <div className="route-summary">
+                        <span>
+                          <CircleDot size={15} /> {selectedPattern.stopIds.length} stops
+                        </span>
+                        <span>
+                          <RouteIcon size={15} /> Direction {Number(selectedPattern.direction) + 1}
+                        </span>
+                        {loadingShapes && (
+                          <span className="geometry-note">Loading route shape…</span>
+                        )}
+                        {shapeError && <span className="geometry-note">Showing stop sequence</span>}
+                      </div>
+                    )}
+                    <div className="route-live-card">
+                      <div className="live-card-icon">
+                        <BusFront size={19} />
+                      </div>
+                      <div>
+                        <strong>
+                          {routeVehicles.length
+                            ? `${routeVehicles.length} live ${routeVehicles.length === 1 ? 'bus' : 'buses'}`
+                            : 'No live bus found'}
+                        </strong>
+                        <small>
+                          {routeVehicles.length
+                            ? 'Positions refreshed from the feed'
+                            : 'This route may not have a current vehicle report'}
+                        </small>
+                      </div>
+                    </div>
+                    {selectedPattern && (
+                      <>
+                        <div className="stops-heading">
+                          <span>Stops on this direction</span>
+                          <small>Tap a stop to see nearby buses</small>
+                        </div>
+                        <ol className="stop-timeline">
+                          {selectedPattern.stopIds.map((stopId, index) => {
+                            const stop = stopMap.get(stopId)
+                            if (!stop) return null
+                            return (
+                              <li key={`${stopId}-${index}`}>
+                                <button onClick={() => openStop(stop)}>
+                                  <span className="timeline-dot">{index + 1}</span>
+                                  <span className="timeline-copy">
+                                    <strong>{stop.name}</strong>
+                                    <small>{stop.routes.length} routes serve this stop</small>
+                                  </span>
+                                  <ArrowUpRight size={15} />
+                                </button>
+                              </li>
+                            )
+                          })}
+                        </ol>
+                      </>
+                    )}
+                  </section>
+                </>
+              ) : selectedStop ? (
+                <>
+                  <div className="panel-heading">
+                    <button className="back-button" onClick={clearSelection}>
+                      <ArrowLeft size={17} /> Explore
+                    </button>
+                    <button
+                      className="close-button"
+                      onClick={clearSelection}
+                      aria-label="Close stop details"
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+                  <section className="stop-detail">
+                    <span className="eyebrow">BUS STOP · {selectedStop.id}</span>
+                    <h1>{selectedStop.name}</h1>
+                    <p>{selectedStop.routes.length} BMTC routes serve this stop.</p>
+                    {locating && <div className="subtle-note">Finding your location…</div>}
+                    {location && (
+                      <div className="subtle-note">
+                        Your location is shown on the map. Nearby bus distances are approximate.
+                      </div>
+                    )}
+                    <div className="stops-heading">
+                      <span>Live buses nearby</span>
+                      <small>
+                        Within 1.5 km · updated{' '}
+                        {secondsOld === undefined ? 'when available' : ago(secondsOld)}
+                      </small>
+                    </div>
+                    {nearbyVehicles.length ? (
+                      <div className="nearby-list">
+                        {nearbyVehicles.map(({ vehicle, distance }) => {
+                          const route = routeMap.get(vehicle.routeId)
+                          return (
+                            <button
+                              key={vehicle.id}
+                              className="nearby-bus"
+                              onClick={() => handleVehicleId(vehicle.id)}
+                            >
+                              <RouteBadge
+                                route={
+                                  route ?? {
+                                    id: vehicle.routeId,
+                                    number: 'Bus',
+                                    name: '',
+                                    color: '158263',
+                                    patternCount: 0,
+                                    patternBucket: 0,
+                                  }
+                                }
+                              />
+                              <span>
+                                <strong>{route?.name || 'BMTC bus'}</strong>
+                                <small>
+                                  {Math.round(distance)} m away ·{' '}
+                                  {ago(Math.max(0, clock / 1000 - vehicle.timestamp))}
+                                </small>
                               </span>
                               <ArrowUpRight size={15} />
                             </button>
-                          </li>
-                        )
+                          )
+                        })}
+                      </div>
+                    ) : (
+                      <div className="empty-card">
+                        <BusFront size={19} />
+                        <span>No recent bus positions near this stop.</span>
+                      </div>
+                    )}
+                    <div className="stops-heading route-list-title">
+                      <span>Routes at this stop</span>
+                      <small>Choose a route to follow its direction</small>
+                    </div>
+                    <div className="route-list">
+                      {selectedStop.routes.slice(0, 40).map((routeId) => {
+                        const route = routeMap.get(routeId)
+                        return route ? (
+                          <RouteRow key={route.id} route={route} onClick={() => openRoute(route)} />
+                        ) : null
                       })}
-                    </ol>
-                  </>
-                )}
-              </section>
-            </>
-          ) : selectedStop ? (
-            <>
-              <div className="panel-heading">
-                <button className="back-button" onClick={clearSelection}>
-                  <ArrowLeft size={17} /> Explore
-                </button>
-                <button
-                  className="close-button"
-                  onClick={clearSelection}
-                  aria-label="Close stop details"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-              <section className="stop-detail">
-                <span className="eyebrow">BUS STOP · {selectedStop.id}</span>
-                <h1>{selectedStop.name}</h1>
-                <p>{selectedStop.routes.length} BMTC routes serve this stop.</p>
-                {locating && <div className="subtle-note">Finding your location…</div>}
-                {location && (
-                  <div className="subtle-note">
-                    Your location is shown on the map. Nearby bus distances are approximate.
-                  </div>
-                )}
-                <div className="stops-heading">
-                  <span>Live buses nearby</span>
-                  <small>
-                    Within 1.5 km · updated{' '}
-                    {secondsOld === undefined ? 'when available' : ago(secondsOld)}
-                  </small>
-                </div>
-                {nearbyVehicles.length ? (
-                  <div className="nearby-list">
-                    {nearbyVehicles.map(({ vehicle, distance }) => {
-                      const route = routeMap.get(vehicle.routeId)
-                      return (
-                        <button
-                          key={vehicle.id}
-                          className="nearby-bus"
-                          onClick={() => handleVehicleId(vehicle.id)}
-                        >
-                          <RouteBadge
-                            route={
-                              route ?? {
-                                id: vehicle.routeId,
-                                number: 'Bus',
-                                name: '',
-                                color: '158263',
-                                patternCount: 0,
-                                patternBucket: 0,
-                              }
-                            }
-                          />
-                          <span>
-                            <strong>{route?.name || 'BMTC bus'}</strong>
-                            <small>
-                              {Math.round(distance)} m away ·{' '}
-                              {ago(Math.max(0, clock / 1000 - vehicle.timestamp))}
-                            </small>
-                          </span>
-                          <ArrowUpRight size={15} />
-                        </button>
-                      )
-                    })}
-                  </div>
-                ) : (
-                  <div className="empty-card">
-                    <BusFront size={19} />
-                    <span>No recent bus positions near this stop.</span>
-                  </div>
-                )}
-                <div className="stops-heading route-list-title">
-                  <span>Routes at this stop</span>
-                  <small>Choose a route to follow its direction</small>
-                </div>
-                <div className="route-list">
-                  {selectedStop.routes.slice(0, 40).map((routeId) => {
-                    const route = routeMap.get(routeId)
-                    return route ? (
-                      <RouteRow key={route.id} route={route} onClick={() => openRoute(route)} />
-                    ) : null
-                  })}
-                </div>
-              </section>
-            </>
-          ) : (
-            <section className="landing-panel">
-              <span className="eyebrow">THE CITY, IN MOTION</span>
-              <h1>Where’s your bus?</h1>
-              <p>See live buses across Bengaluru, then zoom in for route and stop detail.</p>
-              <section className="journey-planner">
-                <div className="journey-heading">
-                  <span>Plan a bus trip</span>
-                  <small>Choose your starting and ending stops</small>
-                </div>
-                <div className="journey-fields">
-                  <StopPicker
-                    label="From"
-                    placeholder="Search starting stop"
-                    value={originQuery}
-                    suggestions={originSuggestions}
-                    open={activeJourneyField === 'origin'}
-                    onFocus={() => setActiveJourneyField('origin')}
-                    onChange={(value) => {
-                      setOriginQuery(value)
-                      setOriginStopId('')
-                      setJourneyResults([])
-                      setJourneyError('')
-                    }}
-                    onSelect={(stop) => {
-                      setOriginQuery(stop.name)
-                      setOriginStopId(stop.id)
-                      setActiveJourneyField('')
-                    }}
-                  />
-                  <button
-                    className="journey-swap"
-                    type="button"
-                    onClick={() => {
-                      setOriginQuery(destinationQuery)
-                      setDestinationQuery(originQuery)
-                      setOriginStopId(destinationStopId)
-                      setDestinationStopId(originStopId)
-                      setJourneyResults([])
-                      setJourneyError('')
-                    }}
-                    aria-label="Swap starting and ending stops"
-                    title="Swap stops"
-                  >
-                    <ArrowRightLeft size={15} />
-                  </button>
-                  <StopPicker
-                    label="To"
-                    placeholder="Search destination stop"
-                    value={destinationQuery}
-                    suggestions={destinationSuggestions}
-                    open={activeJourneyField === 'destination'}
-                    onFocus={() => setActiveJourneyField('destination')}
-                    onChange={(value) => {
-                      setDestinationQuery(value)
-                      setDestinationStopId('')
-                      setJourneyResults([])
-                      setJourneyError('')
-                    }}
-                    onSelect={(stop) => {
-                      setDestinationQuery(stop.name)
-                      setDestinationStopId(stop.id)
-                      setActiveJourneyField('')
-                    }}
-                  />
-                </div>
-                <button
-                  className="journey-submit"
-                  type="button"
-                  disabled={
-                    !originStopId ||
-                    !destinationStopId ||
-                    originStopId === destinationStopId ||
-                    journeyLoading
-                  }
-                  onClick={() => void findJourneys()}
-                >
-                  {journeyLoading && <RefreshCw className="journey-spinner" size={15} />}
-                  {journeyLoading ? 'Finding direct buses…' : 'Find buses'}
-                </button>
-                {journeyError && <p className="journey-message">{journeyError}</p>}
-                {journeyResults.length > 0 && (
-                  <div className="journey-results">
-                    {journeyResults.map(({ route, pattern, stopCount }) => (
-                      <button key={pattern.id} onClick={() => openRoute(route, pattern.id)}>
-                        <RouteBadge route={route} />
-                        <span>
-                          <strong>{route.name || `Route ${route.number}`}</strong>
-                          <small>
-                            {stopCount} stops · {routeDirection(pattern, stopMap)}
-                          </small>
-                        </span>
-                        <ArrowUpRight size={15} />
+                    </div>
+                  </section>
+                </>
+              ) : (
+                <section className="landing-panel">
+                  <span className="eyebrow">THE CITY, IN MOTION</span>
+                  <h1>Where’s your bus?</h1>
+                  <p>See live buses across Bengaluru, then zoom in for route and stop detail.</p>
+                  <section className="journey-planner">
+                    <div className="journey-heading">
+                      <span>Plan a bus trip</span>
+                      <small>Choose your starting and ending stops</small>
+                    </div>
+                    <div className="journey-fields">
+                      <StopPicker
+                        label="From"
+                        placeholder="Search starting stop"
+                        value={originQuery}
+                        suggestions={originSuggestions}
+                        open={activeJourneyField === 'origin'}
+                        onFocus={() => setActiveJourneyField('origin')}
+                        onChange={(value) => {
+                          setOriginQuery(value)
+                          setOriginStopId('')
+                          setJourneyResults([])
+                          setJourneyError('')
+                        }}
+                        onSelect={(stop) => {
+                          setOriginQuery(stop.name)
+                          setOriginStopId(stop.id)
+                          setActiveJourneyField('')
+                        }}
+                      />
+                      <button
+                        className="journey-swap"
+                        type="button"
+                        onClick={() => {
+                          setOriginQuery(destinationQuery)
+                          setDestinationQuery(originQuery)
+                          setOriginStopId(destinationStopId)
+                          setDestinationStopId(originStopId)
+                          setJourneyResults([])
+                          setJourneyError('')
+                        }}
+                        aria-label="Swap starting and ending stops"
+                        title="Swap stops"
+                      >
+                        <ArrowRightLeft size={15} />
                       </button>
-                    ))}
-                  </div>
-                )}
-              </section>
-              <div className="landing-actions">
-                <button
-                  onClick={() => {
-                    setSearchMode('routes')
-                    setShowResults(true)
-                  }}
-                >
-                  <RouteIcon size={17} />
-                  <span>
-                    <strong>Explore routes</strong>
-                    <small>{network.counts.routes.toLocaleString()} route records</small>
-                  </span>
-                  <ArrowUpRight size={16} />
-                </button>
-                <button
-                  onClick={() => {
-                    setSearchMode('stops')
-                    setShowResults(true)
-                  }}
-                >
-                  <MapPin size={17} />
-                  <span>
-                    <strong>Find a stop</strong>
-                    <small>{network.counts.stops.toLocaleString()} stop records</small>
-                  </span>
-                  <ArrowUpRight size={16} />
-                </button>
-              </div>
-              {location && (
-                <section className="nearby-section">
-                  <div className="landing-section-title">
-                    <span>Near you</span>
-                    <small>Within 2.5 km</small>
-                  </div>
-                  {locationVehicles.length ? (
-                    <div className="nearby-list nearby-location-buses">
-                      {locationVehicles.map(({ vehicle, distance }) => {
-                        const route = routeMap.get(vehicle.routeId)
-                        return (
-                          <button
-                            key={vehicle.id}
-                            className="nearby-bus"
-                            onClick={() => handleVehicleId(vehicle.id)}
-                          >
-                            <RouteBadge
-                              route={
-                                route ?? {
-                                  id: vehicle.routeId,
-                                  number: 'Bus',
-                                  name: '',
-                                  color: '158263',
-                                  patternCount: 0,
-                                  patternBucket: 0,
-                                }
-                              }
-                            />
+                      <StopPicker
+                        label="To"
+                        placeholder="Search destination stop"
+                        value={destinationQuery}
+                        suggestions={destinationSuggestions}
+                        open={activeJourneyField === 'destination'}
+                        onFocus={() => setActiveJourneyField('destination')}
+                        onChange={(value) => {
+                          setDestinationQuery(value)
+                          setDestinationStopId('')
+                          setJourneyResults([])
+                          setJourneyError('')
+                        }}
+                        onSelect={(stop) => {
+                          setDestinationQuery(stop.name)
+                          setDestinationStopId(stop.id)
+                          setActiveJourneyField('')
+                        }}
+                      />
+                    </div>
+                    <button
+                      className="journey-submit"
+                      type="button"
+                      disabled={
+                        !originStopId ||
+                        !destinationStopId ||
+                        originStopId === destinationStopId ||
+                        journeyLoading
+                      }
+                      onClick={() => void findJourneys()}
+                    >
+                      {journeyLoading && <RefreshCw className="journey-spinner" size={15} />}
+                      {journeyLoading ? 'Finding direct buses…' : 'Find buses'}
+                    </button>
+                    {journeyError && <p className="journey-message">{journeyError}</p>}
+                    {journeyResults.length > 0 && (
+                      <div className="journey-results">
+                        {journeyResults.map(({ route, pattern, stopCount }) => (
+                          <button key={pattern.id} onClick={() => openRoute(route, pattern.id)}>
+                            <RouteBadge route={route} />
                             <span>
-                              <strong>
-                                {route?.number ? `Route ${route.number}` : 'BMTC bus'}
-                              </strong>
+                              <strong>{route.name || `Route ${route.number}`}</strong>
                               <small>
-                                {Math.round(distance)} m away ·{' '}
-                                {ago(Math.max(0, clock / 1000 - vehicle.timestamp))}
+                                {stopCount} stops · {routeDirection(pattern, stopMap)}
                               </small>
                             </span>
                             <ArrowUpRight size={15} />
                           </button>
-                        )
-                      })}
-                    </div>
-                  ) : (
-                    <div className="empty-nearby-buses">No recent live bus positions nearby.</div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                  <div className="landing-actions">
+                    <button
+                      onClick={() => {
+                        setSearchMode('routes')
+                        setShowResults(true)
+                      }}
+                    >
+                      <RouteIcon size={17} />
+                      <span>
+                        <strong>Explore routes</strong>
+                        <small>{network.counts.routes.toLocaleString()} route records</small>
+                      </span>
+                      <ArrowUpRight size={16} />
+                    </button>
+                    <button
+                      onClick={() => {
+                        setSearchMode('stops')
+                        setShowResults(true)
+                      }}
+                    >
+                      <MapPin size={17} />
+                      <span>
+                        <strong>Find a stop</strong>
+                        <small>{network.counts.stops.toLocaleString()} stop records</small>
+                      </span>
+                      <ArrowUpRight size={16} />
+                    </button>
+                  </div>
+                  {location && (
+                    <section className="nearby-section">
+                      <div className="landing-section-title">
+                        <span>Near you</span>
+                        <small>Within 2.5 km</small>
+                      </div>
+                      {locationVehicles.length ? (
+                        <div className="nearby-list nearby-location-buses">
+                          {locationVehicles.map(({ vehicle, distance }) => {
+                            const route = routeMap.get(vehicle.routeId)
+                            return (
+                              <button
+                                key={vehicle.id}
+                                className="nearby-bus"
+                                onClick={() => handleVehicleId(vehicle.id)}
+                              >
+                                <RouteBadge
+                                  route={
+                                    route ?? {
+                                      id: vehicle.routeId,
+                                      number: 'Bus',
+                                      name: '',
+                                      color: '158263',
+                                      patternCount: 0,
+                                      patternBucket: 0,
+                                    }
+                                  }
+                                />
+                                <span>
+                                  <strong>
+                                    {route?.number ? `Route ${route.number}` : 'BMTC bus'}
+                                  </strong>
+                                  <small>
+                                    {Math.round(distance)} m away ·{' '}
+                                    {ago(Math.max(0, clock / 1000 - vehicle.timestamp))}
+                                  </small>
+                                </span>
+                                <ArrowUpRight size={15} />
+                              </button>
+                            )
+                          })}
+                        </div>
+                      ) : (
+                        <div className="empty-nearby-buses">
+                          No recent live bus positions nearby.
+                        </div>
+                      )}
+                      <div className="nearby-stop-list">
+                        {locationStops.map(({ stop, distance }) => (
+                          <button key={stop.id} onClick={() => openStop(stop)}>
+                            <MapPin size={15} />
+                            <span>
+                              <strong>{stop.name}</strong>
+                              <small>
+                                {Math.round(distance)} m · {stop.routes.length} routes
+                              </small>
+                            </span>
+                            <ArrowUpRight size={14} />
+                          </button>
+                        ))}
+                        {!locationStops.length && <p>No stops found close to this location.</p>}
+                      </div>
+                    </section>
                   )}
-                  <div className="nearby-stop-list">
-                    {locationStops.map(({ stop, distance }) => (
-                      <button key={stop.id} onClick={() => openStop(stop)}>
-                        <MapPin size={15} />
-                        <span>
-                          <strong>{stop.name}</strong>
-                          <small>
-                            {Math.round(distance)} m · {stop.routes.length} routes
-                          </small>
-                        </span>
-                        <ArrowUpRight size={14} />
-                      </button>
+                  <div className="landing-section-title">
+                    <span>Browse routes</span>
+                    <small>From the BMTC feed</small>
+                  </div>
+                  <div className="route-list">
+                    {matchedRoutes.slice(0, 7).map((route) => (
+                      <RouteRow key={route.id} route={route} onClick={() => openRoute(route)} />
                     ))}
-                    {!locationStops.length && <p>No stops found close to this location.</p>}
+                  </div>
+                  <div className="data-note">
+                    <Radio size={15} />
+                    <span>
+                      Live positions come from a public community feed. Timings and coverage can
+                      vary.
+                    </span>
                   </div>
                 </section>
               )}
-              <div className="landing-section-title">
-                <span>Browse routes</span>
-                <small>From the BMTC feed</small>
-              </div>
-              <div className="route-list">
-                {matchedRoutes.slice(0, 7).map((route) => (
-                  <RouteRow key={route.id} route={route} onClick={() => openRoute(route)} />
-                ))}
-              </div>
-              <div className="data-note">
-                <Radio size={15} />
-                <span>
-                  Live positions come from a public community feed. Timings and coverage can vary.
-                </span>
-              </div>
-            </section>
-          )}
-        </div>
+            </div>
 
-        <footer className="panel-footer">
-          <span>
-            {network.counts.routes.toLocaleString()} routes ·{' '}
-            {network.counts.stops.toLocaleString()} stops
-          </span>
-          <a
-            href="https://github.com/reclaimchennai/India_GTFS/tree/main/karnataka"
-            target="_blank"
-            rel="noreferrer"
-          >
-            Data and credits <ArrowUpRight size={12} />
-          </a>
-        </footer>
+            <footer className="panel-footer">
+              <span>
+                {network.counts.routes.toLocaleString()} routes ·{' '}
+                {network.counts.stops.toLocaleString()} stops
+              </span>
+              <a
+                href="https://github.com/reclaimchennai/India_GTFS/tree/main/karnataka"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Data and credits <ArrowUpRight size={12} />
+              </a>
+            </footer>
+          </>
+        )}
       </aside>
 
       {rideVehicleId && (
@@ -1442,17 +1595,19 @@ function App() {
       )}
 
       <div className="map-top-controls">
-        <Button
-          variant="outline"
-          className="map-time-trigger"
-          onClick={() => setTimeDialogOpen(true)}
-          aria-label="Open map time controls"
-        >
-          <Clock3 size={16} />
-          <strong>{formatIstTime(mapTime ?? clock)}</strong>
-          <span>IST</span>
-          <ChevronDown size={14} />
-        </Button>
+        {transportMode === 'bmtc' && (
+          <Button
+            variant="outline"
+            className="map-time-trigger"
+            onClick={() => setTimeDialogOpen(true)}
+            aria-label="Open map time controls"
+          >
+            <Clock3 size={16} />
+            <strong>{formatIstTime(mapTime ?? clock)}</strong>
+            <span>IST</span>
+            <ChevronDown size={14} />
+          </Button>
+        )}
         <div className="theme-controls" role="group" aria-label="Map appearance">
           {(
             [
@@ -1477,58 +1632,86 @@ function App() {
         </div>
       </div>
 
-      <div className="map-status">
-        <span className={`status-pip ${feedTimestamp && !feedError ? 'live' : ''}`} />
-        <strong>
-          {mapTime !== null
-            ? 'Map playback'
-            : feedTimestamp && !feedError
-              ? 'Live positions'
-              : 'Bus stop network'}
-        </strong>
-        <span>
-          {mapTime !== null
-            ? mapVehicles.length
-              ? `${filteredMapVehicles.length.toLocaleString()} buses at ${formatIstTime(mapTime)} IST`
-              : 'No captured positions at this time'
-            : feedError
-              ? 'Realtime feed is unavailable'
-              : feedTimestamp
-                ? `${filteredMapVehicles.length.toLocaleString()} buses shown`
-                : 'Map data loaded'}
-        </span>
-        {refreshing && <RefreshCw className="status-spin" size={12} />}
-      </div>
+      {transportMode === 'metro' ? (
+        <>
+          <div className="map-status">
+            <span className={`status-pip ${metroNetwork && !metroError ? 'live' : ''}`} />
+            <strong>Namma Metro</strong>
+            <span>
+              {metroError
+                ? 'Metro data unavailable'
+                : metroLoading && !metroNetwork
+                  ? 'Loading network…'
+                  : metroNetwork
+                    ? `${metroNetwork.counts.lines} lines · ${metroNetwork.counts.stations} stations`
+                    : 'Metro network'}
+            </span>
+            {metroLoading && <RefreshCw className="status-spin" size={12} />}
+          </div>
+          {metroNetwork && (
+            <MetroNetworkFilters
+              lines={displayMetroLines}
+              activeFilters={metroFilters}
+              onFiltersChange={setMetroFilters}
+            />
+          )}
+        </>
+      ) : (
+        <>
+          <div className="map-status">
+            <span className={`status-pip ${feedTimestamp && !feedError ? 'live' : ''}`} />
+            <strong>
+              {mapTime !== null
+                ? 'Map playback'
+                : feedTimestamp && !feedError
+                  ? 'Live positions'
+                  : 'Bus stop network'}
+            </strong>
+            <span>
+              {mapTime !== null
+                ? mapVehicles.length
+                  ? `${filteredMapVehicles.length.toLocaleString()} buses at ${formatIstTime(mapTime)} IST`
+                  : 'No captured positions at this time'
+                : feedError
+                  ? 'Realtime feed is unavailable'
+                  : feedTimestamp
+                    ? `${filteredMapVehicles.length.toLocaleString()} buses shown`
+                    : 'Map data loaded'}
+            </span>
+            {refreshing && <RefreshCw className="status-spin" size={12} />}
+          </div>
 
-      <div className="service-filter" role="group" aria-label="Filter buses by service type">
-        <ToggleGroup
-          type="multiple"
-          value={activeServices}
-          onValueChange={(value) => setActiveServices(value as ServiceType[])}
-          variant="outline"
-          size="sm"
-          spacing={1}
-          aria-label="Bus service types"
-        >
-          {serviceTypes.map(({ id, label }) => {
-            const count = mapVehicles.filter(
-              (vehicle) => serviceTypeFor(vehicle, routeMap.get(vehicle.routeId)) === id,
-            ).length
-            return (
-              <ToggleGroupItem
-                key={id}
-                value={id}
-                aria-label={`${label}, ${count} buses`}
-                className={`service-filter-item service-${id}`}
-              >
-                <span className="service-dot" />
-                {label}
-                <span className="service-count">{count}</span>
-              </ToggleGroupItem>
-            )
-          })}
-        </ToggleGroup>
-      </div>
+          <div className="service-filter" role="group" aria-label="Filter buses by service type">
+            <ToggleGroup
+              type="multiple"
+              value={activeServices}
+              onValueChange={(value) => setActiveServices(value as ServiceType[])}
+              variant="outline"
+              size="sm"
+              spacing={1}
+              aria-label="Bus service types"
+            >
+              {serviceTypes.map(({ id, label }) => {
+                const count = mapVehicles.filter(
+                  (vehicle) => serviceTypeFor(vehicle, routeMap.get(vehicle.routeId)) === id,
+                ).length
+                return (
+                  <ToggleGroupItem
+                    key={id}
+                    value={id}
+                    aria-label={`${label}, ${count} buses`}
+                    className={`service-filter-item service-${id}`}
+                  >
+                    <span className="service-dot" />
+                    {label}
+                    <span className="service-count">{count}</span>
+                  </ToggleGroupItem>
+                )
+              })}
+            </ToggleGroup>
+          </div>
+        </>
+      )}
 
       <Dialog open={timeDialogOpen} onOpenChange={setTimeDialogOpen}>
         <DialogContent className="map-time-dialog">

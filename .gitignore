@@ -2,6 +2,7 @@ node_modules/
 .vite-cache/
 dist/
 public/data/bmtc-source.zip
+public/data/metro-source.zip
 *.log
 
 #documents

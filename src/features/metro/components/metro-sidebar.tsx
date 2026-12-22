@@ -1,0 +1,403 @@
+import { ArrowUpRight, LocateFixed, MapPin, RefreshCw, Search, TrainFront, X } from 'lucide-react'
+import { distanceMeters } from '../../bmtc/bmtc-helpers'
+import {
+  getInterchangeMetroStations,
+  getLineStatusLabel,
+  isLineVisible,
+  matchesMetroNetworkFilter,
+  searchMetroLines,
+  searchMetroStations,
+} from '../metro-network'
+import type { MetroLine, MetroNetworkFilterCategory, MetroNetworkSnapshot } from '../metro.types'
+import { MetroLineDetail } from './metro-line-detail'
+import { MetroStationDetail } from './metro-station-detail'
+import { MetroLegend, MetroLineSwatch, MetroStatusBadge } from './metro-status-ui'
+
+type Props = {
+  network?: MetroNetworkSnapshot
+  displayLines: MetroLine[]
+  loading: boolean
+  error: string
+  query: string
+  searchTab: 'lines' | 'stations'
+  showResults: boolean
+  selectedLineId: string
+  selectedDirection: string
+  selectedStationId: string
+  activeFilters: MetroNetworkFilterCategory[]
+  location?: { lat: number; lon: number }
+  onQueryChange: (query: string) => void
+  onSearchTabChange: (tab: 'lines' | 'stations') => void
+  onShowResultsChange: (show: boolean) => void
+  onSelectLine: (lineId: string) => void
+  onSelectDirection: (direction: string) => void
+  onSelectStation: (stationId: string) => void
+  onClearSelection: () => void
+  onResetFilters: () => void
+  onLocate: () => void
+  onRetryLoad: () => void
+}
+
+export function MetroSidebar({
+  network,
+  displayLines,
+  loading,
+  error,
+  query,
+  searchTab,
+  showResults,
+  selectedLineId,
+  selectedDirection,
+  selectedStationId,
+  activeFilters,
+  location,
+  onQueryChange,
+  onSearchTabChange,
+  onShowResultsChange,
+  onSelectLine,
+  onSelectDirection,
+  onSelectStation,
+  onClearSelection,
+  onResetFilters,
+  onLocate,
+  onRetryLoad,
+}: Props) {
+  const linesById = new Map(displayLines.map((line) => [line.id, line]))
+  const stationsById = new Map((network?.stations ?? []).map((station) => [station.id, station]))
+  const selectedLine = selectedLineId ? linesById.get(selectedLineId) : undefined
+  const selectedStation = selectedStationId ? stationsById.get(selectedStationId) : undefined
+
+  const matchedLines = searchMetroLines(displayLines, query, 20)
+  const matchedStations = network
+    ? searchMetroStations(network, query, { journeyOnly: false, limit: 25 })
+    : []
+
+  const filteredLines = displayLines.filter(
+    (line) => isLineVisible(line) && matchesMetroNetworkFilter(line.status, activeFilters),
+  )
+  const interchanges = network ? getInterchangeMetroStations(network) : []
+  const nearbyStations =
+    location && network
+      ? network.stations
+          .filter((station) => station.isVisible)
+          .map((station) => ({
+            station,
+            distance: distanceMeters(location.lat, location.lon, station.lat, station.lon),
+          }))
+          .filter((item) => item.distance <= 3500)
+          .sort((a, b) => a.distance - b.distance)
+          .slice(0, 5)
+      : []
+
+  return (
+    <>
+      <div className="search-wrap">
+        <Search className="search-icon" size={18} />
+        <input
+          aria-label="Search Namma Metro lines or stations"
+          placeholder="Search Metro line or station"
+          value={query}
+          onChange={(event) => {
+            onQueryChange(event.target.value)
+            onShowResultsChange(true)
+          }}
+          onFocus={() => onShowResultsChange(true)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') onShowResultsChange(false)
+            if (event.key === 'Enter') {
+              if (searchTab === 'lines' && matchedLines[0]) onSelectLine(matchedLines[0].id)
+              if (searchTab === 'stations' && matchedStations[0]) {
+                onSelectStation(matchedStations[0].id)
+              }
+            }
+          }}
+        />
+        {query && (
+          <button
+            className="search-clear"
+            onClick={() => onQueryChange('')}
+            aria-label="Clear Metro search"
+          >
+            <X size={15} />
+          </button>
+        )}
+        <button
+          className="locate-button"
+          onClick={onLocate}
+          title="Use my location"
+          aria-label="Use my location"
+        >
+          <LocateFixed size={17} />
+        </button>
+        {showResults && (
+          <div className="search-popover">
+            <div className="search-tabs">
+              <button
+                className={searchTab === 'lines' ? 'active' : ''}
+                onClick={() => onSearchTabChange('lines')}
+              >
+                <TrainFront size={14} /> Lines
+              </button>
+              <button
+                className={searchTab === 'stations' ? 'active' : ''}
+                onClick={() => onSearchTabChange('stations')}
+              >
+                <MapPin size={14} /> Stations
+              </button>
+            </div>
+            <div className="search-results">
+              {searchTab === 'lines'
+                ? matchedLines.map((line) => (
+                    <button
+                      key={line.id}
+                      className="result-row route-result"
+                      onClick={() => onSelectLine(line.id)}
+                    >
+                      <span
+                        className="metro-line-badge is-sm"
+                        style={{ backgroundColor: line.color, color: line.textColor || '#ffffff' }}
+                      >
+                        {line.shortName}
+                      </span>
+                      <span className="result-copy">
+                        <strong>{line.name}</strong>
+                        <small>
+                          {getLineStatusLabel(line.status)}
+                          {line.verifiedStationCount != null
+                            ? ` · ${line.verifiedStationCount} stations`
+                            : ''}
+                        </small>
+                      </span>
+                      <ArrowUpRight size={16} />
+                    </button>
+                  ))
+                : matchedStations.map((station) => (
+                    <button
+                      key={station.id}
+                      className="result-row stop-result"
+                      onClick={() => onSelectStation(station.id)}
+                    >
+                      <span className="stop-row-icon">
+                        <MapPin size={17} />
+                      </span>
+                      <span className="result-copy">
+                        <strong>
+                          {station.name}
+                          {station.isInterchange ? ' ⇄' : ''}
+                        </strong>
+                        <small>
+                          {station.lineIds.map((id) => linesById.get(id)?.name ?? id).join(' · ')}
+                        </small>
+                      </span>
+                      <ArrowUpRight size={16} />
+                    </button>
+                  ))}
+              {((searchTab === 'lines' && matchedLines.length === 0) ||
+                (searchTab === 'stations' && matchedStations.length === 0)) && (
+                <p className="empty-results">
+                  No {searchTab === 'lines' ? 'Metro lines' : 'Metro stations'} found for “{query}”.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="feed-strip metro-feed-strip">
+        <span className={`feed-indicator ${error ? 'offline' : network ? 'on' : 'pending'}`} />
+        <span className="feed-copy">
+          <strong>
+            {error
+              ? 'Metro data unavailable'
+              : loading
+                ? 'Loading Namma Metro…'
+                : 'Namma Metro network'}
+          </strong>
+          <small>
+            {error
+              ? error
+              : network
+                ? `${network.counts.lines} GTFS lines · ${network.counts.stations} stations · ${network.counts.interchangeStations} interchanges`
+                : 'Loading GTFS and verified BMRCL status'}
+          </small>
+        </span>
+        {error && (
+          <button
+            className="refresh-button"
+            onClick={onRetryLoad}
+            aria-label="Retry loading Metro network"
+            title="Retry loading Metro network"
+          >
+            <RefreshCw size={16} />
+          </button>
+        )}
+      </div>
+
+      <div className="panel-scroll">
+        {loading && !network ? (
+          <section className="landing-panel">
+            <span className="eyebrow">NAMMA METRO</span>
+            <h1>Loading Metro network…</h1>
+            <p>Fetching verified operational corridors, stations, and line statuses.</p>
+          </section>
+        ) : error && !network ? (
+          <section className="landing-panel">
+            <span className="eyebrow">NAMMA METRO</span>
+            <h1>Metro network unavailable</h1>
+            <p>{error}</p>
+            <button className="primary-button" onClick={onRetryLoad}>
+              <RefreshCw size={15} /> Retry
+            </button>
+          </section>
+        ) : selectedStation ? (
+          <MetroStationDetail
+            station={selectedStation}
+            linesById={linesById}
+            segments={network?.segments ?? []}
+            onSelectLine={onSelectLine}
+            onBack={onClearSelection}
+          />
+        ) : selectedLine ? (
+          <MetroLineDetail
+            line={selectedLine}
+            selectedDirection={selectedDirection}
+            stationsById={stationsById}
+            linesById={linesById}
+            onDirectionChange={onSelectDirection}
+            onSelectStation={onSelectStation}
+            onBack={onClearSelection}
+          />
+        ) : (
+          <section className="landing-panel metro-landing-panel">
+            <span className="eyebrow">BMRCL NAMMA METRO</span>
+            <h1>Explore Metro lines</h1>
+            <p>
+              Inspect operational lines, interchanges, and officially documented future corridors.
+            </p>
+
+            <div className="landing-section-title">
+              <span>Metro lines ({filteredLines.length})</span>
+              <small>Filtered by status bar</small>
+            </div>
+
+            {filteredLines.length > 0 ? (
+              <div className="route-list metro-directory-list">
+                {filteredLines.map((line) => (
+                  <button
+                    key={line.id}
+                    className="result-row route-result metro-line-row"
+                    onClick={() => onSelectLine(line.id)}
+                  >
+                    <span
+                      className="metro-line-badge is-sm"
+                      style={{ backgroundColor: line.color, color: line.textColor || '#ffffff' }}
+                    >
+                      {line.shortName}
+                    </span>
+                    <span className="result-copy">
+                      <strong>{line.name}</strong>
+                      <small className="metro-line-row-meta">
+                        <MetroStatusBadge status={line.status} />
+                        {line.verifiedStationCount != null ? (
+                          <span>{line.verifiedStationCount} stations</span>
+                        ) : (
+                          <span>No map geometry yet</span>
+                        )}
+                      </small>
+                    </span>
+                    <ArrowUpRight size={16} />
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="empty-card metro-filter-empty">
+                <span>No Metro lines match the selected network filters.</span>
+                <button className="inline-retry" onClick={onResetFilters}>
+                  Reset filters
+                </button>
+              </div>
+            )}
+
+            {interchanges.length > 0 && (
+              <>
+                <div className="landing-section-title">
+                  <span>Interchange stations</span>
+                  <small>Multi-line hubs</small>
+                </div>
+                <div className="metro-interchange-chips">
+                  {interchanges.map((station) => (
+                    <button
+                      key={station.id}
+                      className="metro-interchange-chip"
+                      onClick={() => onSelectStation(station.id)}
+                    >
+                      <span className="metro-interchange-dots" aria-hidden="true">
+                        {station.lineIds.map((lineId) => (
+                          <span
+                            key={lineId}
+                            style={{ backgroundColor: linesById.get(lineId)?.color ?? '#168567' }}
+                          />
+                        ))}
+                      </span>
+                      <span>{station.name}</span>
+                      <ArrowUpRight size={13} />
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+
+            {nearbyStations.length > 0 && (
+              <section className="nearby-section">
+                <div className="landing-section-title">
+                  <span>Stations near you</span>
+                  <small>Within 3.5 km</small>
+                </div>
+                <div className="nearby-stop-list">
+                  {nearbyStations.map(({ station, distance }) => (
+                    <button key={station.id} onClick={() => onSelectStation(station.id)}>
+                      <MapPin size={15} />
+                      <span>
+                        <strong>{station.name}</strong>
+                        <small>
+                          {Math.round(distance)} m ·{' '}
+                          {station.lineIds.map((id) => linesById.get(id)?.name ?? id).join(', ')}
+                        </small>
+                      </span>
+                      <ArrowUpRight size={14} />
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <div className="landing-section-title">
+              <span>Network status legend</span>
+              <small>Style + status</small>
+            </div>
+            <MetroLegend />
+
+            <div className="data-note">
+              <MetroLineSwatch renderStyle="operational" color="#168567" width={20} />
+              <span>
+                Operational routes come from India GTFS; future corridors come from verified BMRCL
+                publications without fabricated coordinates.
+              </span>
+            </div>
+          </section>
+        )}
+      </div>
+
+      <footer className="panel-footer">
+        <span>
+          {network
+            ? `${network.counts.lines} operational · ${displayLines.length - network.counts.lines} future · ${network.counts.stations} stations`
+            : 'BMRCL Namma Metro'}
+        </span>
+        <a href="https://english.bmrc.co.in/" target="_blank" rel="noreferrer">
+          BMRCL & GTFS <ArrowUpRight size={12} />
+        </a>
+      </footer>
+    </>
+  )
+}
