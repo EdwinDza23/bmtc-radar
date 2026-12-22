@@ -16,8 +16,11 @@
     "test:e2e:metro": "node tests/e2e/metro-phase2.mjs",
     "test:e2e:metro3": "node tests/e2e/metro-phase3.mjs",
     "test:e2e:metro4": "node tests/e2e/metro-phase4.mjs",
+    "test:e2e:metro5": "node tests/e2e/metro-phase5.mjs",
     "data:import": "python scripts/import_gtfs.py",
     "data:import:metro": "python scripts/import_metro_gtfs.py",
+    "fare:validate": "python scripts/fare-monitor/validate_fares.py",
+    "fare:monitor": "python scripts/fare-monitor/run_pipeline.py",
     "preview": "vite preview",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\" vite.config.ts",
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\" vite.config.ts"

@@ -3857,6 +3857,37 @@ a:focus-visible {
   font-size: 12.5px;
   font-weight: 750;
 }
+.metro-fare-badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.metro-fare-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+.metro-fare-sync-pill.is-ok {
+  background: #dff4eb;
+  color: #0e5a44;
+}
+.metro-fare-sync-pill.is-warn {
+  background: #fef3db;
+  color: #7c4a03;
+}
+.dark .metro-fare-sync-pill.is-ok {
+  background: rgba(31, 163, 124, 0.24);
+  color: #96ebd0;
+}
+.dark .metro-fare-sync-pill.is-warn {
+  background: rgba(217, 155, 66, 0.18);
+  color: #fbd286;
+}
 .metro-fare-version-pill {
   flex: none;
   padding: 2px 7px;

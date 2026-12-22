@@ -57,8 +57,17 @@ import {
   loadMetroSchedules,
   loadMetroShapes,
 } from './features/metro/metro-network'
-import { loadMetroFareCatalog, loadMetroGtfsFares } from './features/metro/metro-fares'
-import type { GtfsFaresSnapshot, MetroFareCatalog } from './features/metro/metro-fare.types'
+import {
+  clearMetroFareCache,
+  loadMetroFareCatalog,
+  loadMetroFareMetadata,
+  loadMetroGtfsFares,
+} from './features/metro/metro-fares'
+import type {
+  FareCatalogMetadata,
+  GtfsFaresSnapshot,
+  MetroFareCatalog,
+} from './features/metro/metro-fare.types'
 import { getIstDateAndTimeSec, type MetroJourneyOption } from './features/metro/metro-routing'
 import {
   createMetroPositionEstimator,
@@ -207,6 +216,7 @@ function App() {
   const [metroSchedulesRetryCount, setMetroSchedulesRetryCount] = useState(0)
   const [metroFareCatalog, setMetroFareCatalog] = useState<MetroFareCatalog>()
   const [metroGtfsFares, setMetroGtfsFares] = useState<GtfsFaresSnapshot>()
+  const [metroFareMetadata, setMetroFareMetadata] = useState<FareCatalogMetadata>()
   const [metroFaresLoading, setMetroFaresLoading] = useState(false)
   const [metroFaresError, setMetroFaresError] = useState('')
   const [metroFaresRetryCount, setMetroFaresRetryCount] = useState(0)
@@ -439,21 +449,32 @@ function App() {
   }, [metroSchedules, metroSchedulesRetryCount, transportMode])
 
   useEffect(() => {
-    if (transportMode !== 'metro' || (metroFareCatalog && metroGtfsFares)) return
+    if (
+      transportMode !== 'metro' ||
+      (metroFareCatalog && metroGtfsFares && metroFaresRetryCount === 0)
+    ) {
+      return
+    }
     const controller = new AbortController()
     const epoch = modeEpochRef.current
     setMetroFaresLoading(true)
     setMetroFaresError('')
-    Promise.all([loadMetroFareCatalog(controller.signal), loadMetroGtfsFares(controller.signal)])
-      .then(([catalog, gtfs]) => {
+    Promise.all([
+      loadMetroFareCatalog(controller.signal),
+      loadMetroGtfsFares(controller.signal),
+      loadMetroFareMetadata(controller.signal),
+    ])
+      .then(([catalog, gtfs, metadata]) => {
         if (
           controller.signal.aborted ||
           !isModeResponseCurrent('metro', epoch, activeModeRef.current, modeEpochRef.current)
         ) {
           return
         }
+        // Only replace valid in-memory configuration once the new payload passes validation.
         setMetroFareCatalog(catalog)
         setMetroGtfsFares(gtfs)
+        if (metadata) setMetroFareMetadata(metadata)
       })
       .catch((error: unknown) => {
         if (error instanceof DOMException && error.name === 'AbortError') return
@@ -1275,6 +1296,7 @@ function App() {
             schedulesError={metroSchedulesError}
             fareCatalog={metroFareCatalog}
             gtfsFares={metroGtfsFares}
+            fareMetadata={metroFareMetadata}
             faresLoading={metroFaresLoading}
             faresError={metroFaresError}
             displayLines={displayMetroLines}
@@ -1336,7 +1358,10 @@ function App() {
             onLocate={locate}
             onRetryLoad={() => setMetroRetryCount((count) => count + 1)}
             onRetrySchedules={() => setMetroSchedulesRetryCount((count) => count + 1)}
-            onRetryFares={() => setMetroFaresRetryCount((count) => count + 1)}
+            onRetryFares={() => {
+              clearMetroFareCache()
+              setMetroFaresRetryCount((count) => count + 1)
+            }}
           />
         ) : (
           <>

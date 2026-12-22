@@ -9,9 +9,12 @@ import {
   getActiveFareVersion,
   getFareProducts,
   loadMetroFareCatalog,
+  loadMetroFareMetadata,
   loadMetroGtfsFares,
+  validateMetroFareCatalog,
 } from '../../src/features/metro/metro-fares.ts'
 import type {
+  FareCatalogMetadata,
   GtfsFaresSnapshot,
   MetroFareCatalog,
 } from '../../src/features/metro/metro-fare.types.ts'
@@ -279,6 +282,57 @@ describe('Metro Fare Engine (Phase 3)', () => {
       assert.equal(c2.activeVersionId, 'bmrcl-2026-12-v1')
       assert.equal(g1.ruleCount, 7656)
       assert.equal(fetches, 2)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('activates scheduled future versions on effectiveFrom, validates versioned files, and handles unavailable metadata safely', async () => {
+    const currentFile = JSON.parse(
+      readFileSync(resolve('public/data/metro/fares/current.json'), 'utf8'),
+    ) as MetroFareCatalog
+    const metadataFile = JSON.parse(
+      readFileSync(resolve('public/data/metro/fares/metadata.json'), 'utf8'),
+    ) as FareCatalogMetadata
+
+    assert.deepEqual(currentFile, realCatalog)
+    assert.equal(metadataFile.activeVersionId, 'bmrcl-2026-12-v1')
+    assert.ok(metadataFile.versions.length >= 1)
+
+    // Scheduled future version stays dormant before effectiveFrom and activates on effectiveFrom.
+    const scheduledCatalog: MetroFareCatalog = {
+      ...realCatalog,
+      versions: [
+        ...realCatalog.versions,
+        {
+          id: 'bmrcl-2027-01-v1',
+          version: '2027.1.1',
+          source: 'BMRCL Official',
+          sourceUrl: 'https://english.bmrc.co.in/tickets/',
+          retrievedAt: '2026-12-23',
+          verifiedAt: '2026-12-23',
+          effectiveFrom: '2027-01-15',
+          status: 'SCHEDULED',
+        },
+      ],
+    }
+    assert.equal(getActiveFareVersion(scheduledCatalog, '2027-01-14')?.id, 'bmrcl-2026-12-v1')
+    assert.equal(getActiveFareVersion(scheduledCatalog, '2027-01-15')?.id, 'bmrcl-2027-01-v1')
+
+    // Rejects malformed / negative fare catalog rather than silently accepting it
+    assert.throws(() =>
+      validateMetroFareCatalog({
+        ...realCatalog,
+        rules: [{ ...realCatalog.rules[0]!, baseFare: -50 }],
+      }),
+    )
+
+    // Metadata loader degrades gracefully to undefined if metadata endpoint is missing
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async () => new Response('Not found', { status: 404 })) as typeof fetch
+    try {
+      const missingMeta = await loadMetroFareMetadata()
+      assert.equal(missingMeta, undefined)
     } finally {
       globalThis.fetch = originalFetch
     }

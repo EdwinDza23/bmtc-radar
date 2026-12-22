@@ -3,6 +3,7 @@ import { getIstDateAndTimeSec } from './metro-routing.ts'
 import type {
   DayPassOption,
   FareCalculationResult,
+  FareCatalogMetadata,
   FareProduct,
   FareRule,
   FareVersion,
@@ -18,12 +19,16 @@ let cachedCatalog: MetroFareCatalog | undefined
 let pendingCatalog: Promise<MetroFareCatalog> | undefined
 let cachedGtfsFares: GtfsFaresSnapshot | undefined
 let pendingGtfsFares: Promise<GtfsFaresSnapshot> | undefined
+let cachedMetadata: FareCatalogMetadata | undefined
+let pendingMetadata: Promise<FareCatalogMetadata | undefined> | undefined
 
 export function clearMetroFareCache(): void {
   cachedCatalog = undefined
   pendingCatalog = undefined
   cachedGtfsFares = undefined
   pendingGtfsFares = undefined
+  cachedMetadata = undefined
+  pendingMetadata = undefined
 }
 
 function isoDateFromTimestamp(timestampMs = Date.now()): string {
@@ -80,9 +85,20 @@ export function getActiveFareVersion(
   catalog: MetroFareCatalog,
   referenceIsoDate = isoDateFromTimestamp(),
 ): FareVersion | undefined {
+  // Check if a scheduled version has reached its effective date and takes precedence.
+  const dueScheduled = catalog.versions
+    .filter(
+      (v) =>
+        v.status === 'SCHEDULED' && isEffectiveOn(v.effectiveFrom, v.effectiveTo, referenceIsoDate),
+    )
+    .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom))[0]
+
   const activeById = catalog.versions.find(
     (v) => v.id === catalog.activeVersionId && v.status === 'ACTIVE',
   )
+  if (dueScheduled && (!activeById || dueScheduled.effectiveFrom >= activeById.effectiveFrom)) {
+    return dueScheduled
+  }
   if (
     activeById &&
     isEffectiveOn(activeById.effectiveFrom, activeById.effectiveTo, referenceIsoDate)
@@ -92,7 +108,8 @@ export function getActiveFareVersion(
   const validCandidates = catalog.versions
     .filter(
       (v) =>
-        v.status === 'ACTIVE' && isEffectiveOn(v.effectiveFrom, v.effectiveTo, referenceIsoDate),
+        (v.status === 'ACTIVE' || v.status === 'SCHEDULED') &&
+        isEffectiveOn(v.effectiveFrom, v.effectiveTo, referenceIsoDate),
     )
     .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom))
   return validCandidates[0] ?? activeById
@@ -542,6 +559,8 @@ export function calculateMetroFare({
   }
 }
 
+const VALID_FARE_CATEGORIES = new Set(['TOKEN', 'QR', 'SMART_CARD', 'GROUP', 'DAY_PASS', 'OTHER'])
+
 export function validateMetroFareCatalog(data: unknown): MetroFareCatalog {
   if (!data || typeof data !== 'object') {
     throw new Error('Metro fare catalog must be an object')
@@ -549,13 +568,46 @@ export function validateMetroFareCatalog(data: unknown): MetroFareCatalog {
   const candidate = data as Partial<MetroFareCatalog>
   if (
     candidate.schema !== 1 ||
+    typeof candidate.activeVersionId !== 'string' ||
+    !candidate.activeVersionId ||
     !Array.isArray(candidate.versions) ||
+    candidate.versions.length === 0 ||
     !Array.isArray(candidate.products) ||
-    !Array.isArray(candidate.rules)
+    candidate.products.length === 0 ||
+    !Array.isArray(candidate.rules) ||
+    candidate.rules.length === 0
   ) {
     throw new Error('Unsupported Metro fare catalog schema')
   }
+  const hasActiveVersion = candidate.versions.some(
+    (v) => v && v.id === candidate.activeVersionId && v.status === 'ACTIVE',
+  )
+  if (!hasActiveVersion) {
+    throw new Error('Metro fare catalog has no valid ACTIVE version')
+  }
+  for (const product of candidate.products) {
+    if (!product?.id || !product?.code || !VALID_FARE_CATEGORIES.has(product.category)) {
+      throw new Error(`Invalid Metro fare product configuration: ${product?.code ?? 'unknown'}`)
+    }
+  }
+  for (const rule of candidate.rules) {
+    if (!rule?.id || !rule?.fareProductId || !rule?.effectiveFrom) {
+      throw new Error(`Invalid Metro fare rule configuration: ${rule?.id ?? 'unknown'}`)
+    }
+    if (rule.baseFare !== undefined && (!Number.isFinite(rule.baseFare) || rule.baseFare < 0)) {
+      throw new Error(`Invalid negative or non-numeric fare on rule ${rule.id}`)
+    }
+  }
   return candidate as MetroFareCatalog
+}
+
+export function validateMetroFareMetadata(data: unknown): FareCatalogMetadata | undefined {
+  if (!data || typeof data !== 'object') return undefined
+  const candidate = data as Partial<FareCatalogMetadata>
+  if (candidate.schema !== 1 || !candidate.activeVersionId || !Array.isArray(candidate.versions)) {
+    return undefined
+  }
+  return candidate as FareCatalogMetadata
 }
 
 export function validateGtfsFaresSnapshot(data: unknown): GtfsFaresSnapshot {
@@ -611,4 +663,29 @@ export async function loadMetroGtfsFares(signal?: AbortSignal): Promise<GtfsFare
     return request
   }
   return pendingGtfsFares
+}
+
+export async function loadMetroFareMetadata(
+  signal?: AbortSignal,
+): Promise<FareCatalogMetadata | undefined> {
+  if (cachedMetadata) return cachedMetadata
+  if (!pendingMetadata || signal) {
+    const request = fetch('/data/metro/fares/metadata.json', { signal })
+      .then(async (response) => {
+        if (!response.ok) return undefined
+        const parsed = validateMetroFareMetadata(await response.json())
+        if (parsed) cachedMetadata = parsed
+        return parsed
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'AbortError') throw error
+        return undefined
+      })
+      .finally(() => {
+        if (pendingMetadata === request) pendingMetadata = undefined
+      })
+    if (!signal) pendingMetadata = request
+    return request
+  }
+  return pendingMetadata
 }

@@ -1,0 +1,224 @@
+{
+  "schema": 1,
+  "activeVersionId": "bmrcl-2026-12-v1",
+  "versions": [
+    {
+      "id": "bmrcl-2026-12-v1",
+      "version": "2026.12.1",
+      "source": "BMRCL Official & India GTFS",
+      "sourceUrl": "https://english.bmrc.co.in/tickets/",
+      "gtfsFeedVersion": "2026-12-07-311a147",
+      "retrievedAt": "2026-12-22",
+      "verifiedAt": "2026-12-22",
+      "effectiveFrom": "2025-02-09",
+      "staleAfterDays": 120,
+      "status": "ACTIVE",
+      "changeSummary": "Verified BMRCL INR 10-90 station-to-station base slabs, Smart Card peak/off-peak discounts, Group Ticket tiers, and Day Pass products."
+    }
+  ],
+  "products": [
+    {
+      "id": "prod-token",
+      "code": "TOKEN",
+      "name": "Token",
+      "category": "TOKEN",
+      "calculationType": "STATION_TO_STATION",
+      "description": "Single-journey contactless token or counter paper ticket.",
+      "isActive": true,
+      "effectiveFrom": "2025-02-09"
+    },
+    {
+      "id": "prod-qr",
+      "code": "QR",
+      "name": "QR Ticket",
+      "category": "QR",
+      "calculationType": "STATION_TO_STATION",
+      "description": "Single-journey mobile or paper QR ticket via Namma Metro app, WhatsApp, or station TVM.",
+      "isActive": true,
+      "effectiveFrom": "2025-02-09"
+    },
+    {
+      "id": "prod-smart-card",
+      "code": "SMART_CARD",
+      "name": "Smart Card",
+      "category": "SMART_CARD",
+      "calculationType": "DISCOUNTED_BASE_FARE",
+      "description": "Varshik Smart Card or RuPay NCMC card with peak/off-peak discount.",
+      "isActive": true,
+      "effectiveFrom": "2025-02-09"
+    },
+    {
+      "id": "prod-group",
+      "code": "GROUP",
+      "name": "Group Ticket",
+      "category": "GROUP",
+      "calculationType": "GROUP_PRICING",
+      "description": "Concessional paper group ticket for 25+ passengers travelling together between the same stations.",
+      "isActive": true,
+      "effectiveFrom": "2025-02-09"
+    },
+    {
+      "id": "prod-day-pass",
+      "code": "DAY_PASS",
+      "name": "Day Pass",
+      "category": "DAY_PASS",
+      "calculationType": "FIXED_PRICE",
+      "description": "Unlimited-ride travel passes priced independently of station distance.",
+      "isActive": true,
+      "effectiveFrom": "2025-02-09"
+    }
+  ],
+  "rules": [
+    {
+      "id": "rule-token-base",
+      "fareVersionId": "bmrcl-2026-12-v1",
+      "fareProductId": "prod-token",
+      "useGtfsBaseFare": true,
+      "discountPercentage": 0,
+      "roundingStep": 1,
+      "conditions": {
+        "validityNote": "Single journey only. Must enter gate within 30 minutes of purchase.",
+        "officialPolicy": "BMRCL standard distance-slab fare (INR 10 to INR 90)."
+      },
+      "effectiveFrom": "2025-02-09"
+    },
+    {
+      "id": "rule-qr-standard",
+      "fareVersionId": "bmrcl-2026-12-v1",
+      "fareProductId": "prod-qr",
+      "useGtfsBaseFare": true,
+      "discountPercentage": 0,
+      "roundingStep": 1,
+      "conditions": {
+        "validityNote": "Standard single-journey QR tariff matches base slab (promotional QR discounts discontinued).",
+        "multiPassengerLimit": 6,
+        "channels": "Namma Metro App, WhatsApp (+91 81055 56677), station counters/TVMs."
+      },
+      "effectiveFrom": "2025-02-09"
+    },
+    {
+      "id": "rule-smart-card-discount",
+      "fareVersionId": "bmrcl-2026-12-v1",
+      "fareProductId": "prod-smart-card",
+      "useGtfsBaseFare": true,
+      "peakDiscountPercentage": 5,
+      "offPeakDiscountPercentage": 10,
+      "holidayDiscountPercentage": 10,
+      "offPeakWindows": [
+        {
+          "startSec": 0,
+          "endSec": 28800,
+          "label": "Start of service – 08:00"
+        },
+        {
+          "startSec": 43200,
+          "endSec": 57600,
+          "label": "12:00 – 16:00"
+        },
+        {
+          "startSec": 75600,
+          "endSec": 86400,
+          "label": "21:00 – Close of service"
+        }
+      ],
+      "nationalHolidays": [
+        "01-26",
+        "08-15",
+        "10-02"
+      ],
+      "roundingStep": 0.5,
+      "conditions": {
+        "minimumBalanceInr": 90,
+        "validityNote": "5% discount in peak hours; 10% in off-peak windows, Sundays & national holidays (Jan 26, Aug 15, Oct 2). Applies to Varshik & NCMC cards."
+      },
+      "effectiveFrom": "2025-02-09"
+    },
+    {
+      "id": "rule-group-tier-1",
+      "fareVersionId": "bmrcl-2026-12-v1",
+      "fareProductId": "prod-group",
+      "useGtfsBaseFare": true,
+      "minimumPassengers": 25,
+      "maximumPassengers": 99,
+      "discountPercentage": 15,
+      "roundingStep": 1,
+      "conditions": {
+        "requiresCommonOriginDestination": true,
+        "validityNote": "15% concession for groups of 25–99 passengers entering and exiting together at the same stations (advance station request required)."
+      },
+      "effectiveFrom": "2025-02-09"
+    },
+    {
+      "id": "rule-group-tier-2",
+      "fareVersionId": "bmrcl-2026-12-v1",
+      "fareProductId": "prod-group",
+      "useGtfsBaseFare": true,
+      "minimumPassengers": 100,
+      "maximumPassengers": 1000,
+      "discountPercentage": 20,
+      "roundingStep": 1,
+      "conditions": {
+        "requiresCommonOriginDestination": true,
+        "validityNote": "20% concession for groups of 100–1,000 passengers entering and exiting together (advance BMRCL request required)."
+      },
+      "effectiveFrom": "2025-02-09"
+    },
+    {
+      "id": "rule-day-pass-1d-qr",
+      "fareVersionId": "bmrcl-2026-12-v1",
+      "fareProductId": "prod-day-pass",
+      "passCode": "DAY_PASS_1D_QR",
+      "passName": "1-Day Mobile QR Pass",
+      "baseFare": 250,
+      "validityPeriod": "1 operational day (unlimited journeys)",
+      "eligibility": "All passengers via Namma Metro Mobile App",
+      "conditions": {
+        "refundableDepositInr": 0
+      },
+      "effectiveFrom": "2025-02-09"
+    },
+    {
+      "id": "rule-day-pass-1d-card",
+      "fareVersionId": "bmrcl-2026-12-v1",
+      "fareProductId": "prod-day-pass",
+      "passCode": "DAY_PASS_1D_CARD",
+      "passName": "1-Day Smart Card Pass",
+      "baseFare": 300,
+      "validityPeriod": "1 operational day (unlimited journeys)",
+      "eligibility": "All passengers at station counters (includes INR 50 refundable card deposit)",
+      "conditions": {
+        "refundableDepositInr": 50
+      },
+      "effectiveFrom": "2025-02-09"
+    },
+    {
+      "id": "rule-day-pass-3d-qr",
+      "fareVersionId": "bmrcl-2026-12-v1",
+      "fareProductId": "prod-day-pass",
+      "passCode": "DAY_PASS_3D_QR",
+      "passName": "3-Day Mobile QR Pass",
+      "baseFare": 550,
+      "validityPeriod": "3 consecutive days (unlimited journeys)",
+      "eligibility": "All passengers via Namma Metro Mobile App",
+      "conditions": {
+        "refundableDepositInr": 0
+      },
+      "effectiveFrom": "2025-02-09"
+    },
+    {
+      "id": "rule-day-pass-5d-qr",
+      "fareVersionId": "bmrcl-2026-12-v1",
+      "fareProductId": "prod-day-pass",
+      "passCode": "DAY_PASS_5D_QR",
+      "passName": "5-Day Mobile QR Pass",
+      "baseFare": 850,
+      "validityPeriod": "5 consecutive days (unlimited journeys)",
+      "eligibility": "All passengers via Namma Metro Mobile App",
+      "conditions": {
+        "refundableDepositInr": 0
+      },
+      "effectiveFrom": "2025-02-09"
+    }
+  ],
+  "officialBaseFareOverrides": {}
+}

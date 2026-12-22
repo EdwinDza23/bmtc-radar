@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "activeVersionId": "bmrcl-2026-12-v1",
+  "scheduledVersionId": null,
+  "lastCheckedAt": "2026-12-22T18:50:18+00:00",
+  "lastGtfsSyncAt": "2026-12-22T17:44:46+00:00",
+  "lastBmrclCheckAt": "2026-12-22",
+  "lastDecision": "INITIALIZED",
+  "pendingApprovalCount": 0,
+  "sources": {
+    "gtfs": {
+      "sourceUrl": "https://github.com/reclaimchennai/India_GTFS/blob/main/karnataka/bengaluru/metro.zip",
+      "archiveSha256": "b2838ada7786628a6ad78c02889310071b5f2e927b6132fde60490b232873c81",
+      "feedVersion": "2026-12-07-311a147",
+      "etag": "",
+      "commitSha": "",
+      "fileChecksums": {}
+    },
+    "bmrcl": {
+      "sourceUrl": "https://english.bmrc.co.in/tickets/",
+      "contentSha256": "",
+      "etag": ""
+    }
+  },
+  "versions": [
+    {
+      "id": "bmrcl-2026-12-v1",
+      "version": "2026.12.1",
+      "source": "BMRCL Official & India GTFS",
+      "sourceUrl": "https://english.bmrc.co.in/tickets/",
+      "gtfsFeedVersion": "2026-12-07-311a147",
+      "retrievedAt": "2026-12-22",
+      "verifiedAt": "2026-12-22",
+      "publishedAt": "2026-12-22",
+      "effectiveFrom": "2025-02-09",
+      "effectiveTo": null,
+      "previousVersionId": null,
+      "changeSummary": "Verified BMRCL INR 10-90 station-to-station base slabs, Smart Card peak/off-peak discounts, Group Ticket tiers, and Day Pass products.",
+      "validationResult": {
+        "valid": true,
+        "errorCount": 0,
+        "warningCount": 0
+      },
+      "publishingStatus": "APPROVED_PUBLISHED",
+      "approvalInfo": null,
+      "configChecksum": "b27b18b4c2ac856a1228df5fd0adf2445cdff1e9581341dc21f95c4598451c9e"
+    }
+  ],
+  "auditLog": [
+    {
+      "timestamp": "2026-12-22T18:50:18+00:00",
+      "action": "INITIALIZED",
+      "versionId": "bmrcl-2026-12-v1",
+      "actor": "system",
+      "summary": "Initialized immutable fare version history and metadata."
+    }
+  ]
+}

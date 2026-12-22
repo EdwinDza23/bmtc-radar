@@ -26,7 +26,7 @@ import {
   type MetroRouteSearchResult,
 } from '../metro-routing'
 import type { MetroTrackingState } from '../metro-tracking'
-import type { GtfsFaresSnapshot, MetroFareCatalog } from '../metro-fare.types'
+import type { FareCatalogMetadata, GtfsFaresSnapshot, MetroFareCatalog } from '../metro-fare.types'
 import type {
   MetroLine,
   MetroNetworkSnapshot,
@@ -43,6 +43,7 @@ type Props = {
   schedulesError: string
   fareCatalog?: MetroFareCatalog
   gtfsFares?: GtfsFaresSnapshot
+  fareMetadata?: FareCatalogMetadata
   faresLoading: boolean
   faresError: string
   linesById: Map<string, MetroLine>
@@ -247,6 +248,7 @@ export function MetroPlanner({
   schedulesError,
   fareCatalog,
   gtfsFares,
+  fareMetadata,
   faresLoading,
   faresError,
   linesById,
@@ -787,6 +789,7 @@ export function MetroPlanner({
           destinationStation={destinationStation}
           catalog={fareCatalog}
           gtfsFares={gtfsFares}
+          fareMetadata={fareMetadata}
           loading={faresLoading}
           error={faresError}
           selectedCategory={fareCategory}

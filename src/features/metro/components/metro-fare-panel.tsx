@@ -1,6 +1,6 @@
-import { AlertTriangle, ExternalLink, Info, RefreshCw, Ticket } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ExternalLink, Info, RefreshCw, Ticket } from 'lucide-react'
 import { METRO_FARE_DISCLAIMER, calculateMetroFare, getFareProducts } from '../metro-fares'
-import type { GtfsFaresSnapshot, MetroFareCatalog } from '../metro-fare.types'
+import type { FareCatalogMetadata, GtfsFaresSnapshot, MetroFareCatalog } from '../metro-fare.types'
 import type { MetroNetworkSnapshot, MetroStation } from '../metro.types'
 
 type Props = {
@@ -9,6 +9,7 @@ type Props = {
   destinationStation?: MetroStation
   catalog?: MetroFareCatalog
   gtfsFares?: GtfsFaresSnapshot
+  fareMetadata?: FareCatalogMetadata
   loading: boolean
   error: string
   selectedCategory: string
@@ -25,12 +26,34 @@ function formatInr(amount: number): string {
   return Number.isInteger(amount) ? `₹${amount}` : `₹${amount.toFixed(2)}`
 }
 
+function formatIsoDay(raw?: string | null): string {
+  if (!raw) return 'Unavailable'
+  return raw.slice(0, 10)
+}
+
+function getFareSyncIndicator(
+  fareVersionId: string,
+  isStale: boolean,
+  metadata?: FareCatalogMetadata,
+): { label: string; tone: 'ok' | 'warn' } {
+  if (isStale) return { label: 'Verification overdue', tone: 'warn' }
+  if (metadata && (metadata.pendingApprovalCount ?? 0) > 0) {
+    return { label: 'Update pending review', tone: 'warn' }
+  }
+  const record = metadata?.versions.find((v) => v.id === fareVersionId)
+  if (record?.publishingStatus === 'AUTO_PUBLISHED') {
+    return { label: 'Auto-updated', tone: 'ok' }
+  }
+  return { label: 'Verified', tone: 'ok' }
+}
+
 export function MetroFarePanel({
   network,
   originStation,
   destinationStation,
   catalog,
   gtfsFares,
+  fareMetadata,
   loading,
   error,
   selectedCategory,
@@ -91,6 +114,8 @@ export function MetroFarePanel({
     travelTimeSec,
   })
 
+  const syncIndicator = getFareSyncIndicator(result.fareVersionId, result.isStale, fareMetadata)
+
   return (
     <section className="metro-fare-card" aria-label="Metro fare estimate">
       <div className="metro-fare-head">
@@ -104,8 +129,28 @@ export function MetroFarePanel({
                 : 'Select stations to estimate fare'}
           </h3>
         </div>
-        <span className="metro-fare-version-pill">v{result.fareVersion}</span>
+        <div className="metro-fare-badges">
+          <span
+            className={`metro-fare-sync-pill is-${syncIndicator.tone}`}
+            title={
+              fareMetadata?.lastCheckedAt
+                ? `Last monitored: ${formatIsoDay(fareMetadata.lastCheckedAt)}`
+                : undefined
+            }
+          >
+            {syncIndicator.tone === 'ok' ? <CheckCircle2 size={11} /> : <AlertTriangle size={11} />}
+            {syncIndicator.label}
+          </span>
+          <span className="metro-fare-version-pill">v{result.fareVersion}</span>
+        </div>
       </div>
+
+      {error && catalog && (
+        <div className="metro-fare-alert is-warning" role="status">
+          <AlertTriangle size={14} />
+          <span>{error} Previous verified fares retained.</span>
+        </div>
+      )}
 
       <div className="metro-fare-tabs" role="tablist" aria-label="Metro ticket categories">
         {products.map((product) => (
@@ -246,6 +291,12 @@ export function MetroFarePanel({
           <span>Effective from</span>
           <strong>{result.effectiveFrom || 'Unavailable'}</strong>
         </div>
+        {fareMetadata?.lastCheckedAt && (
+          <div>
+            <span>Last checked</span>
+            <strong>{formatIsoDay(fareMetadata.lastCheckedAt)}</strong>
+          </div>
+        )}
       </div>
 
       <p className="metro-fare-disclaimer">{METRO_FARE_DISCLAIMER}</p>

@@ -4,7 +4,45 @@ export type FareCalculationType =
   'STATION_TO_STATION' | 'DISCOUNTED_BASE_FARE' | 'FIXED_PRICE' | 'GROUP_PRICING'
 
 export type FareVersionStatus =
-  'DRAFT' | 'PENDING_VERIFICATION' | 'APPROVED' | 'ACTIVE' | 'SUPERSEDED' | 'REJECTED'
+  'DRAFT' | 'PENDING_VERIFICATION' | 'APPROVED' | 'SCHEDULED' | 'ACTIVE' | 'SUPERSEDED' | 'REJECTED'
+
+export type FarePublishingStatus =
+  | 'AUTO_PUBLISHED'
+  | 'APPROVED_PUBLISHED'
+  | 'SCHEDULED'
+  | 'PENDING_APPROVAL'
+  | 'REJECTED'
+  | 'ROLLED_BACK'
+
+export type FareAuditVersionRecord = {
+  id: string
+  version: string
+  source: string
+  sourceUrl: string
+  sourceChecksum?: string
+  gtfsFeedVersion?: string
+  retrievedAt: string
+  verifiedAt?: string
+  publishedAt?: string
+  effectiveFrom: string
+  effectiveTo?: string | null
+  previousVersionId?: string | null
+  changeSummary?: string
+  publishingStatus: FarePublishingStatus | string
+  configChecksum?: string
+}
+
+export type FareCatalogMetadata = {
+  schema: number
+  activeVersionId: string
+  scheduledVersionId?: string | null
+  lastCheckedAt?: string
+  lastGtfsSyncAt?: string | null
+  lastBmrclCheckAt?: string | null
+  lastDecision?: string
+  pendingApprovalCount?: number
+  versions: FareAuditVersionRecord[]
+}
 
 export type FareOffPeakWindow = {
   startSec: number
