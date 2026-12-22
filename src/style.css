@@ -2438,6 +2438,7 @@ a:focus-visible {
 .app-shell.is-riding .explorer,
 .app-shell.is-riding .map-top-controls,
 .app-shell.is-riding .service-filter,
+.app-shell.is-riding .metro-network-filters,
 .app-shell.is-riding .map-status,
 .app-shell.is-riding .map-time-trigger {
   display: none;
@@ -4090,6 +4091,328 @@ a:focus-visible {
     min-height: 38px;
   }
   .metro-fare-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.metro-journey-actions {
+  margin-top: 10px;
+}
+
+.metro-follow-card {
+  margin-top: 10px;
+  padding: 11px;
+  border: 1px solid #96d2ba;
+  border-radius: 12px;
+  background: #f5fbf8;
+}
+.dark .metro-follow-card {
+  border-color: #255847;
+  background: #12241d;
+}
+.metro-follow-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.metro-follow-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.metro-follow-title > div {
+  min-width: 0;
+  flex: 1;
+}
+.metro-follow-title strong {
+  display: block;
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+.metro-follow-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.metro-tracking-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.metro-tracking-pill.is-scheduled {
+  background: #daf3e8;
+  color: #0e5a43;
+}
+.metro-tracking-pill.is-estimated {
+  background: #e3f0fc;
+  color: #0d4b82;
+}
+.metro-tracking-pill.is-unavailable {
+  background: #fde8e8;
+  color: #9b1c1c;
+}
+.dark .metro-tracking-pill.is-scheduled {
+  background: rgba(31, 163, 124, 0.24);
+  color: #96ebd0;
+}
+.dark .metro-tracking-pill.is-estimated {
+  background: rgba(0, 114, 206, 0.22);
+  color: #99ccff;
+}
+.dark .metro-tracking-pill.is-unavailable {
+  background: rgba(214, 69, 69, 0.22);
+  color: #fca5a5;
+}
+.metro-follow-state-text {
+  color: var(--muted-foreground);
+  font-size: 9.5px;
+  font-weight: 650;
+}
+.metro-follow-close {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--muted-foreground);
+  background: transparent;
+  cursor: pointer;
+}
+.metro-follow-close:hover {
+  color: var(--foreground);
+  background: var(--secondary);
+}
+.metro-follow-fallback {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: #fef3db;
+  color: #7c4a03;
+  font-size: 10px;
+  line-height: 1.4;
+}
+.dark .metro-follow-fallback {
+  background: rgba(217, 155, 66, 0.18);
+  color: #fbd286;
+}
+.metro-follow-fallback svg {
+  flex: none;
+  margin-top: 1px;
+}
+.metro-follow-unavailable {
+  margin-top: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--card);
+}
+.metro-follow-unavailable strong {
+  display: block;
+  font-size: 11px;
+}
+.metro-follow-unavailable p {
+  margin: 4px 0 0;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.metro-follow-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 9px;
+}
+.metro-follow-metrics > div {
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--card);
+  min-width: 0;
+}
+.metro-follow-metrics span {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 9px;
+}
+.metro-follow-metrics strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 760;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.metro-follow-metrics small {
+  display: block;
+  margin-top: 1px;
+  color: var(--muted-foreground);
+  font-size: 9px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.metro-follow-progress-block {
+  margin-top: 9px;
+}
+.metro-follow-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10px;
+  margin-bottom: 4px;
+}
+.metro-follow-progress-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+.metro-follow-progress-bar > div {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 260ms ease;
+}
+.metro-follow-timeline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.metro-follow-timeline-row > span {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+.metro-follow-time-caption {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  color: var(--muted-foreground);
+  font-size: 9.5px;
+}
+.metro-follow-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 9px;
+}
+.metro-playback-speed-group {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.metro-follow-source-note {
+  margin: 8px 0 0;
+  color: var(--muted-foreground);
+  font-size: 9.5px;
+  line-height: 1.4;
+}
+.metro-follow-stations {
+  margin: 9px 0 0;
+  padding: 7px 0 0;
+  border-top: 1px solid var(--border);
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+.metro-follow-station-row button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 5px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--foreground);
+  text-align: left;
+  cursor: pointer;
+}
+.metro-follow-station-row button:hover {
+  background: var(--secondary);
+}
+.metro-follow-step-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border);
+  font-size: 9px;
+  font-weight: 750;
+  color: var(--muted-foreground);
+}
+.metro-follow-station-row.is-passed .metro-follow-step-dot {
+  border-color: #168567;
+  background: #168567;
+  color: #ffffff;
+}
+.metro-follow-station-row.is-current .metro-follow-step-dot,
+.metro-follow-station-row.is-transfer .metro-follow-step-dot,
+.metro-follow-station-row.is-arrived .metro-follow-step-dot {
+  border-color: #168567;
+  background: rgba(22, 133, 103, 0.16);
+  color: #0e5a43;
+}
+.dark .metro-follow-station-row.is-current .metro-follow-step-dot,
+.dark .metro-follow-station-row.is-transfer .metro-follow-step-dot,
+.dark .metro-follow-station-row.is-arrived .metro-follow-step-dot {
+  color: #96ebd0;
+}
+.metro-follow-station-row.is-next .metro-follow-step-dot {
+  border-color: #d97706;
+  color: #b45309;
+}
+.metro-follow-step-copy {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.metro-follow-step-copy strong {
+  font-size: 10.5px;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.metro-follow-station-row.is-current .metro-follow-step-copy strong,
+.metro-follow-station-row.is-next .metro-follow-step-copy strong {
+  font-weight: 760;
+}
+.metro-follow-step-copy small {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: 9px;
+  font-weight: 700;
+}
+@media (max-width: 480px) {
+  .metro-follow-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

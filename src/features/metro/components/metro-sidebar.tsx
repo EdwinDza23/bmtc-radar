@@ -11,6 +11,7 @@ import {
 } from '../metro-network'
 import type { GtfsFaresSnapshot, MetroFareCatalog } from '../metro-fare.types'
 import type { MetroJourneyOption } from '../metro-routing'
+import type { MetroTrackingState } from '../metro-tracking'
 import type {
   MetroLine,
   MetroNetworkFilterCategory,
@@ -46,6 +47,11 @@ type Props = {
   departureTimeSec: number | null
   fareCategory: string
   passengerCount: number
+  followActive: boolean
+  trackingState?: MetroTrackingState
+  trackingPaused: boolean
+  playbackSpeed: 1 | 2 | 4
+  webglFallbackNotice?: string
   activeFilters: MetroNetworkFilterCategory[]
   location?: { lat: number; lon: number }
   onQueryChange: (query: string) => void
@@ -61,6 +67,12 @@ type Props = {
   onDepartureTimeSecChange: (timeSec: number | null) => void
   onFareCategoryChange: (code: string) => void
   onPassengerCountChange: (count: number) => void
+  onToggleFollow: () => void
+  onStartRide3D: () => void
+  onTogglePauseFollow: () => void
+  onPlaybackSpeedChange: (speed: 1 | 2 | 4) => void
+  onSeekTracking: (timeSec: number) => void
+  onRestartTracking: () => void
   onPlanFromStation: (stationId: string) => void
   onPlanToStation: (stationId: string) => void
   onClearSelection: () => void
@@ -95,6 +107,11 @@ export function MetroSidebar({
   departureTimeSec,
   fareCategory,
   passengerCount,
+  followActive,
+  trackingState,
+  trackingPaused,
+  playbackSpeed,
+  webglFallbackNotice,
   activeFilters,
   location,
   onQueryChange,
@@ -110,6 +127,12 @@ export function MetroSidebar({
   onDepartureTimeSecChange,
   onFareCategoryChange,
   onPassengerCountChange,
+  onToggleFollow,
+  onStartRide3D,
+  onTogglePauseFollow,
+  onPlaybackSpeedChange,
+  onSeekTracking,
+  onRestartTracking,
   onPlanFromStation,
   onPlanToStation,
   onClearSelection,
@@ -356,6 +379,11 @@ export function MetroSidebar({
                 departureTimeSec={departureTimeSec}
                 fareCategory={fareCategory}
                 passengerCount={passengerCount}
+                followActive={followActive}
+                trackingState={trackingState}
+                trackingPaused={trackingPaused}
+                playbackSpeed={playbackSpeed}
+                webglFallbackNotice={webglFallbackNotice}
                 onOriginChange={onOriginChange}
                 onDestinationChange={onDestinationChange}
                 onSwapStations={onSwapStations}
@@ -363,6 +391,12 @@ export function MetroSidebar({
                 onDepartureTimeSecChange={onDepartureTimeSecChange}
                 onFareCategoryChange={onFareCategoryChange}
                 onPassengerCountChange={onPassengerCountChange}
+                onToggleFollow={onToggleFollow}
+                onStartRide3D={onStartRide3D}
+                onTogglePauseFollow={onTogglePauseFollow}
+                onPlaybackSpeedChange={onPlaybackSpeedChange}
+                onSeekTracking={onSeekTracking}
+                onRestartTracking={onRestartTracking}
                 onInspectStation={onSelectStation}
                 onRetrySchedules={onRetrySchedules}
                 onRetryFares={onRetryFares}

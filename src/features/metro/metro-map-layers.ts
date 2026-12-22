@@ -14,6 +14,7 @@ import type {
   MetroStation,
 } from './metro.types.ts'
 import type { MetroJourneyOption } from './metro-routing.ts'
+import type { MetroTrackingState } from './metro-tracking.ts'
 
 export const METRO_SOURCE_IDS = [
   'metro-lines',
@@ -21,6 +22,7 @@ export const METRO_SOURCE_IDS = [
   'metro-journey-route',
   'metro-stations',
   'metro-journey-stops',
+  'metro-train-marker',
 ] as const
 
 export const METRO_LAYER_IDS = [
@@ -42,6 +44,9 @@ export const METRO_LAYER_IDS = [
   'metro-journey-stops-halo',
   'metro-journey-stops-circles',
   'metro-journey-stops-labels',
+  'metro-train-halo',
+  'metro-train-core',
+  'metro-train-label',
 ] as const
 
 export const METRO_INTERACTIVE_STATION_LAYERS = [
@@ -306,6 +311,7 @@ export function buildMetroJourneyGeoJson(
   linesById: Map<string, MetroLine>,
   stationsById: Map<string, MetroStation>,
   shapes: MetroShapesMap,
+  tracking?: MetroTrackingState,
 ): {
   route: FeatureCollection<LineString>
   stops: FeatureCollection<Point>
@@ -337,6 +343,7 @@ export function buildMetroJourneyGeoJson(
   }
 
   const interchangeIds = new Set(journey.interchanges.map((ix) => ix.stationId))
+  const completedIds = new Set(tracking?.completedStationIds ?? [])
   const stopFeatures: Feature<Point>[] = []
   for (let i = 0; i < journey.orderedStationIds.length; i++) {
     const sid = journey.orderedStationIds[i]!
@@ -361,6 +368,14 @@ export function buildMetroJourneyGeoJson(
         : isInterchange
           ? `${station.name} ⇄`
           : station.name
+    const progressState =
+      tracking?.currentStationId === sid
+        ? 'current'
+        : tracking?.nextStationId === sid
+          ? 'next'
+          : completedIds.has(sid)
+            ? 'completed'
+            : 'upcoming'
 
     stopFeatures.push({
       type: 'Feature',
@@ -370,7 +385,8 @@ export function buildMetroJourneyGeoJson(
         stationId: sid,
         name: station.name,
         role,
-        isMajor: role !== 'intermediate',
+        isMajor: role !== 'intermediate' || progressState === 'current' || progressState === 'next',
+        progressState,
         color: lineColor,
         labelText,
       },
@@ -380,6 +396,50 @@ export function buildMetroJourneyGeoJson(
   return {
     route: { type: 'FeatureCollection', features: routeFeatures },
     stops: { type: 'FeatureCollection', features: stopFeatures },
+  }
+}
+
+export function buildMetroTrainGeoJson(
+  tracking: MetroTrackingState | undefined,
+  linesById: Map<string, MetroLine>,
+  hideMarker = false,
+): FeatureCollection<Point> {
+  if (hideMarker || !tracking || tracking.trackingSource === 'UNAVAILABLE' || !tracking.position) {
+    return { type: 'FeatureCollection', features: [] }
+  }
+  const line = tracking.activeLineId ? linesById.get(tracking.activeLineId) : undefined
+  const badge = line?.shortName ?? 'M'
+  const label = tracking.isTransferring
+    ? `${badge} · Transfer`
+    : tracking.status === 'COMPLETED'
+      ? `${badge} · Arrived`
+      : tracking.estimatedSpeedKmh && tracking.estimatedSpeedKmh > 0
+        ? `${badge} · ${Math.round(tracking.estimatedSpeedKmh)} km/h est.`
+        : badge
+
+  return {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        id: 'metro-active-train',
+        geometry: {
+          type: 'Point',
+          coordinates: [tracking.position.lon, tracking.position.lat],
+        },
+        properties: {
+          journeyId: tracking.journeyId,
+          lineId: tracking.activeLineId ?? '',
+          color: line?.color ?? '#168567',
+          textColor: line?.textColor ?? '#ffffff',
+          shortName: badge,
+          label,
+          bearing: tracking.position.bearing ?? 0,
+          status: tracking.status,
+          trackingSource: tracking.trackingSource,
+        },
+      },
+    ],
   }
 }
 
@@ -696,6 +756,46 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
         'text-halo-width': 2,
       },
     },
+    {
+      id: 'metro-train-halo',
+      type: 'circle',
+      source: 'metro-train-marker',
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 12, 14, 16, 17, 19],
+        'circle-color': ['get', 'color'],
+        'circle-opacity': 0.24,
+        'circle-stroke-color': ['get', 'color'],
+        'circle-stroke-width': 2,
+      },
+    },
+    {
+      id: 'metro-train-core',
+      type: 'circle',
+      source: 'metro-train-marker',
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 6.5, 14, 8.5, 17, 10.5],
+        'circle-color': ['get', 'color'],
+        'circle-stroke-color': '#ffffff',
+        'circle-stroke-width': 2.5,
+      },
+    },
+    {
+      id: 'metro-train-label',
+      type: 'symbol',
+      source: 'metro-train-marker',
+      layout: {
+        'text-field': ['get', 'label'],
+        'text-size': 11,
+        'text-offset': [0, -1.6],
+        'text-anchor': 'bottom',
+        'text-allow-overlap': true,
+      },
+      paint: {
+        'text-color': labelColor,
+        'text-halo-color': labelHalo,
+        'text-halo-width': 2,
+      },
+    },
   ]
 
   for (const layer of layerDefs) {
@@ -719,6 +819,8 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
     map.setPaintProperty('metro-station-labels', 'text-halo-color', labelHalo)
     map.setPaintProperty('metro-journey-stops-labels', 'text-color', labelColor)
     map.setPaintProperty('metro-journey-stops-labels', 'text-halo-color', labelHalo)
+    map.setPaintProperty('metro-train-label', 'text-color', labelColor)
+    map.setPaintProperty('metro-train-label', 'text-halo-color', labelHalo)
   }
 }
 
@@ -730,6 +832,7 @@ export function updateMetroLayerData(
     stations: FeatureCollection<Point>
     journeyRoute?: FeatureCollection<LineString>
     journeyStops?: FeatureCollection<Point>
+    train?: FeatureCollection<Point>
   },
 ): void {
   const setGeoJson = (sourceId: string, data: FeatureCollection) => {
@@ -744,6 +847,7 @@ export function updateMetroLayerData(
   setGeoJson('metro-stations', payload.stations)
   setGeoJson('metro-journey-route', payload.journeyRoute ?? EMPTY_COLLECTION)
   setGeoJson('metro-journey-stops', payload.journeyStops ?? EMPTY_COLLECTION)
+  setGeoJson('metro-train-marker', payload.train ?? EMPTY_COLLECTION)
 }
 
 export function removeMetroLayersAndSources(map: MetroMapHost): void {

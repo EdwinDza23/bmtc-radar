@@ -59,7 +59,19 @@ import {
 } from './features/metro/metro-network'
 import { loadMetroFareCatalog, loadMetroGtfsFares } from './features/metro/metro-fares'
 import type { GtfsFaresSnapshot, MetroFareCatalog } from './features/metro/metro-fare.types'
-import type { MetroJourneyOption } from './features/metro/metro-routing'
+import { getIstDateAndTimeSec, type MetroJourneyOption } from './features/metro/metro-routing'
+import {
+  createMetroPositionEstimator,
+  createMetroTimeline,
+  getMetroTimelineSeconds,
+  pauseMetroTimeline,
+  resumeMetroTimeline,
+  seekMetroTimeline,
+  setMetroTimelineSpeed,
+  type MetroTimelineState,
+  type MetroTrackingState,
+} from './features/metro/metro-tracking'
+import { isWebGLAvailable } from './core/tracking'
 import type {
   MetroNetworkFilterCategory,
   MetroNetworkSnapshot,
@@ -215,6 +227,15 @@ function App() {
   const [metroPassengerCount, setMetroPassengerCount] = useState(25)
   const [metroFilters, setMetroFilters] =
     useState<MetroNetworkFilterCategory[]>(DEFAULT_METRO_FILTERS)
+  const [metroFollowActive, setMetroFollowActive] = useState(false)
+  const [metroRideActive, setMetroRideActive] = useState(false)
+  const [metroRideCamera, setMetroRideCamera] = useState<RideCamera>('chase')
+  const [metroRideControlsVisible, setMetroRideControlsVisible] = useState(true)
+  const [metroPlaybackPaused, setMetroPlaybackPaused] = useState(false)
+  const [metroPlaybackSpeed, setMetroPlaybackSpeed] = useState<1 | 2 | 4>(1)
+  const [metroWebglFallbackNotice, setMetroWebglFallbackNotice] = useState('')
+  const [metroTrackingSnapshot, setMetroTrackingSnapshot] = useState<MetroTrackingState>()
+  const metroTimelineRef = useRef<MetroTimelineState | undefined>(undefined)
 
   const [network, setNetwork] = useState<Network>()
   const [networkError, setNetworkError] = useState('')
@@ -700,7 +721,7 @@ function App() {
     setPlaybackRate(0)
     setTimeDialogOpen(false)
 
-    // Clear all Metro transient selection, search, and planner state.
+    // Clear all Metro transient selection, search, planner, and tracking state.
     setSelectedMetroLineId('')
     setSelectedMetroDirection('')
     setSelectedMetroStationId('')
@@ -712,6 +733,15 @@ function App() {
     setMetroDepartureTimeSec(null)
     setMetroFareCategory('SMART_CARD')
     setMetroPassengerCount(25)
+    setMetroFollowActive(false)
+    setMetroRideActive(false)
+    setMetroRideCamera('chase')
+    setMetroRideControlsVisible(true)
+    setMetroPlaybackPaused(false)
+    setMetroPlaybackSpeed(1)
+    setMetroWebglFallbackNotice('')
+    setMetroTrackingSnapshot(undefined)
+    metroTimelineRef.current = undefined
 
     setTransportMode(nextMode)
   }, [])
@@ -720,6 +750,212 @@ function App() {
     () => (metroNetwork ? buildMetroDisplayLines(metroNetwork, metroPlanned) : []),
     [metroNetwork, metroPlanned],
   )
+
+  const metroLinesById = useMemo(
+    () => new Map(displayMetroLines.map((line) => [line.id, line])),
+    [displayMetroLines],
+  )
+  const metroStationsById = useMemo(
+    () => new Map((metroNetwork?.stations ?? []).map((station) => [station.id, station])),
+    [metroNetwork],
+  )
+
+  const metroEstimator = useMemo(() => {
+    if (!metroSelectedJourney || !metroNetwork) return undefined
+    const { dateStr } = getIstDateAndTimeSec()
+    return createMetroPositionEstimator({
+      journey: metroSelectedJourney,
+      network: metroNetwork,
+      schedules: metroSchedules,
+      shapes: metroShapes,
+      dateStr,
+    })
+  }, [metroNetwork, metroSchedules, metroSelectedJourney, metroShapes])
+
+  const ensureMetroTimeline = useCallback(
+    (forceRestart = false) => {
+      if (!metroEstimator || !metroSelectedJourney) return undefined
+      if (!forceRestart && metroTimelineRef.current?.journeyId === metroSelectedJourney.id) {
+        return metroTimelineRef.current
+      }
+      const startSec = metroEstimator.journeyStartSec ?? 0
+      const endSec = metroEstimator.journeyEndSec ?? 1
+      const { timeSec: nowIstSec } = getIstDateAndTimeSec()
+      const initialSec =
+        !forceRestart &&
+        metroDepartureTimeSec === null &&
+        nowIstSec > startSec &&
+        nowIstSec < endSec
+          ? nowIstSec
+          : startSec
+      const next = createMetroTimeline({
+        journeyId: metroSelectedJourney.id,
+        startSec,
+        endSec,
+        initialJourneySec: initialSec,
+        speed: metroPlaybackSpeed,
+        paused: false,
+      })
+      metroTimelineRef.current = next
+      setMetroPlaybackPaused(false)
+      return next
+    },
+    [metroDepartureTimeSec, metroEstimator, metroPlaybackSpeed, metroSelectedJourney],
+  )
+
+  useEffect(() => {
+    if (!metroSelectedJourney) {
+      setMetroFollowActive(false)
+      setMetroRideActive(false)
+      setMetroWebglFallbackNotice('')
+      setMetroTrackingSnapshot(undefined)
+      metroTimelineRef.current = undefined
+      return
+    }
+    if (
+      metroTimelineRef.current &&
+      metroTimelineRef.current.journeyId !== metroSelectedJourney.id
+    ) {
+      setMetroFollowActive(false)
+      setMetroRideActive(false)
+      setMetroWebglFallbackNotice('')
+      setMetroTrackingSnapshot(undefined)
+      metroTimelineRef.current = undefined
+    }
+  }, [metroSelectedJourney?.id])
+
+  useEffect(() => {
+    if (transportMode !== 'metro' || (!metroFollowActive && !metroRideActive) || !metroEstimator) {
+      return
+    }
+    const tl = ensureMetroTimeline(false)
+    if (!tl) return
+    const syncOnce = () => {
+      const currentTl = metroTimelineRef.current
+      if (!currentTl) return
+      const sec = getMetroTimelineSeconds(currentTl)
+      const nextState = metroEstimator.estimateAt(sec)
+      setMetroTrackingSnapshot(nextState)
+      if (nextState.status === 'COMPLETED' && !currentTl.paused) {
+        metroTimelineRef.current = pauseMetroTimeline(currentTl)
+        setMetroPlaybackPaused(true)
+      }
+    }
+    syncOnce()
+    if (metroPlaybackPaused) return
+    const timer = window.setInterval(syncOnce, 450)
+    return () => window.clearInterval(timer)
+  }, [
+    ensureMetroTimeline,
+    metroEstimator,
+    metroFollowActive,
+    metroPlaybackPaused,
+    metroRideActive,
+    transportMode,
+  ])
+
+  const getMetroLiveTracking = useCallback(() => {
+    const tl = metroTimelineRef.current
+    if (!metroEstimator || !tl) return undefined
+    const sec = getMetroTimelineSeconds(tl)
+    return {
+      state: metroEstimator.estimateAt(sec),
+      cars: metroEstimator.getConsistCarsAt(sec),
+    }
+  }, [metroEstimator])
+
+  const toggleMetroFollow = useCallback(() => {
+    if (!metroEstimator || !metroSelectedJourney) return
+    if (metroFollowActive) {
+      setMetroFollowActive(false)
+      setMetroWebglFallbackNotice('')
+      return
+    }
+    const tl = ensureMetroTimeline(false)
+    if (tl) {
+      setMetroTrackingSnapshot(metroEstimator.estimateAt(getMetroTimelineSeconds(tl)))
+    }
+    setMetroWebglFallbackNotice('')
+    setMetroFollowActive(true)
+  }, [ensureMetroTimeline, metroEstimator, metroFollowActive, metroSelectedJourney])
+
+  const startMetroRide3D = useCallback(() => {
+    if (!metroEstimator || !metroSelectedJourney) return
+    const tl = ensureMetroTimeline(false)
+    if (tl) {
+      setMetroTrackingSnapshot(metroEstimator.estimateAt(getMetroTimelineSeconds(tl)))
+    }
+    if (!isWebGLAvailable()) {
+      setMetroRideActive(false)
+      setMetroFollowActive(true)
+      setMetroWebglFallbackNotice(
+        '3D view is unavailable in this browser (WebGL unavailable). Showing synchronized 2D Metro Follow.',
+      )
+      return
+    }
+    setMetroWebglFallbackNotice('')
+    setMetroFollowActive(true)
+    setMetroRideControlsVisible(true)
+    setMetroRideActive(true)
+  }, [ensureMetroTimeline, metroEstimator, metroSelectedJourney])
+
+  const handleMetroWebGLFallback = useCallback(() => {
+    setMetroRideActive(false)
+    setMetroFollowActive(true)
+    setMetroWebglFallbackNotice(
+      '3D Metro view could not initialize on this device. Showing synchronized 2D Metro Follow.',
+    )
+  }, [])
+
+  const toggleMetroPlaybackPause = useCallback(() => {
+    const tl = metroTimelineRef.current
+    if (!tl || !metroEstimator) return
+    const next = tl.paused ? resumeMetroTimeline(tl) : pauseMetroTimeline(tl)
+    metroTimelineRef.current = next
+    setMetroPlaybackPaused(next.paused)
+    setMetroTrackingSnapshot(metroEstimator.estimateAt(getMetroTimelineSeconds(next)))
+  }, [metroEstimator])
+
+  const changeMetroPlaybackSpeed = useCallback(
+    (speed: 1 | 2 | 4) => {
+      setMetroPlaybackSpeed(speed)
+      const tl = metroTimelineRef.current
+      if (!tl || !metroEstimator) return
+      const next = setMetroTimelineSpeed(tl, speed)
+      metroTimelineRef.current = next
+      setMetroTrackingSnapshot(metroEstimator.estimateAt(getMetroTimelineSeconds(next)))
+    },
+    [metroEstimator],
+  )
+
+  const seekMetroTracking = useCallback(
+    (targetSec: number) => {
+      const tl = metroTimelineRef.current
+      if (!tl || !metroEstimator) return
+      const next = seekMetroTimeline(tl, targetSec)
+      metroTimelineRef.current = next
+      setMetroTrackingSnapshot(metroEstimator.estimateAt(getMetroTimelineSeconds(next)))
+    },
+    [metroEstimator],
+  )
+
+  const restartMetroTracking = useCallback(() => {
+    if (!metroEstimator) return
+    const tl = ensureMetroTimeline(true)
+    if (tl) {
+      setMetroTrackingSnapshot(metroEstimator.estimateAt(getMetroTimelineSeconds(tl)))
+    }
+  }, [ensureMetroTimeline, metroEstimator])
+
+  const exitMetroRide3D = useCallback(() => {
+    setMetroRideActive(false)
+    setMetroFollowActive(false)
+  }, [])
+
+  const switchMetroRideToFollow = useCallback(() => {
+    setMetroRideActive(false)
+    setMetroFollowActive(true)
+  }, [])
 
   const openMetroLine = useCallback((lineId: string) => {
     setSelectedMetroLineId(lineId)
@@ -937,8 +1173,10 @@ function App() {
     )
   }
 
+  const isAnyRiding = Boolean(rideVehicleId || (transportMode === 'metro' && metroRideActive))
+
   return (
-    <main className={`app-shell${rideVehicleId ? ' is-riding' : ''}`}>
+    <main className={`app-shell${isAnyRiding ? ' is-riding' : ''}`}>
       <MapCanvas
         mode={transportMode}
         routes={network.routes}
@@ -959,6 +1197,12 @@ function App() {
                 selectedLineId: selectedMetroLineId,
                 selectedStationId: selectedMetroStationId,
                 selectedJourney: metroSelectedJourney,
+                followActive: metroFollowActive,
+                ride: metroRideActive ? { camera: metroRideCamera } : undefined,
+                trackingSnapshot: metroTrackingSnapshot,
+                estimatorTracks: metroEstimator?.tracks,
+                getLiveTracking: getMetroLiveTracking,
+                onRideWebGLUnavailable: handleMetroWebGLFallback,
                 onSelectLine: openMetroLine,
                 onSelectStation: openMetroStation,
               }
@@ -1048,6 +1292,11 @@ function App() {
             departureTimeSec={metroDepartureTimeSec}
             fareCategory={metroFareCategory}
             passengerCount={metroPassengerCount}
+            followActive={metroFollowActive}
+            trackingState={metroTrackingSnapshot}
+            trackingPaused={metroPlaybackPaused}
+            playbackSpeed={metroPlaybackSpeed}
+            webglFallbackNotice={metroWebglFallbackNotice}
             activeFilters={metroFilters}
             location={location}
             onQueryChange={setMetroQuery}
@@ -1066,6 +1315,12 @@ function App() {
             onDepartureTimeSecChange={setMetroDepartureTimeSec}
             onFareCategoryChange={setMetroFareCategory}
             onPassengerCountChange={setMetroPassengerCount}
+            onToggleFollow={toggleMetroFollow}
+            onStartRide3D={startMetroRide3D}
+            onTogglePauseFollow={toggleMetroPlaybackPause}
+            onPlaybackSpeedChange={changeMetroPlaybackSpeed}
+            onSeekTracking={seekMetroTracking}
+            onRestartTracking={restartMetroTracking}
             onPlanFromStation={(stationId) => {
               setMetroOriginStationId(stationId)
               if (metroDestinationStationId === stationId) setMetroDestinationStationId('')
@@ -1716,6 +1971,39 @@ function App() {
           onExit={exitRide}
         />
       )}
+
+      {transportMode === 'metro' &&
+        metroRideActive &&
+        metroSelectedJourney &&
+        metroTrackingSnapshot && (
+          <RidePanel
+            mode="metro"
+            metro={{
+              tracking: metroTrackingSnapshot,
+              routeTitle: `${metroStationsById.get(metroSelectedJourney.originStationId)?.name ?? metroSelectedJourney.originStationId} → ${metroStationsById.get(metroSelectedJourney.destinationStationId)?.name ?? metroSelectedJourney.destinationStationId}`,
+              activeLine: metroTrackingSnapshot.activeLineId
+                ? metroLinesById.get(metroTrackingSnapshot.activeLineId)
+                : undefined,
+              stationsById: metroStationsById,
+              paused: metroPlaybackPaused,
+              onRestart: restartMetroTracking,
+              onSwitchToFollow: switchMetroRideToFollow,
+            }}
+            camera={metroRideCamera}
+            visible={metroRideControlsVisible}
+            time={null}
+            playbackRate={metroPlaybackPaused ? 0 : metroPlaybackSpeed}
+            playbackSpeed={metroPlaybackSpeed}
+            onCamera={setMetroRideCamera}
+            onTogglePlayback={toggleMetroPlaybackPause}
+            onPlaybackSpeed={changeMetroPlaybackSpeed}
+            onSeek={seekMetroTracking}
+            onLive={() => {}}
+            onHide={() => setMetroRideControlsVisible(false)}
+            onShow={() => setMetroRideControlsVisible(true)}
+            onExit={exitMetroRide3D}
+          />
+        )}
 
       <div className="map-top-controls">
         {transportMode === 'bmtc' && (

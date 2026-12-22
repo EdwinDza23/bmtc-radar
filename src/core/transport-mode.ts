@@ -57,6 +57,11 @@ export type ModeTransientState = {
     departureTimeSec: number | null
     fareCategory: string
     passengerCount: number
+    followActive: boolean
+    rideActive: boolean
+    rideCamera: 'chase' | 'front' | 'orbit'
+    playbackPaused: boolean
+    playbackSpeed: 1 | 2 | 4
   }
 }
 
@@ -101,6 +106,11 @@ export function createEmptyTransientState(): ModeTransientState {
       departureTimeSec: null,
       fareCategory: 'SMART_CARD',
       passengerCount: 25,
+      followActive: false,
+      rideActive: false,
+      rideCamera: 'chase',
+      playbackPaused: false,
+      playbackSpeed: 1,
     },
   }
 }

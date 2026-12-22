@@ -3,7 +3,7 @@ import * as maplibregl from 'maplibre-gl'
 import type { GeoJSONSource, Map as MapInstance } from 'maplibre-gl'
 import type { FeatureCollection, Point } from 'geojson'
 import type { Route, Stop, Vehicle } from './types'
-import type { RideCamera } from './core/tracking'
+import { computeRideCameraTarget, isWebGLAvailable, type RideCamera } from './core/tracking'
 import type { TransportMode } from './core/transport-mode'
 import { decodePolyline } from './core/polyline'
 import type {
@@ -20,6 +20,7 @@ import {
   buildMetroLinesGeoJson,
   buildMetroSelectedLineGeoJson,
   buildMetroStationsGeoJson,
+  buildMetroTrainGeoJson,
   ensureMetroLayers,
   getMetroJourneyBounds,
   getMetroLinesBounds,
@@ -27,6 +28,7 @@ import {
   updateMetroLayerData,
 } from './features/metro/metro-map-layers'
 import type { MetroJourneyOption } from './features/metro/metro-routing'
+import type { MetroLegTrackGeometry, MetroTrackingState } from './features/metro/metro-tracking'
 import { vehicleMarker } from './vehicleMarkers'
 import { Button } from './components/ui/button'
 import { Compass, House, LocateFixed, Minus, Plus } from 'lucide-react'
@@ -42,6 +44,17 @@ type MetroMapProps = {
   selectedLineId: string
   selectedStationId: string
   selectedJourney?: MetroJourneyOption
+  followActive?: boolean
+  ride?: { camera: RideCamera }
+  trackingSnapshot?: MetroTrackingState
+  estimatorTracks?: MetroLegTrackGeometry[]
+  getLiveTracking?: () =>
+    | {
+        state: MetroTrackingState
+        cars: { lat: number; lon: number; bearing: number; lineId: string }[]
+      }
+    | undefined
+  onRideWebGLUnavailable?: () => void
   onSelectLine: (lineId: string) => void
   onSelectStation: (stationId: string) => void
 }
@@ -302,7 +315,11 @@ export function MapCanvas({
   const metroCallbacksRef = useRef({
     onSelectLine: metro?.onSelectLine,
     onSelectStation: metro?.onSelectStation,
+    onRideWebGLUnavailable: metro?.onRideWebGLUnavailable,
   })
+  const metroLiveRef = useRef(metro?.getLiveTracking)
+  const metroRideRef = useRef(metro?.ride)
+  const metroFollowRef = useRef(Boolean(metro?.followActive))
   const vehiclesRef = useRef(vehicles)
   const syncVehiclesRef = useRef<(() => void) | null>(null)
   const motionRef = useRef(new Map<string, VehicleMotion>())
@@ -317,11 +334,15 @@ export function MapCanvas({
   const pointerDown = useRef(false)
   const activePointers = useRef(new Set<number>())
   const orbitOffset = useRef(0)
+  const orbitZoomRef = useRef<number | undefined>(undefined)
+  const orbitPitchRef = useRef<number | undefined>(undefined)
   const lastRideHeading = useRef(0)
   const cameraKey = useRef('')
   const cameraTransitionUntil = useRef(0)
   const handledLocateRequest = useRef(0)
+  const isRiding = Boolean(ride || (mode === 'metro' && metro?.ride))
   const [ready, setReady] = useState(false)
+  const [mapInitError, setMapInitError] = useState(false)
   const [rideLayerState, setRideLayerState] = useState<'idle' | 'loading' | 'ready' | 'error'>(
     'idle',
   )
@@ -349,7 +370,11 @@ export function MapCanvas({
   metroCallbacksRef.current = {
     onSelectLine: metro?.onSelectLine,
     onSelectStation: metro?.onSelectStation,
+    onRideWebGLUnavailable: metro?.onRideWebGLUnavailable,
   }
+  metroLiveRef.current = metro?.getLiveTracking
+  metroRideRef.current = metro?.ride
+  metroFollowRef.current = Boolean(metro?.followActive)
   vehiclesRef.current = vehicles
   rideRef.current = ride
   trackedVehicleIdRef.current = ride?.vehicleId ?? followVehicleId
@@ -358,21 +383,29 @@ export function MapCanvas({
   useEffect(() => {
     if (!container.current) return
     setReady(false)
-    const map = new maplibregl.Map({
-      container: container.current,
-      style:
-        mapTheme === 'dark'
-          ? 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json'
-          : 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
-      center: viewRef.current?.center ?? [77.5946, 12.9716],
-      zoom: viewRef.current?.zoom ?? 11,
-      bearing: viewRef.current?.bearing ?? 0,
-      pitch: viewRef.current?.pitch ?? 0,
-      minZoom: 9,
-      maxZoom: 18,
-      attributionControl: false,
-      cooperativeGestures: false,
-    })
+    setMapInitError(false)
+    let map: MapInstance
+    try {
+      map = new maplibregl.Map({
+        container: container.current,
+        style:
+          mapTheme === 'dark'
+            ? 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json'
+            : 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
+        center: viewRef.current?.center ?? [77.5946, 12.9716],
+        zoom: viewRef.current?.zoom ?? 11,
+        bearing: viewRef.current?.bearing ?? 0,
+        pitch: viewRef.current?.pitch ?? 0,
+        minZoom: 9,
+        maxZoom: 18,
+        attributionControl: false,
+        cooperativeGestures: false,
+      })
+    } catch (error) {
+      console.warn('Map WebGL initialization failed:', error)
+      setMapInitError(true)
+      return
+    }
     mapRef.current = map
     map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-left')
     map.scrollZoom.enable()
@@ -736,7 +769,7 @@ export function MapCanvas({
   useEffect(() => {
     const map = mapRef.current
     if (!ready || !map) return
-    if (ride && !wasRiding.current) {
+    if (isRiding && !wasRiding.current) {
       const center = map.getCenter()
       returnView.current = {
         center: [center.lng, center.lat],
@@ -744,18 +777,21 @@ export function MapCanvas({
         bearing: map.getBearing(),
         pitch: map.getPitch(),
       }
+      orbitZoomRef.current = undefined
+      orbitPitchRef.current = undefined
       wasRiding.current = true
-    } else if (!ride && wasRiding.current) {
+    } else if (!isRiding && wasRiding.current) {
       wasRiding.current = false
+      orbitZoomRef.current = undefined
+      orbitPitchRef.current = undefined
       if (returnView.current) map.easeTo({ ...returnView.current, duration: 650 })
       returnView.current = undefined
     }
-  }, [ready, Boolean(ride)])
+  }, [ready, isRiding])
 
   useEffect(() => {
     const map = mapRef.current
-    if (!ready || !map || !ride || !map.isStyleLoaded()) return
-    let cancelled = false
+    if (!ready || !map || !isRiding || !map.isStyleLoaded()) return
 
     const nativeBuildings = (map.getStyle().layers ?? [])
       .map((layer) => {
@@ -807,6 +843,21 @@ export function MapCanvas({
         before,
       )
     }
+
+    return () => {
+      if (mapRef.current === map) {
+        if (map.getLayer('bmtc-ride-buildings')) map.removeLayer('bmtc-ride-buildings')
+        for (const id of hiddenBuildingLayers) {
+          if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', 'visible')
+        }
+      }
+    }
+  }, [isRiding, mapTheme, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!ready || !map || mode !== 'bmtc' || !ride || !map.isStyleLoaded()) return
+    let cancelled = false
 
     const markerLayer = map.getLayer('vehicle-icons')
       ? 'vehicle-icons'
@@ -864,25 +915,107 @@ export function MapCanvas({
       cancelled = true
       if (mapRef.current === map) {
         if (map.getLayer('bmtc-ride-bus')) map.removeLayer('bmtc-ride-bus')
-        if (map.getLayer('bmtc-ride-buildings')) map.removeLayer('bmtc-ride-buildings')
         const markerLayer = map.getLayer('vehicle-icons')
           ? 'vehicle-icons'
           : map.getLayer('vehicle-fallback-dots')
             ? 'vehicle-fallback-dots'
             : undefined
         if (markerLayer) map.setFilter(markerLayer, ['!', ['has', 'point_count']])
-        for (const id of hiddenBuildingLayers) {
-          if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', 'visible')
-        }
         setRideLayerState('idle')
       }
     }
-  }, [mapTheme, ready, ride?.vehicleId])
+  }, [mapTheme, mode, ready, ride?.vehicleId])
+
+  useEffect(() => {
+    const map = mapRef.current
+    const metroJourneyId = metro?.selectedJourney?.id ?? ''
+    if (
+      !ready ||
+      !map ||
+      mode !== 'metro' ||
+      !metro?.ride ||
+      !metroJourneyId ||
+      !map.isStyleLoaded()
+    ) {
+      return
+    }
+    if (!isWebGLAvailable()) {
+      setRideLayerState('error')
+      metroCallbacksRef.current.onRideWebGLUnavailable?.()
+      return
+    }
+
+    let cancelled = false
+    const linesById = new Map(metro.lines.map((item) => [item.id, item]))
+    if (map.getLayer('metro-ride-3d')) {
+      setRideLayerState('ready')
+    } else {
+      setRideLayerState('loading')
+      void import('./features/metro/metro-ride3d')
+        .then(({ createRideMetroLayer }) => {
+          if (
+            cancelled ||
+            mapRef.current !== map ||
+            modeRef.current !== 'metro' ||
+            !metroRideRef.current ||
+            map.getLayer('metro-ride-3d')
+          ) {
+            return
+          }
+          map.addLayer(
+            createRideMetroLayer({
+              tracks: metro.estimatorTracks ?? [],
+              linesById,
+              isDark: mapTheme === 'dark',
+              getRideState: () => {
+                const currentCamera = metroRideRef.current?.camera
+                const live = metroLiveRef.current?.()
+                if (!currentCamera || !live) return undefined
+                return {
+                  camera: currentCamera,
+                  cars: live.cars,
+                  activeLineId: live.state.activeLineId,
+                  activeLegIndex: live.state.activeLegIndex,
+                }
+              },
+              onInitError: () => {
+                if (cancelled) return
+                setRideLayerState('error')
+                metroCallbacksRef.current.onRideWebGLUnavailable?.()
+              },
+            }),
+          )
+          setRideLayerState('ready')
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return
+          console.warn('The 3D Metro layer could not be loaded:', error)
+          setRideLayerState('error')
+          metroCallbacksRef.current.onRideWebGLUnavailable?.()
+        })
+    }
+
+    return () => {
+      cancelled = true
+      if (mapRef.current === map) {
+        if (map.getLayer('metro-ride-3d')) map.removeLayer('metro-ride-3d')
+        setRideLayerState('idle')
+      }
+    }
+  }, [
+    mapTheme,
+    metro?.estimatorTracks,
+    metro?.lines,
+    metro?.selectedJourney?.id,
+    Boolean(metro?.ride),
+    mode,
+    ready,
+  ])
 
   useEffect(() => {
     const map = mapRef.current
     const id = ride?.vehicleId ?? followVehicleId
-    if (!ready || !map || !id) return
+    if (!ready || !map || mode !== 'bmtc' || !id) return
 
     const canvas = map.getCanvas()
     const onPointerDown = (event: PointerEvent) => {
@@ -976,7 +1109,150 @@ export function MapCanvas({
       activePointers.current.clear()
       pointerDown.current = false
     }
-  }, [followVehicleId, ready, ride?.camera, ride?.vehicleId])
+  }, [followVehicleId, mode, ready, ride?.camera, ride?.vehicleId])
+
+  useEffect(() => {
+    const map = mapRef.current
+    const metroJourneyId = metro?.selectedJourney?.id ?? ''
+    const metroActive = Boolean(metro?.followActive || metro?.ride)
+    if (!ready || !map || mode !== 'metro' || !metroActive || !metroJourneyId) {
+      if (map && mode === 'metro') {
+        const trainSource = map.getSource('metro-train-marker') as GeoJSONSource | undefined
+        trainSource?.setData(empty)
+      }
+      return
+    }
+
+    const linesById = new Map((metro?.lines ?? []).map((item) => [item.id, item]))
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+    const canvas = map.getCanvas()
+    let followPausedByPan = false
+
+    const onPointerDown = (event: PointerEvent) => {
+      activePointers.current.add(event.pointerId)
+      pointerDown.current = true
+      if (!metroRideRef.current) followPausedByPan = true
+    }
+    const onPointerUp = (event: PointerEvent) => {
+      activePointers.current.delete(event.pointerId)
+      pointerDown.current = activePointers.current.size > 0
+      if (pointerDown.current) return
+      if (metroRideRef.current?.camera === 'orbit') {
+        const spin = reducedMotion ? 0 : performance.now() * 0.003
+        orbitOffset.current = shortestAngle(map.getBearing() - lastRideHeading.current - spin)
+        orbitZoomRef.current = map.getZoom()
+        orbitPitchRef.current = map.getPitch()
+      }
+    }
+    const onWheel = () => {
+      if (metroRideRef.current?.camera === 'orbit') {
+        orbitZoomRef.current = map.getZoom()
+        orbitPitchRef.current = map.getPitch()
+      }
+    }
+    canvas.addEventListener('pointerdown', onPointerDown)
+    canvas.addEventListener('wheel', onWheel, { passive: true })
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointercancel', onPointerUp)
+
+    let frame = 0
+    let lastUpdate = 0
+    const tick = (now: number) => {
+      frame = requestAnimationFrame(tick)
+      if (document.visibilityState !== 'visible') return
+      const minInterval = reducedMotion ? 120 : 30
+      if (now - lastUpdate < minInterval) return
+      const live = metroLiveRef.current?.()
+      if (!live) return
+
+      const trainSource = map.getSource('metro-train-marker') as GeoJSONSource | undefined
+      trainSource?.setData(
+        buildMetroTrainGeoJson(live.state, linesById, Boolean(metroRideRef.current)),
+      )
+
+      if (pointerDown.current) {
+        lastUpdate = now
+        return
+      }
+      if (!metroRideRef.current && followPausedByPan) {
+        lastUpdate = now
+        return
+      }
+      if (live.state.trackingSource === 'UNAVAILABLE' || !live.state.position) {
+        lastUpdate = now
+        return
+      }
+
+      const camera = metroRideRef.current?.camera
+      const pos = live.state.position
+      lastRideHeading.current = pos.bearing ?? map.getBearing()
+      const spin = camera === 'orbit' && !reducedMotion ? now * 0.003 : 0
+      const target = computeRideCameraTarget({
+        point: pos,
+        camera,
+        currentBearing: map.getBearing(),
+        orbitOffset: orbitOffset.current,
+        orbitSpinDegrees: spin,
+        orbitZoom: orbitZoomRef.current,
+        orbitPitch: orbitPitchRef.current,
+        aheadFrontMeters: 130,
+        aheadChaseMeters: 54,
+      })
+
+      const nextCameraKey = `metro:${metroJourneyId}:${camera ?? 'follow'}`
+      if (cameraKey.current !== nextCameraKey) {
+        cameraKey.current = nextCameraKey
+        const transitionMs = reducedMotion ? 0 : 580
+        cameraTransitionUntil.current = now + transitionMs
+        if (transitionMs === 0) map.jumpTo(target)
+        else map.easeTo({ ...target, duration: transitionMs })
+        lastUpdate = now
+        return
+      }
+      if (now < cameraTransitionUntil.current) {
+        lastUpdate = now
+        return
+      }
+
+      const current = map.getCenter()
+      const distance = distanceMeters(
+        { lat: current.lat, lon: current.lng },
+        { lat: target.center[1], lon: target.center[0] },
+      )
+      const bearingDelta = Math.abs(shortestAngle(target.bearing - map.getBearing()))
+      if (
+        distance < 1.0 &&
+        bearingDelta < 0.25 &&
+        Math.abs(target.pitch - map.getPitch()) < 0.2 &&
+        Math.abs(target.zoom - map.getZoom()) < 0.02
+      ) {
+        lastUpdate = now
+        return
+      }
+      lastUpdate = now
+      map.jumpTo(target)
+    }
+
+    frame = requestAnimationFrame(tick)
+    return () => {
+      cancelAnimationFrame(frame)
+      canvas.removeEventListener('pointerdown', onPointerDown)
+      canvas.removeEventListener('wheel', onWheel)
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerUp)
+      activePointers.current.clear()
+      pointerDown.current = false
+    }
+  }, [
+    metro?.followActive,
+    metro?.lines,
+    metro?.ride?.camera,
+    metro?.selectedJourney?.id,
+    mode,
+    ready,
+  ])
 
   useEffect(() => {
     const map = mapRef.current
@@ -1012,6 +1288,7 @@ export function MapCanvas({
       linesById,
       stationsById,
       metro.shapes,
+      metro.followActive || metro.ride ? metro.trackingSnapshot : undefined,
     )
     updateMetroLayerData(map, {
       lines: buildMetroLinesGeoJson(
@@ -1032,6 +1309,11 @@ export function MapCanvas({
       ),
       journeyRoute: journeyGeo.route,
       journeyStops: journeyGeo.stops,
+      train: buildMetroTrainGeoJson(
+        metro.followActive || metro.ride ? metro.trackingSnapshot : undefined,
+        linesById,
+        Boolean(metro.ride),
+      ),
     })
   }, [mapTheme, metro, mode, ready])
 
@@ -1316,7 +1598,7 @@ export function MapCanvas({
 
   return (
     <div
-      className={`map-canvas${ride ? ' is-riding' : ''}`}
+      className={`map-canvas${isRiding ? ' is-riding' : ''}`}
       aria-label={
         mode === 'metro'
           ? 'Interactive map of Bengaluru Namma Metro lines and stations'
@@ -1349,14 +1631,22 @@ export function MapCanvas({
           {metroStationTooltip.lines && <span>{metroStationTooltip.lines}</span>}
         </div>
       )}
-      {ride && rideLayerState === 'loading' && (
+      {mapInitError && (
         <div className="ride-model-status" role="status">
-          Loading 3D bus…
+          Interactive WebGL map is unavailable in this browser. Route and station tracking remain
+          available in the panel.
         </div>
       )}
-      {ride && rideLayerState === 'error' && (
+      {isRiding && rideLayerState === 'loading' && (
         <div className="ride-model-status" role="status">
-          The bus model could not load. The route map remains available.
+          {mode === 'metro' ? 'Loading 3D Metro…' : 'Loading 3D bus…'}
+        </div>
+      )}
+      {isRiding && rideLayerState === 'error' && (
+        <div className="ride-model-status" role="status">
+          {mode === 'metro'
+            ? 'The 3D Metro view is unavailable. The 2D route map remains active.'
+            : 'The bus model could not load. The route map remains available.'}
         </div>
       )}
       <div className="map-control-rail" role="toolbar" aria-label="Map controls">
