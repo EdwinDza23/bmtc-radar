@@ -255,7 +255,7 @@ export function validateSavedMetroJourneySelection(
 export function searchMetroStations(
   network: MetroNetworkSnapshot,
   query: string,
-  options?: { journeyOnly?: boolean; limit?: number },
+  options?: { journeyOnly?: boolean; excludeStationId?: string; limit?: number },
 ): MetroStation[] {
   const normalized = query.trim().toLocaleLowerCase()
   const linesById = new Map(network.lines.map((line) => [line.id, line]))
@@ -264,26 +264,61 @@ export function searchMetroStations(
     : network.stations.filter((station) => station.isVisible)
 
   const seen = new Set<string>()
-  const matches: MetroStation[] = []
+  const scored: { station: MetroStation; rank: number }[] = []
+
   for (const station of pool) {
     if (seen.has(station.id)) continue
+    if (options?.excludeStationId && station.id === options.excludeStationId) continue
+    seen.add(station.id)
+
     if (!normalized) {
-      seen.add(station.id)
-      matches.push(station)
+      scored.push({ station, rank: 0 })
       continue
     }
+
+    const nameLower = station.name.toLocaleLowerCase()
     const lineNames = station.lineIds
       .map((lineId) => linesById.get(lineId)?.name ?? lineId)
       .join(' ')
     const translations = Object.values(station.translations ?? {}).join(' ')
-    const haystack =
-      `${station.name} ${station.id} ${lineNames} ${translations}`.toLocaleLowerCase()
-    if (haystack.includes(normalized)) {
-      seen.add(station.id)
-      matches.push(station)
+    const haystack = `${nameLower} ${station.id} ${lineNames} ${translations}`.toLocaleLowerCase()
+
+    if (!haystack.includes(normalized)) continue
+
+    let rank = 4
+    if (nameLower === normalized) rank = 0
+    else if (nameLower.startsWith(normalized)) rank = 1
+    else if (nameLower.split(/[\s\-–]+/).some((word) => word.startsWith(normalized))) rank = 2
+    else if (nameLower.includes(normalized)) rank = 3
+
+    scored.push({ station, rank })
+  }
+
+  if (normalized) {
+    scored.sort(
+      (a, b) =>
+        a.rank - b.rank ||
+        Number(b.station.isInterchange) - Number(a.station.isInterchange) ||
+        a.station.name.localeCompare(b.station.name),
+    )
+  }
+
+  return scored.slice(0, options?.limit ?? 30).map((item) => item.station)
+}
+
+export function getDuplicateStationNameIds(stations: readonly MetroStation[]): Set<string> {
+  const counts = new Map<string, number>()
+  for (const station of stations) {
+    const key = station.name.trim().toLocaleLowerCase()
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  const duplicates = new Set<string>()
+  for (const station of stations) {
+    if ((counts.get(station.name.trim().toLocaleLowerCase()) ?? 0) > 1) {
+      duplicates.add(station.id)
     }
   }
-  return matches.slice(0, options?.limit ?? 30)
+  return duplicates
 }
 
 export function searchMetroLines(

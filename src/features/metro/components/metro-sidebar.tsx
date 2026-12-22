@@ -1,6 +1,7 @@
 import { ArrowUpRight, LocateFixed, MapPin, RefreshCw, Search, TrainFront, X } from 'lucide-react'
 import { distanceMeters } from '../../bmtc/bmtc-helpers'
 import {
+  getDuplicateStationNameIds,
   getInterchangeMetroStations,
   getLineStatusLabel,
   isLineVisible,
@@ -8,13 +9,28 @@ import {
   searchMetroLines,
   searchMetroStations,
 } from '../metro-network'
-import type { MetroLine, MetroNetworkFilterCategory, MetroNetworkSnapshot } from '../metro.types'
+import type { GtfsFaresSnapshot, MetroFareCatalog } from '../metro-fare.types'
+import type { MetroJourneyOption } from '../metro-routing'
+import type {
+  MetroLine,
+  MetroNetworkFilterCategory,
+  MetroNetworkSnapshot,
+  MetroScheduleSnapshot,
+} from '../metro.types'
 import { MetroLineDetail } from './metro-line-detail'
+import { MetroPlanner } from './metro-planner'
 import { MetroStationDetail } from './metro-station-detail'
 import { MetroLegend, MetroLineSwatch, MetroStatusBadge } from './metro-status-ui'
 
 type Props = {
   network?: MetroNetworkSnapshot
+  schedules?: MetroScheduleSnapshot
+  schedulesLoading: boolean
+  schedulesError: string
+  fareCatalog?: MetroFareCatalog
+  gtfsFares?: GtfsFaresSnapshot
+  faresLoading: boolean
+  faresError: string
   displayLines: MetroLine[]
   loading: boolean
   error: string
@@ -24,6 +40,12 @@ type Props = {
   selectedLineId: string
   selectedDirection: string
   selectedStationId: string
+  originStationId: string
+  destinationStationId: string
+  selectedJourney?: MetroJourneyOption
+  departureTimeSec: number | null
+  fareCategory: string
+  passengerCount: number
   activeFilters: MetroNetworkFilterCategory[]
   location?: { lat: number; lon: number }
   onQueryChange: (query: string) => void
@@ -32,14 +54,32 @@ type Props = {
   onSelectLine: (lineId: string) => void
   onSelectDirection: (direction: string) => void
   onSelectStation: (stationId: string) => void
+  onOriginChange: (stationId: string) => void
+  onDestinationChange: (stationId: string) => void
+  onSwapStations: () => void
+  onSelectJourney: (journey: MetroJourneyOption | undefined) => void
+  onDepartureTimeSecChange: (timeSec: number | null) => void
+  onFareCategoryChange: (code: string) => void
+  onPassengerCountChange: (count: number) => void
+  onPlanFromStation: (stationId: string) => void
+  onPlanToStation: (stationId: string) => void
   onClearSelection: () => void
   onResetFilters: () => void
   onLocate: () => void
   onRetryLoad: () => void
+  onRetrySchedules: () => void
+  onRetryFares: () => void
 }
 
 export function MetroSidebar({
   network,
+  schedules,
+  schedulesLoading,
+  schedulesError,
+  fareCatalog,
+  gtfsFares,
+  faresLoading,
+  faresError,
   displayLines,
   loading,
   error,
@@ -49,6 +89,12 @@ export function MetroSidebar({
   selectedLineId,
   selectedDirection,
   selectedStationId,
+  originStationId,
+  destinationStationId,
+  selectedJourney,
+  departureTimeSec,
+  fareCategory,
+  passengerCount,
   activeFilters,
   location,
   onQueryChange,
@@ -57,10 +103,21 @@ export function MetroSidebar({
   onSelectLine,
   onSelectDirection,
   onSelectStation,
+  onOriginChange,
+  onDestinationChange,
+  onSwapStations,
+  onSelectJourney,
+  onDepartureTimeSecChange,
+  onFareCategoryChange,
+  onPassengerCountChange,
+  onPlanFromStation,
+  onPlanToStation,
   onClearSelection,
   onResetFilters,
   onLocate,
   onRetryLoad,
+  onRetrySchedules,
+  onRetryFares,
 }: Props) {
   const linesById = new Map(displayLines.map((line) => [line.id, line]))
   const stationsById = new Map((network?.stations ?? []).map((station) => [station.id, station]))
@@ -71,6 +128,9 @@ export function MetroSidebar({
   const matchedStations = network
     ? searchMetroStations(network, query, { journeyOnly: false, limit: 25 })
     : []
+  const duplicateStationIds = network
+    ? getDuplicateStationNameIds(network.stations)
+    : new Set<string>()
 
   const filteredLines = displayLines.filter(
     (line) => isLineVisible(line) && matchesMetroNetworkFilter(line.status, activeFilters),
@@ -187,6 +247,8 @@ export function MetroSidebar({
                         </strong>
                         <small>
                           {station.lineIds.map((id) => linesById.get(id)?.name ?? id).join(' · ')}
+                          {duplicateStationIds.has(station.id) ? ` · ${station.id}` : ''}
+                          {!station.isJourneyEnabled ? ' · Unavailable' : ''}
                         </small>
                       </span>
                       <ArrowUpRight size={16} />
@@ -255,6 +317,8 @@ export function MetroSidebar({
             linesById={linesById}
             segments={network?.segments ?? []}
             onSelectLine={onSelectLine}
+            onPlanFrom={onPlanFromStation}
+            onPlanTo={onPlanToStation}
             onBack={onClearSelection}
           />
         ) : selectedLine ? (
@@ -272,8 +336,38 @@ export function MetroSidebar({
             <span className="eyebrow">BMRCL NAMMA METRO</span>
             <h1>Explore Metro lines</h1>
             <p>
-              Inspect operational lines, interchanges, and officially documented future corridors.
+              Plan operational Metro journeys, compare ticket fares, and inspect future corridors.
             </p>
+
+            {network && (
+              <MetroPlanner
+                network={network}
+                schedules={schedules}
+                schedulesLoading={schedulesLoading}
+                schedulesError={schedulesError}
+                fareCatalog={fareCatalog}
+                gtfsFares={gtfsFares}
+                faresLoading={faresLoading}
+                faresError={faresError}
+                linesById={linesById}
+                originStationId={originStationId}
+                destinationStationId={destinationStationId}
+                selectedJourneyId={selectedJourney?.id ?? ''}
+                departureTimeSec={departureTimeSec}
+                fareCategory={fareCategory}
+                passengerCount={passengerCount}
+                onOriginChange={onOriginChange}
+                onDestinationChange={onDestinationChange}
+                onSwapStations={onSwapStations}
+                onSelectJourney={onSelectJourney}
+                onDepartureTimeSecChange={onDepartureTimeSecChange}
+                onFareCategoryChange={onFareCategoryChange}
+                onPassengerCountChange={onPassengerCountChange}
+                onInspectStation={onSelectStation}
+                onRetrySchedules={onRetrySchedules}
+                onRetryFares={onRetryFares}
+              />
+            )}
 
             <div className="landing-section-title">
               <span>Metro lines ({filteredLines.length})</span>

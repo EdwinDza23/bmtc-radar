@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { preview } from 'vite'
 import { chromium } from 'playwright'
 
-const ARTIFACT_SCRATCH_DIR =
-  'C:/Users/Edwin/.gemini/antigravity/brain/9323eaca-6607-470b-a158-13528fabdc3f/scratch'
+const ARTIFACT_SCRATCH_DIR = resolve(tmpdir(), 'bmtcradar-metro-phase2-qa')
 mkdirSync(ARTIFACT_SCRATCH_DIR, { recursive: true })
 
 const bmtcNetwork = JSON.parse(readFileSync(resolve('public/data/network.json'), 'utf8'))

@@ -14,6 +14,7 @@
     "test": "node --test tests/unit/*.test.ts",
     "test:e2e": "node tests/e2e/bmtc-baseline.mjs",
     "test:e2e:metro": "node tests/e2e/metro-phase2.mjs",
+    "test:e2e:metro3": "node tests/e2e/metro-phase3.mjs",
     "data:import": "python scripts/import_gtfs.py",
     "data:import:metro": "python scripts/import_metro_gtfs.py",
     "preview": "vite preview",
