@@ -1,13 +1,22 @@
 node_modules/
 .vite-cache/
 dist/
+coverage/
+playwright-report/
+test-results/
 public/data/bmtc-source.zip
 public/data/metro-source.zip
+__pycache__/
+*.py[cod]
 *.log
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
 
 #documents
 docs
 planning
 .env
+.env.*
 trainradar
 rules

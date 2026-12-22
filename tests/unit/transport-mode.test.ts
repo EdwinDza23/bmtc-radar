@@ -53,6 +53,7 @@ describe('Transport mode selection and state isolation', () => {
           timeDialogOpen: true,
         },
         metro: {
+          ...createEmptyTransientState().metro,
           query: 'Purple',
           showResults: true,
           selectedLineId: 'purple',
@@ -77,6 +78,7 @@ describe('Transport mode selection and state isolation', () => {
       transient: {
         ...metroState.transient,
         metro: {
+          ...createEmptyTransientState().metro,
           query: 'Indiranagar',
           showResults: true,
           selectedLineId: 'purple',

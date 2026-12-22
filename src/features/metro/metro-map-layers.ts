@@ -827,9 +827,9 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
 export function updateMetroLayerData(
   map: MetroMapHost,
   payload: {
-    lines: FeatureCollection<LineString>
-    selectedLine: FeatureCollection<LineString>
-    stations: FeatureCollection<Point>
+    lines?: FeatureCollection<LineString>
+    selectedLine?: FeatureCollection<LineString>
+    stations?: FeatureCollection<Point>
     journeyRoute?: FeatureCollection<LineString>
     journeyStops?: FeatureCollection<Point>
     train?: FeatureCollection<Point>
@@ -842,12 +842,12 @@ export function updateMetroLayerData(
       source.setData(data)
     }
   }
-  setGeoJson('metro-lines', payload.lines)
-  setGeoJson('metro-selected-line', payload.selectedLine)
-  setGeoJson('metro-stations', payload.stations)
-  setGeoJson('metro-journey-route', payload.journeyRoute ?? EMPTY_COLLECTION)
-  setGeoJson('metro-journey-stops', payload.journeyStops ?? EMPTY_COLLECTION)
-  setGeoJson('metro-train-marker', payload.train ?? EMPTY_COLLECTION)
+  if (payload.lines) setGeoJson('metro-lines', payload.lines)
+  if (payload.selectedLine) setGeoJson('metro-selected-line', payload.selectedLine)
+  if (payload.stations) setGeoJson('metro-stations', payload.stations)
+  if (payload.journeyRoute) setGeoJson('metro-journey-route', payload.journeyRoute)
+  if (payload.journeyStops) setGeoJson('metro-journey-stops', payload.journeyStops)
+  if (payload.train) setGeoJson('metro-train-marker', payload.train)
 }
 
 export function removeMetroLayersAndSources(map: MetroMapHost): void {

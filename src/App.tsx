@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -153,6 +153,7 @@ function StopPicker({
   suggestions,
   open,
   onFocus,
+  onBlurOutside,
   onChange,
   onSelect,
 }: {
@@ -162,32 +163,83 @@ function StopPicker({
   suggestions: Stop[]
   open: boolean
   onFocus: () => void
+  onBlurOutside: () => void
   onChange: (value: string) => void
   onSelect: (stop: Stop) => void
 }) {
+  const inputId = useId()
+  const listboxId = useId()
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const [highlightedIndex, setHighlightedIndex] = useState(0)
+  const showDropdown = Boolean(open && value.trim())
+
+  useEffect(() => {
+    setHighlightedIndex(0)
+  }, [value, open])
+
+  useEffect(() => {
+    if (!showDropdown) return
+    const handlePointer = (event: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
+        onBlurOutside()
+      }
+    }
+    window.addEventListener('pointerdown', handlePointer)
+    return () => window.removeEventListener('pointerdown', handlePointer)
+  }, [onBlurOutside, showDropdown])
+
   return (
-    <label className="journey-field">
-      <span>{label}</span>
+    <div ref={wrapRef} className="journey-field">
+      <label htmlFor={inputId}>{label}</label>
       <span className="journey-input-wrap">
-        <MapPin size={16} />
+        <MapPin size={16} aria-hidden="true" />
         <input
+          id={inputId}
+          role="combobox"
+          aria-expanded={showDropdown}
+          aria-controls={listboxId}
+          aria-autocomplete="list"
+          aria-activedescendant={
+            showDropdown && suggestions[highlightedIndex]
+              ? `${listboxId}-opt-${highlightedIndex}`
+              : undefined
+          }
           value={value}
           placeholder={placeholder}
           onFocus={onFocus}
           onChange={(event) => onChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (!showDropdown) return
+            if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              setHighlightedIndex((idx) => Math.min(suggestions.length - 1, idx + 1))
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault()
+              setHighlightedIndex((idx) => Math.max(0, idx - 1))
+            } else if (event.key === 'Enter' && suggestions[highlightedIndex]) {
+              event.preventDefault()
+              onSelect(suggestions[highlightedIndex]!)
+            } else if (event.key === 'Escape') {
+              onBlurOutside()
+            }
+          }}
           autoComplete="off"
         />
       </span>
-      {open && value.trim() && (
-        <span className="journey-suggestions">
-          {suggestions.map((stop) => (
+      {showDropdown && (
+        <span id={listboxId} role="listbox" className="journey-suggestions">
+          {suggestions.map((stop, idx) => (
             <button
               key={stop.id}
+              id={`${listboxId}-opt-${idx}`}
               type="button"
+              role="option"
+              aria-selected={idx === highlightedIndex}
+              className={idx === highlightedIndex ? 'is-highlighted' : ''}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => onSelect(stop)}
             >
-              <MapPin size={14} />
+              <MapPin size={14} aria-hidden="true" />
               <span>
                 <strong>{stop.name}</strong>
                 <small>{stop.routes.length} routes</small>
@@ -197,7 +249,7 @@ function StopPicker({
           {!suggestions.length && <small className="journey-no-results">No matching stops</small>}
         </span>
       )}
-    </label>
+    </div>
   )
 }
 
@@ -292,6 +344,7 @@ function App() {
   const [timeDialogOpen, setTimeDialogOpen] = useState(false)
   const [activeServices, setActiveServices] = useState<ServiceType[]>([])
   const [showResults, setShowResults] = useState(false)
+  const bmtcSearchWrapRef = useRef<HTMLDivElement>(null)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [originQuery, setOriginQuery] = useState('')
   const [destinationQuery, setDestinationQuery] = useState('')
@@ -488,6 +541,24 @@ function App() {
       })
     return () => controller.abort()
   }, [metroFareCatalog, metroFaresRetryCount, metroGtfsFares, transportMode])
+
+  useEffect(() => {
+    document.title =
+      transportMode === 'metro'
+        ? 'BmtcRadar — Namma Metro · Bengaluru'
+        : 'BmtcRadar — Bengaluru bus map'
+  }, [transportMode])
+
+  useEffect(() => {
+    if (!showResults) return
+    const handlePointer = (event: PointerEvent) => {
+      if (bmtcSearchWrapRef.current && !bmtcSearchWrapRef.current.contains(event.target as Node)) {
+        setShowResults(false)
+      }
+    }
+    window.addEventListener('pointerdown', handlePointer)
+    return () => window.removeEventListener('pointerdown', handlePointer)
+  }, [showResults])
 
   useEffect(() => {
     const timer = window.setInterval(() => setClock(Date.now()), 15_000)
@@ -1365,7 +1436,7 @@ function App() {
           />
         ) : (
           <>
-            <div className="search-wrap">
+            <div ref={bmtcSearchWrapRef} className="search-wrap">
               <Search className="search-icon" size={18} />
               <input
                 aria-label="Search BMTC bus routes or stops"
@@ -1754,6 +1825,9 @@ function App() {
                         suggestions={originSuggestions}
                         open={activeJourneyField === 'origin'}
                         onFocus={() => setActiveJourneyField('origin')}
+                        onBlurOutside={() =>
+                          setActiveJourneyField((current) => (current === 'origin' ? '' : current))
+                        }
                         onChange={(value) => {
                           setOriginQuery(value)
                           setOriginStopId('')
@@ -1789,6 +1863,11 @@ function App() {
                         suggestions={destinationSuggestions}
                         open={activeJourneyField === 'destination'}
                         onFocus={() => setActiveJourneyField('destination')}
+                        onBlurOutside={() =>
+                          setActiveJourneyField((current) =>
+                            current === 'destination' ? '' : current,
+                          )
+                        }
                         onChange={(value) => {
                           setDestinationQuery(value)
                           setDestinationStopId('')

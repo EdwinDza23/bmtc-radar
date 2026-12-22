@@ -187,7 +187,7 @@ a:focus-visible {
   font-weight: 600;
 }
 .city-tag {
-  color: #718078;
+  color: #596860;
   background: #f2f6f2;
   border: 1px solid #e5ece7;
   border-radius: 999px;
@@ -341,7 +341,7 @@ a:focus-visible {
 }
 .feed-copy small {
   font-size: 10px;
-  color: #78837c;
+  color: #5c6861;
 }
 .refresh-button {
   width: 29px;
@@ -440,7 +440,7 @@ a:focus-visible {
   font-weight: 750;
 }
 .journey-heading small {
-  color: #829087;
+  color: #5d6b62;
   font-size: 9px;
 }
 .journey-fields {
@@ -453,7 +453,7 @@ a:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  color: #728078;
+  color: #596760;
   font-size: 9px;
   font-weight: 700;
 }
@@ -490,8 +490,8 @@ a:focus-visible {
 }
 .journey-swap {
   align-self: flex-end;
-  width: 28px;
-  height: 24px;
+  width: 32px;
+  height: 28px;
   display: grid;
   place-items: center;
   margin: -4px 5px;
@@ -550,7 +550,7 @@ a:focus-visible {
   white-space: nowrap;
 }
 .journey-suggestions small {
-  color: #8a958e;
+  color: #5e6a63;
   font-size: 9px;
 }
 .journey-no-results {
@@ -641,7 +641,7 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: #6e8379;
+  color: #57685f;
   font-size: 9px;
   font-weight: 780;
   letter-spacing: 1.05px;
@@ -737,7 +737,7 @@ a:focus-visible {
 }
 .landing-section-title small,
 .stops-heading small {
-  color: #89938d;
+  color: #5e6862;
   font-size: 9px;
 }
 .nearby-section {
@@ -863,7 +863,7 @@ a:focus-visible {
   white-space: nowrap;
 }
 .result-copy small {
-  color: #87918b;
+  color: #5e6862;
   font-size: 9px;
 }
 .stop-row-icon {
@@ -883,7 +883,7 @@ a:focus-visible {
   padding: 10px;
   border-radius: 10px;
   background: #f6f7f4;
-  color: #7b877f;
+  color: #5a6760;
   font-size: 9px;
   line-height: 1.45;
 }
@@ -1100,7 +1100,7 @@ a:focus-visible {
   gap: 10px;
   padding: 12px 0;
   border-bottom: 1px solid #edf0ed;
-  color: #768179;
+  color: #5b665f;
   font-size: 11px;
 }
 .fact-row strong {
@@ -1228,7 +1228,7 @@ a:focus-visible {
   gap: 8px;
   padding: 0 15px;
   border-top: 1px solid #edf0ed;
-  color: #89938d;
+  color: #5d6862;
   background: #fdfdfc;
   font-size: 9px;
 }
@@ -2074,11 +2074,11 @@ a:focus-visible {
   color: #8ca297;
 }
 .dark .journey-submit {
-  background: #1fa37c;
+  background: #147a5b;
   color: #ffffff;
 }
 .dark .journey-submit:hover:not(:disabled) {
-  background: #25b88c;
+  background: #11694e;
 }
 .dark .journey-submit:disabled {
   color: #6c8176;
@@ -2625,6 +2625,9 @@ a:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 .ride-timeline-row [data-slot='slider'] {
+  flex: 1 1 0%;
+  min-width: 0;
+  width: auto !important;
   min-height: 16px;
   cursor: pointer;
 }
@@ -2863,7 +2866,7 @@ a:focus-visible {
 }
 .dark .mode-switcher-item[data-state='on'] {
   color: #ffffff !important;
-  background: #1fa37c !important;
+  background: #147a5b !important;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35) !important;
 }
 
@@ -3197,7 +3200,8 @@ a:focus-visible {
   max-width: calc(100vw - 450px);
 }
 @media (min-width: 701px) {
-  .app-shell:not(:has(.explorer.is-collapsed)) .metro-filter-shell {
+  .app-shell:not(:has(.explorer.is-collapsed)) .metro-filter-shell,
+  .app-shell:not(:has(.explorer.is-collapsed)) > .service-filter {
     left: calc(50% + 200px);
     max-width: calc(100vw - 490px);
   }
@@ -3206,6 +3210,11 @@ a:focus-visible {
   .app-shell:not(:has(.explorer.is-collapsed)) .map-status {
     left: 436px;
     transform: none;
+  }
+}
+@media (min-width: 701px) and (max-width: 960px) {
+  .app-shell:not(:has(.explorer.is-collapsed)) .map-status > span:last-of-type {
+    display: none;
   }
 }
 .metro-network-filter {
@@ -3378,6 +3387,22 @@ a:focus-visible {
   }
 }
 
+@media (min-width: 701px) and (max-height: 480px) {
+  .explorer {
+    width: min(350px, 44vw);
+  }
+  .app-shell:not(:has(.explorer.is-collapsed)) .metro-filter-shell,
+  .app-shell:not(:has(.explorer.is-collapsed)) > .service-filter {
+    left: calc(50% + 183px);
+    max-width: calc(100vw - 430px);
+  }
+  .app-shell:not(:has(.explorer.is-collapsed)) .map-status {
+    left: calc(min(350px, 44vw) + 28px);
+    max-width: calc(100vw - min(350px, 44vw) - 310px);
+    overflow: hidden;
+  }
+}
+
 @media (max-width: 700px) and (max-height: 480px) {
   .explorer {
     left: 8px;
@@ -3432,7 +3457,7 @@ a:focus-visible {
   color: #7ee3be;
 }
 .metro-station-field > label {
-  color: #728078;
+  color: #596760;
   font-size: 9px;
   font-weight: 700;
 }
@@ -3443,8 +3468,8 @@ a:focus-visible {
   flex: none;
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   border: 0;
   border-radius: 6px;
   color: var(--muted-foreground);
@@ -3529,8 +3554,8 @@ a:focus-visible {
   color: #ffffff;
 }
 .dark .metro-preset-chip.is-active {
-  border-color: #1fa37c;
-  background: #1fa37c;
+  border-color: #147a5b;
+  background: #147a5b;
 }
 .metro-time-input {
   height: 28px;
@@ -3920,8 +3945,8 @@ a:focus-visible {
   color: #ffffff;
 }
 .dark .metro-fare-tab.is-active {
-  border-color: #1fa37c;
-  background: #1fa37c;
+  border-color: #147a5b;
+  background: #147a5b;
 }
 .metro-group-size-row {
   display: flex;
@@ -4323,6 +4348,11 @@ a:focus-visible {
   align-items: center;
   gap: 8px;
   margin-top: 8px;
+}
+.metro-follow-timeline-row [data-slot='slider'] {
+  flex: 1 1 0%;
+  min-width: 0;
+  width: auto !important;
 }
 .metro-follow-timeline-row > span {
   flex: none;

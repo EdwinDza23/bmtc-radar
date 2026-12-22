@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useRef } from 'react'
 import { ArrowUpRight, LocateFixed, MapPin, RefreshCw, Search, TrainFront, X } from 'lucide-react'
 import { distanceMeters } from '../../bmtc/bmtc-helpers'
 import {
@@ -144,39 +145,73 @@ export function MetroSidebar({
   onRetrySchedules,
   onRetryFares,
 }: Props) {
-  const linesById = new Map(displayLines.map((line) => [line.id, line]))
-  const stationsById = new Map((network?.stations ?? []).map((station) => [station.id, station]))
+  const searchWrapRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!showResults) return
+    const handlePointer = (event: PointerEvent) => {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(event.target as Node)) {
+        onShowResultsChange(false)
+      }
+    }
+    window.addEventListener('pointerdown', handlePointer)
+    return () => window.removeEventListener('pointerdown', handlePointer)
+  }, [onShowResultsChange, showResults])
+
+  const linesById = useMemo(
+    () => new Map(displayLines.map((line) => [line.id, line])),
+    [displayLines],
+  )
+  const stationsById = useMemo(
+    () => new Map((network?.stations ?? []).map((station) => [station.id, station])),
+    [network?.stations],
+  )
   const selectedLine = selectedLineId ? linesById.get(selectedLineId) : undefined
   const selectedStation = selectedStationId ? stationsById.get(selectedStationId) : undefined
 
-  const matchedLines = searchMetroLines(displayLines, query, 20)
-  const matchedStations = network
-    ? searchMetroStations(network, query, { journeyOnly: false, limit: 25 })
-    : []
-  const duplicateStationIds = network
-    ? getDuplicateStationNameIds(network.stations)
-    : new Set<string>()
-
-  const filteredLines = displayLines.filter(
-    (line) => isLineVisible(line) && matchesMetroNetworkFilter(line.status, activeFilters),
+  const matchedLines = useMemo(
+    () => searchMetroLines(displayLines, query, 20),
+    [displayLines, query],
   )
-  const interchanges = network ? getInterchangeMetroStations(network) : []
-  const nearbyStations =
-    location && network
-      ? network.stations
-          .filter((station) => station.isVisible)
-          .map((station) => ({
-            station,
-            distance: distanceMeters(location.lat, location.lon, station.lat, station.lon),
-          }))
-          .filter((item) => item.distance <= 3500)
-          .sort((a, b) => a.distance - b.distance)
-          .slice(0, 5)
-      : []
+  const matchedStations = useMemo(
+    () => (network ? searchMetroStations(network, query, { journeyOnly: false, limit: 25 }) : []),
+    [network, query],
+  )
+  const duplicateStationIds = useMemo(
+    () => (network ? getDuplicateStationNameIds(network.stations) : new Set<string>()),
+    [network],
+  )
+
+  const filteredLines = useMemo(
+    () =>
+      displayLines.filter(
+        (line) => isLineVisible(line) && matchesMetroNetworkFilter(line.status, activeFilters),
+      ),
+    [activeFilters, displayLines],
+  )
+  const interchanges = useMemo(
+    () => (network ? getInterchangeMetroStations(network) : []),
+    [network],
+  )
+  const nearbyStations = useMemo(
+    () =>
+      location && network
+        ? network.stations
+            .filter((station) => station.isVisible)
+            .map((station) => ({
+              station,
+              distance: distanceMeters(location.lat, location.lon, station.lat, station.lon),
+            }))
+            .filter((item) => item.distance <= 3500)
+            .sort((a, b) => a.distance - b.distance)
+            .slice(0, 5)
+        : [],
+    [location, network],
+  )
 
   return (
     <>
-      <div className="search-wrap">
+      <div ref={searchWrapRef} className="search-wrap">
         <Search className="search-icon" size={18} />
         <input
           aria-label="Search Namma Metro lines or stations"

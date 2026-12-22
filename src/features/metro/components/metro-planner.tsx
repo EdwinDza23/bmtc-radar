@@ -138,6 +138,11 @@ function MetroStationPicker({
           aria-expanded={showDropdown}
           aria-controls={listboxId}
           aria-autocomplete="list"
+          aria-activedescendant={
+            showDropdown && suggestions[highlightedIndex]
+              ? `${listboxId}-opt-${highlightedIndex}`
+              : undefined
+          }
           value={value}
           placeholder={placeholder}
           onFocus={onFocus}
@@ -181,6 +186,7 @@ function MetroStationPicker({
             return (
               <button
                 key={station.id}
+                id={`${listboxId}-opt-${idx}`}
                 type="button"
                 role="option"
                 aria-selected={idx === highlightedIndex}
@@ -326,7 +332,12 @@ export function MetroPlanner({
     [destinationQuery, network, originStationId],
   )
 
-  const [nowTimestampMs] = useState(() => Date.now())
+  const [nowTimestampMs, setNowTimestampMs] = useState(() => Date.now())
+  useEffect(() => {
+    if (departureTimeSec === null && !followActive) {
+      setNowTimestampMs(Date.now())
+    }
+  }, [departureTimeSec, destinationStationId, followActive, originStationId])
   const effectiveIst = useMemo(() => {
     const base = getIstDateAndTimeSec(nowTimestampMs)
     return {
@@ -453,7 +464,10 @@ export function MetroPlanner({
           <button
             type="button"
             className={`metro-preset-chip${departureTimeSec === null ? ' is-active' : ''}`}
-            onClick={() => onDepartureTimeSecChange(null)}
+            onClick={() => {
+              setNowTimestampMs(Date.now())
+              onDepartureTimeSecChange(null)
+            }}
           >
             Now
           </button>
