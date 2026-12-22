@@ -1,0 +1,160 @@
+name: Metro Fare Monitoring and Updates
+
+on:
+  schedule:
+    # Check official BMRCL every 6 hours and GTFS commit metadata without downloading unchanged feeds.
+    - cron: '15 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Workflow action mode
+        required: true
+        default: monitor
+        type: choice
+        options:
+          - monitor
+          - approve-pending
+          - rollback
+      target_version:
+        description: Target fare version ID (required for rollback, e.g. bmrcl-2026-12-v1)
+        required: false
+        default: ''
+        type: string
+      reason:
+        description: Approval comment or rollback reason
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: Run monitoring without committing or opening a PR
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: metro-fare-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Run Python fare monitor unit tests
+        run: python -m unittest discover -s scripts/fare-monitor -p "test_*.py"
+
+      - name: Execute monitoring pipeline
+        id: monitor
+        if: ${{ github.event_name == 'schedule' || inputs.mode == 'monitor' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p reports-out
+          DRY_FLAG=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            DRY_FLAG="--dry-run"
+          fi
+          python scripts/fare-monitor/run_pipeline.py --reports-dir reports-out $DRY_FLAG > reports-out/pipeline-result.json
+          cat reports-out/pipeline-result.json
+          DECISION=$(python -c "import json; print(json.load(open('reports-out/pipeline-result.json'))['decision'])")
+          echo "decision=$DECISION" >> "$GITHUB_OUTPUT"
+
+      - name: Approve staged fare update
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'approve-pending' }}
+        run: |
+          if [ ! -f public/data/metro/fares/pending-review.json ]; then
+            echo "No staged pending-review.json found." >&2
+            exit 1
+          fi
+          python scripts/fare-monitor/publish_fares.py approve \
+            --approved-by "${{ github.actor }}" \
+            --notes "${{ inputs.reason }}"
+
+      - name: Rollback to verified fare version
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'rollback' }}
+        run: |
+          if [ -z "${{ inputs.target_version }}" ]; then
+            echo "target_version is required for rollback." >&2
+            exit 1
+          fi
+          python scripts/fare-monitor/publish_fares.py rollback \
+            --version "${{ inputs.target_version }}" \
+            --reason "${{ inputs.reason || 'Manual CI rollback' }}" \
+            --actor "${{ github.actor }}"
+
+      - name: Validate published fares and app build
+        if: ${{ !inputs.dry_run && (steps.monitor.outputs.decision == 'AUTO_PUBLISH' || inputs.mode == 'approve-pending' || inputs.mode == 'rollback') }}
+        run: |
+          python scripts/fare-monitor/validate_fares.py
+          npm test
+          npm run build
+
+      - name: Commit verified fare update
+        if: ${{ !inputs.dry_run && (steps.monitor.outputs.decision == 'AUTO_PUBLISH' || steps.monitor.outputs.decision == 'NO_CHANGE' || steps.monitor.outputs.decision == 'SOURCE_DEGRADED_NO_CHANGE' || inputs.mode == 'approve-pending' || inputs.mode == 'rollback') }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/metro/fares public/data/metro/fares.json public/data/metro/fares-gtfs.json
+          if git diff --cached --quiet; then
+            echo "No fare configuration or metadata changes to commit."
+            exit 0
+          fi
+          git commit -m "chore(metro-fares): ${{ steps.monitor.outputs.decision || inputs.mode }}"
+          git push
+
+      - name: Create manual approval pull request
+        if: ${{ !inputs.dry_run && steps.monitor.outputs.decision == 'MANUAL_APPROVAL_REQUIRED' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="fare-monitor/manual-review"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add public/data/metro/fares/pending-review.json public/data/metro/fares/metadata.json
+          if git diff --cached --quiet; then
+            echo "No staged changes to open PR for."
+            exit 0
+          fi
+          git commit -m "chore(metro-fares): stage fare update for manual approval"
+          git push -f origin "$BRANCH"
+          EXISTING=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" --body-file reports-out/latest-report.md
+          else
+            gh pr create \
+              --title "Metro Fare Monitor: Manual Approval Required" \
+              --head "$BRANCH" \
+              --base "${{ github.ref_name }}" \
+              --body-file reports-out/latest-report.md
+          fi
+
+      - name: Upload monitoring reports and evidence
+        if: always() && (github.event_name == 'schedule' || inputs.mode == 'monitor')
+        uses: actions/upload-artifact@v4
+        with:
+          name: metro-fare-monitor-reports-${{ github.run_id }}
+          path: reports-out/
+          retention-days: 90

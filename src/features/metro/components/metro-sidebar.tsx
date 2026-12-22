@@ -9,7 +9,7 @@ import {
   searchMetroLines,
   searchMetroStations,
 } from '../metro-network'
-import type { GtfsFaresSnapshot, MetroFareCatalog } from '../metro-fare.types'
+import type { FareCatalogMetadata, GtfsFaresSnapshot, MetroFareCatalog } from '../metro-fare.types'
 import type { MetroJourneyOption } from '../metro-routing'
 import type { MetroTrackingState } from '../metro-tracking'
 import type {
@@ -30,6 +30,7 @@ type Props = {
   schedulesError: string
   fareCatalog?: MetroFareCatalog
   gtfsFares?: GtfsFaresSnapshot
+  fareMetadata?: FareCatalogMetadata
   faresLoading: boolean
   faresError: string
   displayLines: MetroLine[]
@@ -90,6 +91,7 @@ export function MetroSidebar({
   schedulesError,
   fareCatalog,
   gtfsFares,
+  fareMetadata,
   faresLoading,
   faresError,
   displayLines,
@@ -370,6 +372,7 @@ export function MetroSidebar({
                 schedulesError={schedulesError}
                 fareCatalog={fareCatalog}
                 gtfsFares={gtfsFares}
+                fareMetadata={fareMetadata}
                 faresLoading={faresLoading}
                 faresError={faresError}
                 linesById={linesById}
