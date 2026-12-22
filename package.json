@@ -17,6 +17,7 @@
     "test:e2e:metro3": "node tests/e2e/metro-phase3.mjs",
     "test:e2e:metro4": "node tests/e2e/metro-phase4.mjs",
     "test:e2e:metro5": "node tests/e2e/metro-phase5.mjs",
+    "test:e2e:qa": "node tests/e2e/release-qa.mjs",
     "data:import": "python scripts/import_gtfs.py",
     "data:import:metro": "python scripts/import_metro_gtfs.py",
     "fare:validate": "python scripts/fare-monitor/validate_fares.py",

@@ -413,7 +413,7 @@ describe('Metro 3D Ride camera math, consist orientation, and Three.js disposal'
 
     // Simulate WebGL context initialization failure in headless Node
     const fakeMap = { getCanvas: () => ({}) } as never
-    layer.onAdd?.(fakeMap, {} as WebGLRenderingContext)
+    layer.onAdd?.(fakeMap, {} as WebGL2RenderingContext)
     assert.equal(errorReported, true)
 
     // Spy on BufferGeometry.prototype.dispose to confirm full disposal on onRemove
@@ -424,7 +424,7 @@ describe('Metro 3D Ride camera math, consist orientation, and Three.js disposal'
       return origDispose.call(this)
     }
     try {
-      layer.onRemove?.(fakeMap, {} as WebGLRenderingContext)
+      layer.onRemove?.(fakeMap, {} as WebGL2RenderingContext)
       assert.ok(disposedGeometries > 10, `Expected geometry disposal, got ${disposedGeometries}`)
     } finally {
       THREE.BufferGeometry.prototype.dispose = origDispose

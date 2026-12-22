@@ -1282,14 +1282,6 @@ export function MapCanvas({
     if (!ready || !map || loadedMapRef.current !== map || mode !== 'metro' || !metro) return
     ensureMetroLayers(map, mapTheme === 'dark')
     const linesById = new Map(metro.lines.map((item) => [item.id, item]))
-    const stationsById = new Map(metro.stations.map((item) => [item.id, item]))
-    const journeyGeo = buildMetroJourneyGeoJson(
-      metro.selectedJourney,
-      linesById,
-      stationsById,
-      metro.shapes,
-      metro.followActive || metro.ride ? metro.trackingSnapshot : undefined,
-    )
     updateMetroLayerData(map, {
       lines: buildMetroLinesGeoJson(
         metro.lines,
@@ -1307,15 +1299,63 @@ export function MapCanvas({
         metro.selectedLineId,
         metro.segments,
       ),
+    })
+  }, [
+    mapTheme,
+    metro?.activeFilters,
+    metro?.lines,
+    metro?.segments,
+    metro?.selectedJourney,
+    metro?.selectedLineId,
+    metro?.selectedStationId,
+    metro?.shapes,
+    metro?.stations,
+    mode,
+    ready,
+  ])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!ready || !map || loadedMapRef.current !== map || mode !== 'metro' || !metro) return
+    const linesById = new Map(metro.lines.map((item) => [item.id, item]))
+    const stationsById = new Map(metro.stations.map((item) => [item.id, item]))
+    const journeyGeo = buildMetroJourneyGeoJson(
+      metro.selectedJourney,
+      linesById,
+      stationsById,
+      metro.shapes,
+      metro.followActive || metro.ride ? metro.trackingSnapshot : undefined,
+    )
+    updateMetroLayerData(map, {
       journeyRoute: journeyGeo.route,
       journeyStops: journeyGeo.stops,
+    })
+  }, [
+    metro?.followActive,
+    metro?.lines,
+    metro?.ride,
+    metro?.selectedJourney,
+    metro?.shapes,
+    metro?.stations,
+    metro?.trackingSnapshot?.currentStationId,
+    metro?.trackingSnapshot?.nextStationId,
+    metro?.trackingSnapshot?.status,
+    mode,
+    ready,
+  ])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!ready || !map || loadedMapRef.current !== map || mode !== 'metro' || !metro) return
+    const linesById = new Map(metro.lines.map((item) => [item.id, item]))
+    updateMetroLayerData(map, {
       train: buildMetroTrainGeoJson(
         metro.followActive || metro.ride ? metro.trackingSnapshot : undefined,
         linesById,
         Boolean(metro.ride),
       ),
     })
-  }, [mapTheme, metro, mode, ready])
+  }, [metro?.followActive, metro?.lines, metro?.ride, metro?.trackingSnapshot, mode, ready])
 
   useEffect(() => {
     const map = mapRef.current
