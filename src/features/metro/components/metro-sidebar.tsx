@@ -90,6 +90,7 @@ type Props = {
   fleetError?: string
   fleetStale?: boolean
   onRetryFleet?: () => void
+  onSelectFirstTrain?: () => void
 }
 
 export function MetroSidebar({
@@ -156,6 +157,7 @@ export function MetroSidebar({
   fleetError = '',
   fleetStale = false,
   onRetryFleet,
+  onSelectFirstTrain,
 }: Props) {
   const searchWrapRef = useRef<HTMLDivElement>(null)
 
@@ -374,6 +376,7 @@ export function MetroSidebar({
           error={fleetError}
           stale={fleetStale}
           onRetry={onRetryFleet}
+          onSelectTrain={onSelectFirstTrain}
         />
       )}
 

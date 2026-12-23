@@ -7,6 +7,7 @@ import {
   computeRideCameraTarget,
   dampAngle,
   dampScalar,
+  geoDistanceMeters,
   isWebGLAvailable,
   smoothRideCameraPose,
   type RideCamera,
@@ -39,6 +40,11 @@ import {
   removeMetroLayersAndSources,
   updateMetroLayerData,
 } from './features/metro/metro-map-layers'
+import {
+  createMetroFleetMotionEngine,
+  type InterpolatedFleetTrain,
+  type MetroFleetMotionEngine,
+} from './features/metro/metro-fleet-motion'
 import type { MetroLiveTrainRecord } from './features/metro/metro-live'
 import type { MetroJourneyOption } from './features/metro/metro-routing'
 import type { MetroLegTrackGeometry, MetroTrackingState } from './features/metro/metro-tracking'
@@ -61,6 +67,11 @@ type MetroMapProps = {
   ride?: { camera: RideCamera; windowSide?: WindowSide; lighting?: RideLightingMode }
   trackingSnapshot?: MetroTrackingState
   estimatorTracks?: MetroLegTrackGeometry[]
+  networkTracks?: MetroLegTrackGeometry[]
+  fleetRideActive?: boolean
+  fleetEvaluatedAtMs?: number
+  fleetStatus?: 'ok' | 'error'
+  cameraResetCount?: number
   getLiveTracking?: () =>
     | {
         state: MetroTrackingState
@@ -345,6 +356,13 @@ export function MapCanvas({
   const metroLiveRef = useRef(metro?.getLiveTracking)
   const metroRideRef = useRef(metro?.ride)
   const metroFollowRef = useRef(Boolean(metro?.followActive))
+  const metroFleetRideRef = useRef(Boolean(metro?.fleetRideActive))
+  const metroSelectedTrainRef = useRef(metro?.selectedTrainId ?? '')
+  const metroFollowTrainRef = useRef(metro?.followTrainId ?? '')
+  const metroFleetRecordsRef = useRef(metro?.fleetTrains ?? [])
+  const metroFleetMotionRef = useRef<MetroFleetMotionEngine | undefined>(undefined)
+  const metroSampledTrainsRef = useRef<InterpolatedFleetTrain[]>([])
+  const followPausedByPanRef = useRef(false)
   const vehiclesRef = useRef(vehicles)
   const syncVehiclesRef = useRef<(() => void) | null>(null)
   const motionRef = useRef(new Map<string, VehicleMotion>())
@@ -398,6 +416,8 @@ export function MapCanvas({
   const lastFocusedMetroLineRef = useRef('')
   const lastFocusedMetroStationRef = useRef('')
   const lastFocusedMetroJourneyRef = useRef('')
+  const lastFocusedMetroTrainRef = useRef('')
+  const lastHandledCameraResetRef = useRef(0)
   const routesById = useMemo(() => new Map(routes.map((route) => [route.id, route])), [routes])
   callbacks.current = { onStop, onVehicle }
   modeRef.current = mode
@@ -411,6 +431,10 @@ export function MapCanvas({
   metroLiveRef.current = metro?.getLiveTracking
   metroRideRef.current = metro?.ride
   metroFollowRef.current = Boolean(metro?.followActive)
+  metroFleetRideRef.current = Boolean(metro?.fleetRideActive)
+  metroSelectedTrainRef.current = metro?.selectedTrainId ?? ''
+  metroFollowTrainRef.current = metro?.followTrainId ?? ''
+  metroFleetRecordsRef.current = metro?.fleetTrains ?? []
   vehiclesRef.current = vehicles
   rideRef.current = ride
   trackedVehicleIdRef.current = ride?.vehicleId ?? followVehicleId
@@ -1252,9 +1276,41 @@ export function MapCanvas({
   }, [mapTheme, mode, ready, ride?.vehicleId])
 
   useEffect(() => {
+    if (mode !== 'metro') {
+      metroFleetMotionRef.current?.clear()
+      metroFleetMotionRef.current = undefined
+      metroSampledTrainsRef.current = []
+      return
+    }
+    if (!metroFleetMotionRef.current) {
+      metroFleetMotionRef.current = createMetroFleetMotionEngine()
+    }
+    if (metro) {
+      metroFleetMotionRef.current.updateSnapshot({
+        trains: metro.fleetTrains ?? [],
+        shapes: metro.shapes,
+        evaluatedAtMs: metro.fleetEvaluatedAtMs ?? Date.now(),
+        status: metro.fleetStatus ?? 'ok',
+      })
+      metroSampledTrainsRef.current = metroFleetMotionRef.current.sampleAt(Date.now(), 0)
+    }
+  }, [metro?.fleetEvaluatedAtMs, metro?.fleetStatus, metro?.fleetTrains, metro?.shapes, mode])
+
+  useEffect(() => {
     const map = mapRef.current
     const metroJourneyId = metro?.selectedJourney?.id ?? ''
-    if (!ready || !map || mode !== 'metro' || !metro?.ride || !metroJourneyId) {
+    const isFleetRide = Boolean(metro?.fleetRideActive)
+    const activeTracks = isFleetRide
+      ? (metro?.networkTracks ?? [])
+      : (metro?.estimatorTracks ?? [])
+    if (
+      !ready ||
+      !map ||
+      mode !== 'metro' ||
+      !metro?.ride ||
+      (!isFleetRide && !metroJourneyId) ||
+      activeTracks.length === 0
+    ) {
       return
     }
     if (!isWebGLAvailable()) {
@@ -1267,6 +1323,8 @@ export function MapCanvas({
     const linesById = new Map(metro.lines.map((item) => [item.id, item]))
     const stationsById = new Map(metro.stations.map((item) => [item.id, item]))
     const selectedJourney = metro.selectedJourney
+    const trackLinesPresent = new Set(activeTracks.map((t) => t.lineId))
+
     if (map.getLayer('metro-ride-3d')) {
       setRideLayerState('ready')
     } else {
@@ -1284,19 +1342,88 @@ export function MapCanvas({
           }
           map.addLayer(
             createRideMetroLayer({
-              tracks: metro.estimatorTracks ?? [],
+              tracks: activeTracks,
               linesById,
               stationsById,
               map,
               isDark: mapTheme === 'dark',
               getRideState: () => {
                 const currentRide = metroRideRef.current
+                if (!currentRide) return undefined
+
+                if (metroFleetRideRef.current) {
+                  const sampled =
+                    metroFleetMotionRef.current?.sampleAt(Date.now(), 0) ??
+                    metroSampledTrainsRef.current
+                  const visibleSampled = sampled.filter((t) => trackLinesPresent.has(t.record.lineId))
+                  const activeList = visibleSampled.length > 0 ? visibleSampled : sampled
+                  if (activeList.length === 0) return undefined
+
+                  const selectedId =
+                    metroSelectedTrainRef.current || metroFollowTrainRef.current
+                  const selected =
+                    activeList.find((t) => t.record.id === selectedId) ?? activeList[0]!
+                  const nextName = selected.record.nextStationId
+                    ? stationsById.get(selected.record.nextStationId)?.name
+                    : undefined
+                  const destLabel =
+                    selected.record.headsign || nextName || 'NAMMA METRO'
+
+                  return {
+                    camera: currentRide.camera,
+                    cars: selected.cars,
+                    activeLineId: selected.record.lineId,
+                    activeLegIndex: 0,
+                    lighting: currentRide.lighting,
+                    destinationLabel: destLabel,
+                    focusOrigin: { lat: selected.lat, lon: selected.lon },
+                    trains: activeList.map((t) => {
+                      const tNext = t.record.nextStationId
+                        ? stationsById.get(t.record.nextStationId)?.name
+                        : undefined
+                      return {
+                        id: t.record.id,
+                        lineId: t.record.lineId,
+                        cars: t.cars,
+                        isSelected: t.record.id === selected.record.id,
+                        destinationLabel: t.record.headsign || tNext || 'NAMMA METRO',
+                      }
+                    }),
+                  }
+                }
+
                 const live = metroLiveRef.current?.()
-                if (!currentRide || !live) return undefined
+                if (!live) return undefined
                 const activeLeg = selectedJourney?.legs[live.state.activeLegIndex]
                 const legDestName = activeLeg
                   ? stationsById.get(activeLeg.alightStationId)?.name
                   : undefined
+                const leadCar = live.cars[0]
+                const fleetSampled =
+                  metroFleetMotionRef.current?.sampleAt(Date.now(), 0) ??
+                  metroSampledTrainsRef.current
+                const extraFleetTrains = fleetSampled
+                  .filter((t) => {
+                    if (!trackLinesPresent.has(t.record.lineId)) return false
+                    if (live.state.tripId && t.record.tripId === live.state.tripId) return false
+                    if (
+                      leadCar &&
+                      geoDistanceMeters(
+                        { lat: leadCar.lat, lon: leadCar.lon },
+                        { lat: t.lat, lon: t.lon },
+                      ) < 120
+                    ) {
+                      return false
+                    }
+                    return true
+                  })
+                  .map((t) => ({
+                    id: t.record.id,
+                    lineId: t.record.lineId,
+                    cars: t.cars,
+                    isSelected: false,
+                  }))
+
                 return {
                   camera: currentRide.camera,
                   cars: live.cars,
@@ -1304,6 +1431,19 @@ export function MapCanvas({
                   activeLegIndex: live.state.activeLegIndex,
                   lighting: currentRide.lighting,
                   destinationLabel: legDestName ?? 'NAMMA METRO',
+                  trains:
+                    extraFleetTrains.length > 0
+                      ? [
+                          {
+                            id: '__journey__',
+                            lineId: live.state.activeLineId ?? '',
+                            cars: live.cars,
+                            isSelected: false,
+                            destinationLabel: legDestName ?? 'NAMMA METRO',
+                          },
+                          ...extraFleetTrains,
+                        ]
+                      : undefined,
                 }
               },
               onInitError: () => {
@@ -1333,7 +1473,9 @@ export function MapCanvas({
   }, [
     mapTheme,
     metro?.estimatorTracks,
+    metro?.fleetRideActive,
     metro?.lines,
+    metro?.networkTracks,
     metro?.selectedJourney?.id,
     Boolean(metro?.ride),
     mode,
@@ -1344,11 +1486,14 @@ export function MapCanvas({
     const map = mapRef.current
     const bmtcId = ride?.vehicleId ?? followVehicleId
     const metroJourneyId = metro?.selectedJourney?.id ?? ''
-    const metroActive = Boolean(metro?.followActive || metro?.ride)
+    const hasJourneyTracking = Boolean((metro?.followActive || (metro?.ride && !metro?.fleetRideActive)) && metroJourneyId)
+    const hasFleetTracking = Boolean(metro?.followTrainId || (metro?.ride && metro?.fleetRideActive))
+    const hasFleetTrains = (metro?.fleetTrains?.length ?? 0) > 0
     const active =
       ready &&
       map &&
-      ((mode === 'bmtc' && Boolean(bmtcId)) || (mode === 'metro' && metroActive && Boolean(metroJourneyId)))
+      ((mode === 'bmtc' && Boolean(bmtcId)) ||
+        (mode === 'metro' && (hasJourneyTracking || hasFleetTracking || hasFleetTrains)))
 
     if (!active || !map) {
       if (map && mode === 'metro') {
@@ -1359,13 +1504,16 @@ export function MapCanvas({
     }
 
     const linesById = new Map((metro?.lines ?? []).map((item) => [item.id, item]))
-    const tracks = metro?.estimatorTracks ?? []
+    const stationsById = new Map((metro?.stations ?? []).map((item) => [item.id, item]))
+    const journeyTracks = metro?.estimatorTracks ?? []
+    const networkTracks = metro?.networkTracks ?? []
     const reducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
     const canvas = map.getCanvas()
-    let followPausedByPan = false
+    followPausedByPanRef.current = false
     let last2dMarkerUpdate = 0
+    let last2dFleetUpdate = 0
 
     const currentRideCam = (): RideCamera | undefined =>
       mode === 'metro' ? metroRideRef.current?.camera : rideRef.current?.camera
@@ -1377,7 +1525,7 @@ export function MapCanvas({
       if (currentRideCam() === 'orbit') {
         orbitInteractionUntilRef.current = performance.now() + 1400
       }
-      if (!currentRideCam()) followPausedByPan = true
+      if (!currentRideCam()) followPausedByPanRef.current = true
     }
 
     const onPointerMove = (event: PointerEvent) => {
@@ -1433,7 +1581,7 @@ export function MapCanvas({
       orbitZoomRef.current = undefined
       orbitPitchRef.current = undefined
       orbitInteractionUntilRef.current = 0
-      followPausedByPan = false
+      followPausedByPanRef.current = false
     }
 
     canvas.addEventListener('pointerdown', onPointerDown)
@@ -1468,45 +1616,111 @@ export function MapCanvas({
       let nextKey = ''
 
       if (mode === 'metro') {
-        const live = metroLiveRef.current?.()
-        if (!live) return
+        const wallNowMs = Date.now()
+        const sampledFleet = metroFleetMotionRef.current
+          ? metroFleetMotionRef.current.sampleAt(wallNowMs, dtSec)
+          : []
+        metroSampledTrainsRef.current = sampledFleet
 
-        camera = metroRideRef.current?.camera
-        windowSide = metroRideRef.current?.windowSide ?? 'right'
+        const isJourneyMode =
+          (metroFollowRef.current || (Boolean(metroRideRef.current) && !metroFleetRideRef.current)) &&
+          Boolean(metroJourneyId)
+        const isFleetMode =
+          !isJourneyMode &&
+          (Boolean(metroFollowTrainRef.current) ||
+            (Boolean(metroRideRef.current) && metroFleetRideRef.current))
 
-        // Keep React HUD telemetry decoupled from 60fps animation: emit ~1Hz or on station/status changes
-        const milestoneKey = `${live.state.status}:${live.state.currentStationId ?? ''}:${live.state.nextStationId ?? ''}:${live.state.activeLegIndex}`
-        if (
-          metroCallbacksRef.current.onTrackingTelemetry &&
-          (milestoneKey !== lastMilestoneKey || now - lastTelemetryMs >= 1000)
-        ) {
-          lastMilestoneKey = milestoneKey
-          lastTelemetryMs = now
-          metroCallbacksRef.current.onTrackingTelemetry(live.state)
+        const rideCam = metroRideRef.current?.camera
+        const hide2dFleet = Boolean(metroRideRef.current)
+        if (!hide2dFleet && now - last2dFleetUpdate >= 120) {
+          last2dFleetUpdate = now
+          const fleetSource = map.getSource('metro-fleet-trains') as GeoJSONSource | undefined
+          if (fleetSource) {
+            const interpolatedRecords: MetroLiveTrainRecord[] = sampledFleet.map((t) => ({
+              ...t.record,
+              lat: t.lat,
+              lon: t.lon,
+              bearing: t.bearing,
+            }))
+            fleetSource.setData(
+              buildMetroFleetGeoJson(
+                interpolatedRecords,
+                linesById,
+                metroSelectedTrainRef.current,
+                false,
+                stationsById,
+              ),
+            )
+          }
         }
 
-        // Keep 2D train marker fresh in 2D Follow and in geographical Map camera mode
-        const show2dMarker = !camera || camera === 'map'
-        if (show2dMarker && now - last2dMarkerUpdate >= 60) {
-          last2dMarkerUpdate = now
-          const trainSource = map.getSource('metro-train-marker') as GeoJSONSource | undefined
-          trainSource?.setData(buildMetroTrainGeoJson(live.state, linesById, false))
-        } else if (!show2dMarker && now - last2dMarkerUpdate >= 250) {
-          last2dMarkerUpdate = now
-          const trainSource = map.getSource('metro-train-marker') as GeoJSONSource | undefined
-          trainSource?.setData(empty)
-        }
+        if (isJourneyMode) {
+          const live = metroLiveRef.current?.()
+          if (!live) return
 
-        if (live.state.trackingSource === 'UNAVAILABLE' || !live.state.position) return
-        point = live.state.position
-        const targetElev = tracks[live.state.activeLegIndex]?.grade === 'elevated' ? 4.68 : 0.36
-        smoothedMetroElevRef.current = dampScalar(smoothedMetroElevRef.current, targetElev, 6, dtSec)
-        baseElev = smoothedMetroElevRef.current
-        consistMidOffset = -16.5
-        cabForward = 9.0
-        travelDistance = live.state.activeLegDistanceMeters
-        isMoving = live.state.status === 'IN_PROGRESS'
-        nextKey = `metro:${metroJourneyId}:${camera ?? 'follow'}`
+          camera = rideCam
+          windowSide = metroRideRef.current?.windowSide ?? 'right'
+
+          // Keep React HUD telemetry decoupled from 60fps animation: emit ~1Hz or on station/status changes
+          const milestoneKey = `${live.state.status}:${live.state.currentStationId ?? ''}:${live.state.nextStationId ?? ''}:${live.state.activeLegIndex}`
+          if (
+            metroCallbacksRef.current.onTrackingTelemetry &&
+            (milestoneKey !== lastMilestoneKey || now - lastTelemetryMs >= 1000)
+          ) {
+            lastMilestoneKey = milestoneKey
+            lastTelemetryMs = now
+            metroCallbacksRef.current.onTrackingTelemetry(live.state)
+          }
+
+          // Keep 2D train marker fresh in 2D Follow and in geographical Map camera mode
+          const show2dMarker = !camera || camera === 'map'
+          if (show2dMarker && now - last2dMarkerUpdate >= 60) {
+            last2dMarkerUpdate = now
+            const trainSource = map.getSource('metro-train-marker') as GeoJSONSource | undefined
+            trainSource?.setData(buildMetroTrainGeoJson(live.state, linesById, false))
+          } else if (!show2dMarker && now - last2dMarkerUpdate >= 250) {
+            last2dMarkerUpdate = now
+            const trainSource = map.getSource('metro-train-marker') as GeoJSONSource | undefined
+            trainSource?.setData(empty)
+          }
+
+          if (live.state.trackingSource === 'UNAVAILABLE' || !live.state.position) return
+          point = live.state.position
+          const targetElev =
+            journeyTracks[live.state.activeLegIndex]?.grade === 'elevated' ? 4.68 : 0.36
+          smoothedMetroElevRef.current = dampScalar(smoothedMetroElevRef.current, targetElev, 6, dtSec)
+          baseElev = smoothedMetroElevRef.current
+          consistMidOffset = -16.5
+          cabForward = 9.0
+          travelDistance = live.state.activeLegDistanceMeters
+          isMoving = live.state.status === 'IN_PROGRESS'
+          nextKey = `metro:${metroJourneyId}:${camera ?? 'follow'}`
+        } else if (isFleetMode) {
+          const targetTrainId = metroFollowTrainRef.current || metroSelectedTrainRef.current
+          const targetTrain =
+            sampledFleet.find((t) => t.record.id === targetTrainId) ?? sampledFleet[0]
+          if (!targetTrain) return
+
+          camera = metroFleetRideRef.current ? rideCam : undefined
+          windowSide = metroRideRef.current?.windowSide ?? 'right'
+          point = {
+            lat: targetTrain.lat,
+            lon: targetTrain.lon,
+            bearing: targetTrain.bearing,
+          }
+          const lineTrack = networkTracks.find((t) => t.lineId === targetTrain.record.lineId)
+          const targetElev = lineTrack?.grade === 'elevated' ? 4.68 : 0.36
+          smoothedMetroElevRef.current = dampScalar(smoothedMetroElevRef.current, targetElev, 6, dtSec)
+          baseElev = smoothedMetroElevRef.current
+          consistMidOffset = -16.5
+          cabForward = 9.0
+          travelDistance = targetTrain.distMeters ?? 0
+          isMoving = targetTrain.record.status === 'IN_PROGRESS'
+          nextKey = `metro-fleet:${targetTrain.record.id}:${camera ?? 'follow'}`
+        } else {
+          // Idle 2D exploration: fleet trains glide smoothly without overriding user camera.
+          return
+        }
       } else if (bmtcId) {
         const motion = motionRef.current.get(bmtcId)
         if (!motion) return
@@ -1562,12 +1776,12 @@ export function MapCanvas({
       prevPosKey = posKey
 
       // Trigger repaint for 3D Three.js layers even when pointer is held or camera is still
-      if (camera && vehicleMoved) {
+      if (camera && (vehicleMoved || mode === 'metro')) {
         map.triggerRepaint()
       }
 
       if (pointerDown.current) return
-      if (!camera && followPausedByPan) return
+      if (!camera && followPausedByPanRef.current) return
 
       lastRideHeading.current = point.bearing ?? map.getBearing()
       if (camera === 'orbit' && !reducedMotion && now >= orbitInteractionUntilRef.current) {
@@ -1655,10 +1869,15 @@ export function MapCanvas({
     followVehicleId,
     metro?.estimatorTracks,
     metro?.followActive,
+    metro?.followTrainId,
+    metro?.fleetRideActive,
+    Boolean(metro?.fleetTrains?.length),
     metro?.lines,
+    metro?.networkTracks,
     metro?.ride?.camera,
     metro?.ride?.windowSide,
     metro?.selectedJourney?.id,
+    metro?.stations,
     mode,
     ready,
     ride?.camera,
@@ -1795,25 +2014,78 @@ export function MapCanvas({
 
   useEffect(() => {
     const map = mapRef.current
-    if (
-      !ready ||
-      !map ||
-      mode !== 'metro' ||
-      !metro?.followTrainId ||
-      metro.ride ||
-      metro.followActive ||
-      pointerDown.current
-    ) {
+    if (!ready || !map || mode !== 'metro' || !metro) return
+    const selectedId = metro.selectedTrainId ?? ''
+    if (!selectedId) {
+      lastFocusedMetroTrainRef.current = ''
       return
     }
-    const target = metro.fleetTrains?.find((train) => train.id === metro.followTrainId)
+    if (lastFocusedMetroTrainRef.current === selectedId) return
+    lastFocusedMetroTrainRef.current = selectedId
+    if (metro.followTrainId || metro.ride || metro.followActive || pointerDown.current) return
+    const sampled = metroFleetMotionRef.current?.getTrainById(selectedId)
+    const target = sampled ?? metro.fleetTrains?.find((train) => train.id === selectedId)
     if (!target) return
     map.easeTo({
       center: [target.lon, target.lat],
-      zoom: Math.max(map.getZoom(), 13.5),
-      duration: 650,
+      zoom: Math.max(map.getZoom(), 14.2),
+      padding: mapPadding(map, sidebarCollapsed),
+      duration: 600,
     })
-  }, [metro?.fleetTrains, metro?.followActive, metro?.followTrainId, metro?.ride, mode, ready])
+  }, [
+    metro?.fleetTrains,
+    metro?.followActive,
+    metro?.followTrainId,
+    metro?.ride,
+    metro?.selectedTrainId,
+    mode,
+    ready,
+    sidebarCollapsed,
+  ])
+
+  useEffect(() => {
+    const map = mapRef.current
+    const resetCount = metro?.cameraResetCount ?? 0
+    if (!ready || !map || mode !== 'metro' || resetCount === 0) return
+    if (lastHandledCameraResetRef.current === resetCount) return
+    lastHandledCameraResetRef.current = resetCount
+
+    lookYawRef.current = 0
+    lookPitchRef.current = 0
+    orbitOffset.current = 0
+    orbitZoomRef.current = undefined
+    orbitPitchRef.current = undefined
+    orbitInteractionUntilRef.current = 0
+    followPausedByPanRef.current = false
+    transitionBlendRef.current = 0
+
+    if (!metro?.ride) {
+      const targetId = metro?.followTrainId || metro?.selectedTrainId || ''
+      const sampled = targetId ? metroFleetMotionRef.current?.getTrainById(targetId) : undefined
+      const target =
+        sampled ??
+        (targetId ? metro?.fleetTrains?.find((train) => train.id === targetId) : undefined)
+      if (target) {
+        map.easeTo({
+          center: [target.lon, target.lat],
+          zoom: Math.max(map.getZoom(), 14.8),
+          bearing: 0,
+          pitch: 0,
+          padding: mapPadding(map, sidebarCollapsed),
+          duration: 500,
+        })
+      }
+    }
+  }, [
+    metro?.cameraResetCount,
+    metro?.fleetTrains,
+    metro?.followTrainId,
+    metro?.ride,
+    metro?.selectedTrainId,
+    mode,
+    ready,
+    sidebarCollapsed,
+  ])
 
   useEffect(() => {
     const map = mapRef.current

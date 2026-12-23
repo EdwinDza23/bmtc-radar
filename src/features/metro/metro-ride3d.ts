@@ -21,7 +21,8 @@ import {
   createDestinationLedTexture,
   createGroundBeamTexture,
   createHeadlightHaloTexture,
-  createMetroConsist,
+  createMetroConsistFactory,
+  type BuiltMetroConsist,
 } from './metro-train-model.ts'
 import type { MetroLine, MetroStation } from './metro.types.ts'
 
@@ -32,6 +33,14 @@ export type MetroRideRenderCar = {
   lineId: string
 }
 
+export type MetroRideTrainInstance = {
+  id: string
+  lineId: string
+  cars: MetroRideRenderCar[]
+  isSelected?: boolean
+  destinationLabel?: string
+}
+
 export type MetroRideRenderState = {
   camera: RideCamera
   cars: MetroRideRenderCar[]
@@ -39,6 +48,8 @@ export type MetroRideRenderState = {
   activeLegIndex: number
   lighting?: RideLightingMode
   destinationLabel?: string
+  trains?: MetroRideTrainInstance[]
+  focusOrigin?: { lat: number; lon: number }
 }
 
 export type CreateRideMetroLayerOptions = {
@@ -443,8 +454,12 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
   const signPostGeo = trackGeo(new THREE.BoxGeometry(0.14, 0.14, 1.35))
   const signBoardGeo = trackGeo(new THREE.BoxGeometry(0.44, 0.08, 0.36))
   const signMountGeo = trackGeo(new THREE.BoxGeometry(0.08, 0.08, 0.9))
+  const signPlaneGeo = trackGeo(new THREE.PlaneGeometry(3.6, 1.35))
+  const roofSignGeo = trackGeo(new THREE.PlaneGeometry(5.6, 2.1))
+  const roofSignCoreGeo = trackGeo(new THREE.BoxGeometry(0.05, 5.64, 2.14))
 
   const legEntries: LegSceneEntry[] = []
+  const gradeByLineId = new Map<string, number>()
   const dummy = new THREE.Object3D()
 
   // Build each corridor leg in its own leg-local Mercator anchor to avoid coordinate drift
@@ -492,6 +507,9 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
 
     const isElevated = track.grade === 'elevated'
     const baseZ = isElevated ? 4.5 : 0.18
+    if (!gradeByLineId.has(track.lineId) || isElevated) {
+      gradeByLineId.set(track.lineId, isElevated ? 4.68 : 0.36)
+    }
 
     const bedGeo = buildRibbonGeometry(localPoints, 1.68, 0, baseZ + 0.04)
     if (bedGeo) legGroup.add(new THREE.Mesh(trackGeo(bedGeo), ballastMat))
@@ -749,7 +767,6 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       const signBackMat = trackMat(
         new THREE.MeshStandardMaterial({ color: 0x16222d, roughness: 0.7 }),
       )
-      const signPlaneGeo = trackGeo(new THREE.PlaneGeometry(3.6, 1.35))
       for (const signOff of [-14, 14]) {
         const s = sampler.sampleAt(
           Math.max(dStart + 4, Math.min(dEnd - 4, st.centerDist + signOff)),
@@ -779,7 +796,6 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       }
       // Roof-mounted back-to-back English + Kannada station signboard visible from Chase/Orbit cameras
       const midSample = sampler.sampleAt(st.centerDist)
-      const roofSignGeo = trackGeo(new THREE.PlaneGeometry(5.6, 2.1))
       const rx = midSample.x + midSample.nx * st.side * 6.86
       const ry = midSample.y + midSample.ny * st.side * 6.86
       const roofSignOut = new THREE.Mesh(roofSignGeo, signMatFront)
@@ -804,10 +820,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       roofSignIn.rotation.x = Math.PI / 2
       legGroup.add(roofSignIn)
 
-      const roofSignCore = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(0.05, 5.64, 2.14)),
-        signBackMat,
-      )
+      const roofSignCore = new THREE.Mesh(roofSignCoreGeo, signBackMat)
       roofSignCore.position.set(rx, ry, baseZ + 5.15)
       roofSignCore.rotation.z = midSample.angle
       legGroup.add(roofSignCore)
@@ -994,22 +1007,33 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
   })
   worldGroup.add(urbanEnv.group)
 
-  // 3-car articulated Namma Metro train consist
+  // 3-car articulated Namma Metro consist pool (shared geometries & per-line stripe materials)
   const initialLineColor = resolveLineColor(tracks[0]?.lineId, linesById, tracks[0]?.color)
   const destLedTexture = trackTex(createDestinationLedTexture('NAMMA METRO'))
+  const defaultDestLedTexture = trackTex(createDestinationLedTexture('NAMMA METRO'))
   const contactShadowTexture = trackTex(createContactShadowTexture())
   const groundBeamTexture = trackTex(createGroundBeamTexture())
   const haloTexture = trackTex(createHeadlightHaloTexture())
 
-  const stripeMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: initialLineColor,
-      roughness: 0.42,
-      metalness: 0.14,
-      vertexColors: true,
-      side: THREE.DoubleSide,
-    }),
-  )
+  const stripeMaterialsByLine = new Map<string, THREE.MeshStandardMaterial>()
+  const getLineStripeMaterial = (lineId: string | undefined): THREE.MeshStandardMaterial => {
+    const key = lineId || '__default__'
+    const existing = stripeMaterialsByLine.get(key)
+    if (existing) return existing
+    const mat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: resolveLineColor(lineId, linesById, initialLineColor),
+        roughness: 0.42,
+        metalness: 0.14,
+        vertexColors: true,
+        side: THREE.DoubleSide,
+      }),
+    )
+    stripeMaterialsByLine.set(key, mat)
+    return mat
+  }
+
+  const stripeMat = getLineStripeMaterial(tracks[0]?.lineId)
   const glassMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: preset0.windowColor,
@@ -1041,6 +1065,17 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     new THREE.MeshStandardMaterial({
       map: destLedTexture,
       emissiveMap: destLedTexture,
+      color: '#ffffff',
+      emissive: '#ffaa33',
+      emissiveIntensity: preset0.destLedIntensity,
+      roughness: 0.3,
+      side: THREE.DoubleSide,
+    }),
+  )
+  const defaultDestLedMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: defaultDestLedTexture,
+      emissiveMap: defaultDestLedTexture,
       color: '#ffffff',
       emissive: '#ffaa33',
       emissiveIntensity: preset0.destLedIntensity,
@@ -1146,8 +1181,24 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     halo: haloMat,
   }
 
-  const consist = createMetroConsist(tracker, trainMaterials, destLedTexture)
-  for (const group of consist.carGroups) trainRoot.add(group)
+  const consistFactory = createMetroConsistFactory(tracker, trainMaterials)
+  const MAX_POOLED_TRAINS = 48
+  const consistPool: BuiltMetroConsist[] = []
+  const acquireConsist = (index: number): BuiltMetroConsist => {
+    while (consistPool.length <= index) {
+      const isPrimary = consistPool.length === 0
+      const created = consistFactory.spawnConsist({
+        stripeMat,
+        destLedMat: isPrimary ? destLedMat : defaultDestLedMat,
+        destTexture: isPrimary ? destLedTexture : undefined,
+      })
+      created.setVisible(false)
+      for (const group of created.carGroups) trainRoot.add(group)
+      consistPool.push(created)
+    }
+    return consistPool[index]!
+  }
+  acquireConsist(0)
 
   const hemiLight = new THREE.HemisphereLight(
     preset0.hemiSky,
@@ -1185,6 +1236,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     headlightMat.emissiveIntensity = p.headlightIntensity
     taillightMat.emissiveIntensity = p.taillightIntensity
     destLedMat.emissiveIntensity = p.destLedIntensity
+    defaultDestLedMat.emissiveIntensity = p.destLedIntensity
     platformLampMat.emissiveIntensity = p.platformLampIntensity
     trackLampGlowMat.emissiveIntensity = p.trackLampIntensity
     signalGreenMat.emissiveIntensity = p.signalGlowIntensity
@@ -1193,9 +1245,15 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     groundBeamMat.opacity = p.groundBeamOpacity
     haloMat.opacity = p.haloOpacity
 
-    consist.headlightBeam.visible = p.beamOpacity > 0
-    consist.groundBeam.visible = p.groundBeamOpacity > 0
-    for (const halo of consist.haloPlanes) halo.visible = p.haloOpacity > 0
+    for (let i = 0; i < consistPool.length; i++) {
+      const c = consistPool[i]!
+      const allowBeams = i === 0
+      c.setHeadlightsVisible(
+        allowBeams && p.beamOpacity > 0,
+        allowBeams && p.groundBeamOpacity > 0,
+        p.haloOpacity > 0,
+      )
+    }
   }
 
   applyLightingMode(initialMode)
@@ -1204,9 +1262,12 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
   const translate = new THREE.Matrix4()
   const scale = new THREE.Matrix4()
   let renderer: THREE.WebGLRenderer | undefined
-  let lastLineId = tracks[0]?.lineId ?? ''
   let lastLightingMode: RideLightingMode = initialMode
   let smoothedBaseZ = tracks[0]?.grade === 'elevated' ? 4.68 : 0.36
+
+  const fallbackTrainList: MetroRideTrainInstance[] = [
+    { id: '__primary__', lineId: tracks[0]?.lineId ?? '', cars: [], isSelected: false },
+  ]
 
   return {
     id: 'metro-ride-3d',
@@ -1223,32 +1284,55 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     render(_gl, args) {
       if (!renderer) return
       const state = getRideState()
-      if (!state || state.cars.length === 0) return
+      if (!state) return
+
+      const hasTrainList = Boolean(state.trains && state.trains.length > 0)
+      if (!hasTrainList && state.cars.length === 0) return
 
       const lightingMode = state.lighting ?? (isDark ? 'night' : 'day')
-      if (lightingMode !== lastLightingMode) {
+      const lightingChanged = lightingMode !== lastLightingMode
+      if (lightingChanged) {
         lastLightingMode = lightingMode
         applyLightingMode(lightingMode)
       }
+      const preset = LIGHTING_PRESETS[lightingMode]
 
-      const activeLineId = state.activeLineId ?? state.cars[0]?.lineId
-      if (activeLineId && activeLineId !== lastLineId) {
-        lastLineId = activeLineId
-        stripeMat.color.set(resolveLineColor(activeLineId, linesById))
+      let trainsToRender: readonly MetroRideTrainInstance[]
+      if (hasTrainList) {
+        trainsToRender = state.trains!
+      } else {
+        fallbackTrainList[0]!.lineId = state.activeLineId ?? state.cars[0]?.lineId ?? ''
+        fallbackTrainList[0]!.cars = state.cars
+        fallbackTrainList[0]!.isSelected = false
+        fallbackTrainList[0]!.destinationLabel = state.destinationLabel
+        trainsToRender = fallbackTrainList
       }
 
-      if (state.destinationLabel) {
-        consist.updateDestinationText(state.destinationLabel)
-      }
+      const selectedTrain =
+        trainsToRender.find((t) => t.isSelected && t.cars.length > 0) ??
+        trainsToRender.find((t) => t.cars.length > 0)
+      const anchorGeo =
+        state.focusOrigin ??
+        (selectedTrain?.cars[0]
+          ? { lat: selectedTrain.cars[0].lat, lon: selectedTrain.cars[0].lon }
+          : state.cars[0]
+            ? { lat: state.cars[0].lat, lon: state.cars[0].lon }
+            : undefined)
+      if (!anchorGeo) return
 
       const activeTrack = tracks[state.activeLegIndex]
-      const targetBaseZ = activeTrack?.grade === 'elevated' ? 4.68 : 0.36
+      const focusLineId = selectedTrain?.lineId || state.activeLineId || state.cars[0]?.lineId
+      const targetBaseZ =
+        activeTrack?.grade !== undefined && !hasTrainList
+          ? activeTrack.grade === 'elevated'
+            ? 4.68
+            : 0.36
+          : (gradeByLineId.get(focusLineId ?? '') ?? 0.36)
       smoothedBaseZ += (targetBaseZ - smoothedBaseZ) * 0.14
 
-      // Use lead car as floating Mercator origin so train + camera stay near (0,0,0)
+      // Use focused train as floating Mercator origin so train + camera stay near (0,0,0)
       // with full float32 precision and zero drift across long corridors.
-      const leadCar = state.cars[0]!
-      const frameOrigin = MercatorCoordinate.fromLngLat([leadCar.lon, leadCar.lat])
+      const frameOrigin = MercatorCoordinate.fromLngLat([anchorGeo.lon, anchorGeo.lat])
       const frameMetres = frameOrigin.meterInMercatorCoordinateUnits()
 
       for (const leg of legEntries) {
@@ -1260,25 +1344,67 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         leg.group.scale.setScalar(leg.metres / frameMetres)
       }
 
-      urbanEnv.update(frameOrigin, frameMetres, leadCar.lon, leadCar.lat, lightingMode)
+      urbanEnv.update(frameOrigin, frameMetres, anchorGeo.lon, anchorGeo.lat, lightingMode)
 
       if (state.camera === 'map') {
         trainRoot.visible = false
       } else {
         trainRoot.visible = true
-        for (let i = 0; i < consist.carGroups.length; i++) {
-          const carPose = state.cars[i] ?? state.cars[state.cars.length - 1]!
-          const carMerc = MercatorCoordinate.fromLngLat([carPose.lon, carPose.lat])
-          const carMetres = carMerc.meterInMercatorCoordinateUnits()
-          const carScale = carMetres / frameMetres
-          const carMesh = consist.carGroups[i]!
-          carMesh.position.set(
-            (carMerc.x - frameOrigin.x) / frameMetres,
-            (frameOrigin.y - carMerc.y) / frameMetres,
-            smoothedBaseZ * carScale,
-          )
-          carMesh.scale.setScalar(carScale)
-          carMesh.rotation.z = -(carPose.bearing * Math.PI) / 180
+
+        // Place selected/focused train first in slot 0 so it receives the dynamic LED texture & beams.
+        let orderedTrains: MetroRideTrainInstance[]
+        if (selectedTrain && trainsToRender.length > 1 && trainsToRender[0] !== selectedTrain) {
+          orderedTrains = [selectedTrain, ...trainsToRender.filter((t) => t !== selectedTrain)]
+        } else {
+          orderedTrains = [...trainsToRender]
+        }
+
+        const renderCount = Math.min(MAX_POOLED_TRAINS, orderedTrains.length)
+        for (let idx = 0; idx < renderCount; idx++) {
+          const train = orderedTrains[idx]!
+          if (train.cars.length === 0) continue
+
+          const consist = acquireConsist(idx)
+          const lineId = train.lineId || train.cars[0]?.lineId || ''
+          consist.setStripeMaterial(getLineStripeMaterial(lineId))
+          consist.setSelected(Boolean(train.isSelected))
+          consist.setVisible(true)
+
+          if (idx === 0) {
+            const label = train.destinationLabel ?? state.destinationLabel
+            if (label) consist.updateDestinationText(label)
+            consist.setHeadlightsVisible(
+              preset.beamOpacity > 0,
+              preset.groundBeamOpacity > 0,
+              preset.haloOpacity > 0,
+            )
+          } else {
+            consist.setHeadlightsVisible(false, false, preset.haloOpacity > 0)
+          }
+
+          const trainBaseZ =
+            !hasTrainList && activeTrack
+              ? smoothedBaseZ
+              : (gradeByLineId.get(lineId) ?? 0.36)
+
+          for (let i = 0; i < consist.carGroups.length; i++) {
+            const carPose = train.cars[i] ?? train.cars[train.cars.length - 1]!
+            const carMerc = MercatorCoordinate.fromLngLat([carPose.lon, carPose.lat])
+            const carMetres = carMerc.meterInMercatorCoordinateUnits()
+            const carScale = carMetres / frameMetres
+            const carMesh = consist.carGroups[i]!
+            carMesh.position.set(
+              (carMerc.x - frameOrigin.x) / frameMetres,
+              (frameOrigin.y - carMerc.y) / frameMetres,
+              trainBaseZ * carScale,
+            )
+            carMesh.scale.setScalar(carScale)
+            carMesh.rotation.z = -(carPose.bearing * Math.PI) / 180
+          }
+        }
+
+        for (let idx = renderCount; idx < consistPool.length; idx++) {
+          consistPool[idx]!.setVisible(false)
         }
       }
 
@@ -1294,6 +1420,12 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       renderer.render(scene, camera)
     },
     onRemove() {
+      for (const c of consistPool) {
+        c.setVisible(false)
+        for (const group of c.carGroups) trainRoot.remove(group)
+      }
+      consistPool.length = 0
+      stripeMaterialsByLine.clear()
       urbanEnv.dispose()
       disposeAll()
       renderer?.dispose()

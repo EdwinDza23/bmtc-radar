@@ -660,7 +660,12 @@ export type BuiltMetroConsist = {
   headlightBeam: THREE.Mesh
   groundBeam: THREE.Mesh
   haloPlanes: THREE.Mesh[]
+  selectionRing: THREE.Mesh
   updateDestinationText: (label: string) => void
+  setStripeMaterial: (stripeMat: THREE.MeshStandardMaterial) => void
+  setSelected: (selected: boolean) => void
+  setHeadlightsVisible: (beamVisible: boolean, groundVisible: boolean, haloVisible: boolean) => void
+  setVisible: (visible: boolean) => void
 }
 
 function buildLeadCarGeometry(): THREE.BufferGeometry {
@@ -720,12 +725,23 @@ function buildTailCarGeometry(): THREE.BufferGeometry {
   return s.buildGeometry()
 }
 
-export function createMetroConsist(
+export type MetroConsistFactory = {
+  spawnConsist: (options?: {
+    stripeMat?: THREE.MeshStandardMaterial
+    destLedMat?: THREE.MeshStandardMaterial
+    destTexture?: THREE.Texture
+  }) => BuiltMetroConsist
+}
+
+/**
+ * Builds shared Metro consist geometries once and spawns lightweight train instances
+ * that reuse geometries and shared materials across multiple simultaneous trains.
+ */
+export function createMetroConsistFactory(
   tracker: ThreeResourceTracker,
   mats: MetroTrainMaterials,
-  destTexture: THREE.Texture,
-): BuiltMetroConsist {
-  const materialArray: THREE.Material[] = SLOT_ORDER.map((slot) => mats[slot])
+  selectionMat?: THREE.MeshBasicMaterial,
+): MetroConsistFactory {
   const leadGeo = tracker.trackGeo(buildLeadCarGeometry())
   const middleGeo = tracker.trackGeo(buildMiddleCarGeometry())
   const tailGeo = tracker.trackGeo(buildTailCarGeometry())
@@ -733,79 +749,153 @@ export function createMetroConsist(
   const beamGeo = tracker.trackGeo(new THREE.ConeGeometry(4.4, 24, 14, 1, true))
   const groundBeamGeo = tracker.trackGeo(new THREE.PlaneGeometry(11.5, 34))
   const haloGeo = tracker.trackGeo(new THREE.PlaneGeometry(1, 1))
+  const selectionRingGeo = tracker.trackGeo(new THREE.RingGeometry(0.92, 1.06, 40))
+
+  const activeSelectionMat =
+    selectionMat ??
+    tracker.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: '#7ce2bc',
+        transparent: true,
+        opacity: 0.88,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    )
 
   const templates = [leadGeo, middleGeo, tailGeo]
-  const carGroups: THREE.Group[] = []
+  const stripeSlotIndex = SLOT_INDEX.get('stripe') ?? 4
 
-  let headlightBeam!: THREE.Mesh
-  let groundBeam!: THREE.Mesh
-  const haloPlanes: THREE.Mesh[] = []
+  const spawnConsist: MetroConsistFactory['spawnConsist'] = (options) => {
+    const initialStripe = options?.stripeMat ?? mats.stripe
+    const initialDest = options?.destLedMat ?? mats.destLed
+    const materialArray: THREE.Material[] = SLOT_ORDER.map((slot) =>
+      slot === 'stripe' ? initialStripe : slot === 'destLed' ? initialDest : mats[slot],
+    )
+    const carGroups: THREE.Group[] = []
+    const bodyMeshes: THREE.Mesh[] = []
 
-  for (let i = 0; i < templates.length; i++) {
-    const group = new THREE.Group()
-    const shadow = new THREE.Mesh(shadowGeo, mats.shadow)
-    shadow.position.set(0, 0, 0.03)
-    shadow.renderOrder = 1
-    group.add(shadow)
+    let headlightBeam!: THREE.Mesh
+    let groundBeam!: THREE.Mesh
+    let selectionRing!: THREE.Mesh
+    const haloPlanes: THREE.Mesh[] = []
 
-    const bodyMesh = new THREE.Mesh(templates[i]!, materialArray)
-    group.add(bodyMesh)
+    for (let i = 0; i < templates.length; i++) {
+      const group = new THREE.Group()
+      const shadow = new THREE.Mesh(shadowGeo, mats.shadow)
+      shadow.position.set(0, 0, 0.03)
+      shadow.renderOrder = 1
+      group.add(shadow)
 
-    if (i === 0) {
-      // Forward ground light wash on track bed
-      groundBeam = new THREE.Mesh(groundBeamGeo, mats.groundBeam)
-      groundBeam.position.set(0, 24.5, 0.06)
-      groundBeam.renderOrder = 2
-      groundBeam.visible = false
-      group.add(groundBeam)
+      const bodyMesh = new THREE.Mesh(templates[i]!, materialArray)
+      group.add(bodyMesh)
+      bodyMeshes.push(bodyMesh)
 
-      // Subtle volumetric beam cone
-      headlightBeam = new THREE.Mesh(beamGeo, mats.beamCone)
-      headlightBeam.rotation.z = Math.PI
-      headlightBeam.scale.set(0.85, 1, 0.16)
-      headlightBeam.position.set(0, 19.8, 0.88)
-      headlightBeam.visible = false
-      group.add(headlightBeam)
+      if (i === 0) {
+        groundBeam = new THREE.Mesh(groundBeamGeo, mats.groundBeam)
+        groundBeam.position.set(0, 24.5, 0.06)
+        groundBeam.renderOrder = 2
+        groundBeam.visible = false
+        group.add(groundBeam)
 
-      // Additive headlight halo sprites (dual low lamps + upper marker lamp)
-      const haloSpecs: [number, number, number, number][] = [
-        [-0.72, 8.32, 1.32, 1.48],
-        [0.72, 8.32, 1.32, 1.48],
-        [0, 5.32, 3.84, 1.15],
-      ]
-      for (const [hx, hy, hz, size] of haloSpecs) {
-        const halo = new THREE.Mesh(haloGeo, mats.halo)
-        halo.position.set(hx, hy, hz)
-        halo.rotation.x = -Math.PI / 2
-        halo.scale.setScalar(size)
-        halo.renderOrder = 3
-        halo.visible = false
-        group.add(halo)
-        haloPlanes.push(halo)
+        headlightBeam = new THREE.Mesh(beamGeo, mats.beamCone)
+        headlightBeam.rotation.z = Math.PI
+        headlightBeam.scale.set(0.85, 1, 0.16)
+        headlightBeam.position.set(0, 19.8, 0.88)
+        headlightBeam.visible = false
+        group.add(headlightBeam)
+
+        const haloSpecs: [number, number, number, number][] = [
+          [-0.72, 8.32, 1.32, 1.48],
+          [0.72, 8.32, 1.32, 1.48],
+          [0, 5.32, 3.84, 1.15],
+        ]
+        for (const [hx, hy, hz, size] of haloSpecs) {
+          const halo = new THREE.Mesh(haloGeo, mats.halo)
+          halo.position.set(hx, hy, hz)
+          halo.rotation.x = -Math.PI / 2
+          halo.scale.setScalar(size)
+          halo.renderOrder = 3
+          halo.visible = false
+          group.add(halo)
+          haloPlanes.push(halo)
+        }
+      }
+
+      if (i === 1) {
+        selectionRing = new THREE.Mesh(selectionRingGeo, activeSelectionMat)
+        selectionRing.position.set(0, 0, 0.12)
+        selectionRing.scale.set(2.8, 26.5, 1)
+        selectionRing.renderOrder = 2
+        selectionRing.visible = false
+        group.add(selectionRing)
+      }
+
+      carGroups.push(group)
+    }
+
+    let lastDestLabel = ''
+    let currentStripe = initialStripe
+    const destTexture = options?.destTexture
+
+    const updateDestinationText = (label: string) => {
+      if (!destTexture) return
+      const clean = label.trim() || 'NAMMA METRO'
+      if (clean === lastDestLabel) return
+      lastDestLabel = clean
+      const canvas = destTexture.image as HTMLCanvasElement | undefined
+      const ctx = canvas?.getContext('2d')
+      if (ctx) {
+        paintDestinationLedCanvas(ctx, clean)
+        destTexture.needsUpdate = true
       }
     }
 
-    carGroups.push(group)
-  }
+    const setStripeMaterial = (nextStripe: THREE.MeshStandardMaterial) => {
+      if (nextStripe === currentStripe) return
+      currentStripe = nextStripe
+      materialArray[stripeSlotIndex] = nextStripe
+    }
 
-  let lastDestLabel = ''
-  const updateDestinationText = (label: string) => {
-    const clean = label.trim() || 'NAMMA METRO'
-    if (clean === lastDestLabel) return
-    lastDestLabel = clean
-    const canvas = destTexture.image as HTMLCanvasElement | undefined
-    const ctx = canvas?.getContext('2d')
-    if (ctx) {
-      paintDestinationLedCanvas(ctx, clean)
-      destTexture.needsUpdate = true
+    const setSelected = (selected: boolean) => {
+      selectionRing.visible = selected
+    }
+
+    const setHeadlightsVisible = (
+      beamVisible: boolean,
+      groundVisible: boolean,
+      haloVisible: boolean,
+    ) => {
+      headlightBeam.visible = beamVisible
+      groundBeam.visible = groundVisible
+      for (const halo of haloPlanes) halo.visible = haloVisible
+    }
+
+    const setVisible = (visible: boolean) => {
+      for (const group of carGroups) group.visible = visible
+    }
+
+    return {
+      carGroups,
+      headlightBeam,
+      groundBeam,
+      haloPlanes,
+      selectionRing,
+      updateDestinationText,
+      setStripeMaterial,
+      setSelected,
+      setHeadlightsVisible,
+      setVisible,
     }
   }
 
-  return {
-    carGroups,
-    headlightBeam,
-    groundBeam,
-    haloPlanes,
-    updateDestinationText,
-  }
+  return { spawnConsist }
+}
+
+export function createMetroConsist(
+  tracker: ThreeResourceTracker,
+  mats: MetroTrainMaterials,
+  destTexture: THREE.Texture,
+): BuiltMetroConsist {
+  return createMetroConsistFactory(tracker, mats).spawnConsist({ destTexture })
 }
