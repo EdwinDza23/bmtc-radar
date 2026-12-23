@@ -1,8 +1,19 @@
 import * as THREE from 'three'
 import { MercatorCoordinate, type CustomLayerInterface } from 'maplibre-gl'
-import type { RideCamera, RideLightingMode } from '../../core/tracking'
-import type { MetroLegTrackGeometry } from './metro-tracking'
-import type { MetroLine } from './metro.types'
+import {
+  createMapLibreThreeRenderer,
+  createThreeResourceTracker,
+} from '../../core/ride3d-utils.ts'
+import type { RideCamera, RideLightingMode } from '../../core/tracking.ts'
+import type { MetroLegTrackGeometry } from './metro-tracking.ts'
+import {
+  createContactShadowTexture,
+  createDestinationLedTexture,
+  createGroundBeamTexture,
+  createHeadlightHaloTexture,
+  createMetroConsist,
+} from './metro-train-model.ts'
+import type { MetroLine } from './metro.types.ts'
 
 export type MetroRideRenderCar = {
   lat: number
@@ -17,6 +28,7 @@ export type MetroRideRenderState = {
   activeLineId?: string
   activeLegIndex: number
   lighting?: RideLightingMode
+  destinationLabel?: string
 }
 
 export type CreateRideMetroLayerOptions = {
@@ -28,6 +40,27 @@ export type CreateRideMetroLayerOptions = {
 }
 
 type LocalPoint = { x: number; y: number }
+
+const BMRCL_LINE_COLORS: Record<string, string> = {
+  purple: '#92278E',
+  green: '#4CAF47',
+  yellow: '#E2B100',
+  pink: '#E4317F',
+}
+
+function resolveLineColor(
+  lineId: string | undefined,
+  linesById: Map<string, MetroLine>,
+  fallback?: string,
+): string {
+  if (lineId) {
+    const fromMap = linesById.get(lineId)?.color
+    if (fromMap) return fromMap
+    const canonical = BMRCL_LINE_COLORS[lineId]
+    if (canonical) return canonical
+  }
+  return fallback ?? '#168567'
+}
 
 function buildRibbonGeometry(
   points: readonly LocalPoint[],
@@ -47,7 +80,6 @@ function buildRibbonGeometry(
     const dx = next.x - prev.x
     const dy = next.y - prev.y
     const len = Math.hypot(dx, dy) || 1
-    // Unit right-hand perpendicular in XY plane
     const nx = dy / len
     const ny = -dx / len
 
@@ -98,122 +130,6 @@ function sampleLocalPointsAlongTrack(
   return samples
 }
 
-type SharedTrainGeometries = {
-  bogie: THREE.BoxGeometry
-  body: THREE.BoxGeometry
-  roof: THREE.BoxGeometry
-  hvac: THREE.BoxGeometry
-  stripe: THREE.BoxGeometry
-  windows: THREE.BoxGeometry
-  noseCowling: THREE.BoxGeometry
-  windshield: THREE.BoxGeometry
-  destSign: THREE.BoxGeometry
-  lamp: THREE.BoxGeometry
-  gangway: THREE.BoxGeometry
-  shadow: THREE.PlaneGeometry
-  beam: THREE.ConeGeometry
-}
-
-function createSharedTrainGeometries(
-  trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
-): SharedTrainGeometries {
-  return {
-    bogie: trackGeo(new THREE.BoxGeometry(2.38, 14.5, 0.44)),
-    body: trackGeo(new THREE.BoxGeometry(2.86, 15.5, 2.72)),
-    roof: trackGeo(new THREE.BoxGeometry(2.5, 15.0, 0.22)),
-    hvac: trackGeo(new THREE.BoxGeometry(1.46, 2.35, 0.22)),
-    stripe: trackGeo(new THREE.BoxGeometry(2.91, 15.1, 0.34)),
-    windows: trackGeo(new THREE.BoxGeometry(2.9, 13.7, 0.9)),
-    noseCowling: trackGeo(new THREE.BoxGeometry(2.62, 0.56, 2.15)),
-    windshield: trackGeo(new THREE.BoxGeometry(2.28, 0.14, 1.08)),
-    destSign: trackGeo(new THREE.BoxGeometry(1.45, 0.1, 0.22)),
-    lamp: trackGeo(new THREE.BoxGeometry(0.46, 0.1, 0.16)),
-    gangway: trackGeo(new THREE.BoxGeometry(2.15, 1.15, 2.35)),
-    shadow: trackGeo(new THREE.PlaneGeometry(3.8, 16.4)),
-    beam: trackGeo(new THREE.ConeGeometry(4.2, 22, 14, 1, true)),
-  }
-}
-
-function createMetroCarMesh(
-  isLead: boolean,
-  isTail: boolean,
-  hasRearGangway: boolean,
-  geos: SharedTrainGeometries,
-  materials: {
-    body: THREE.Material
-    roof: THREE.Material
-    dark: THREE.Material
-    glass: THREE.Material
-    stripe: THREE.Material
-    headlight: THREE.Material
-    taillight: THREE.Material
-    destLed: THREE.Material
-    shadow: THREE.Material
-    beam: THREE.Material
-  },
-): { group: THREE.Group; beam?: THREE.Mesh } {
-  const car = new THREE.Group()
-  const place = (
-    geo: THREE.BufferGeometry,
-    mat: THREE.Material,
-    x: number,
-    y: number,
-    z: number,
-  ) => {
-    const mesh = new THREE.Mesh(geo, mat)
-    mesh.position.set(x, y, z)
-    car.add(mesh)
-    return mesh
-  }
-
-  // Soft contact shadow grounded right above the track bed
-  const shadow = place(geos.shadow, materials.shadow, 0, 0, 0.04)
-  shadow.renderOrder = 1
-
-  // Undercarriage, body, roof fairing, HVAC pods, livery stripe, and passenger windows
-  place(geos.bogie, materials.dark, 0, 0, 0.34)
-  place(geos.body, materials.body, 0, 0, 1.92)
-  place(geos.roof, materials.roof, 0, 0, 3.39)
-  place(geos.hvac, materials.dark, 0, 3.2, 3.57)
-  place(geos.hvac, materials.dark, 0, -3.2, 3.57)
-  place(geos.stripe, materials.stripe, 0, 0, 1.24)
-  place(geos.windows, materials.glass, 0, 0, 2.34)
-
-  if (hasRearGangway) {
-    place(geos.gangway, materials.dark, 0, -8.25, 1.88)
-  }
-
-  let beam: THREE.Mesh | undefined
-  if (isLead) {
-    const cowling = place(geos.noseCowling, materials.body, 0, 7.82, 1.72)
-    cowling.rotation.x = -0.09
-    const windshield = place(geos.windshield, materials.glass, 0, 8.06, 2.34)
-    windshield.rotation.x = -0.14
-    place(geos.destSign, materials.destLed, 0, 8.02, 3.02)
-    place(geos.lamp, materials.headlight, -0.82, 8.08, 1.08)
-    place(geos.lamp, materials.headlight, 0.82, 8.08, 1.08)
-
-    beam = new THREE.Mesh(geos.beam, materials.beam)
-    // ConeGeometry points +Y (tip) to -Y (base); rotate 180deg around Z so tip starts at headlights and flares forward (+Y)
-    beam.rotation.z = Math.PI
-    beam.scale.set(0.9, 1, 0.18)
-    beam.position.set(0, 19.0, 0.72)
-    beam.visible = false
-    car.add(beam)
-  }
-
-  if (isTail) {
-    const cowling = place(geos.noseCowling, materials.body, 0, -7.82, 1.72)
-    cowling.rotation.x = 0.09
-    const windshield = place(geos.windshield, materials.glass, 0, -8.06, 2.34)
-    windshield.rotation.x = 0.14
-    place(geos.lamp, materials.taillight, -0.82, -8.08, 1.08)
-    place(geos.lamp, materials.taillight, 0.82, -8.08, 1.08)
-  }
-
-  return { group: car, beam }
-}
-
 const LIGHTING_PRESETS: Record<
   RideLightingMode,
   {
@@ -226,16 +142,21 @@ const LIGHTING_PRESETS: Record<
     ballast: number
     sleeper: number
     rail: number
+    thirdRail: number
     viaduct: number
     parapet: number
     platform: number
     canopy: number
     pillar: number
+    windowColor: number
     windowEmissive: number
     windowEmissiveIntensity: number
     headlightIntensity: number
     taillightIntensity: number
+    destLedIntensity: number
     platformLampIntensity: number
+    haloOpacity: number
+    groundBeamOpacity: number
     beamOpacity: number
     shadowOpacity: number
   }
@@ -243,72 +164,93 @@ const LIGHTING_PRESETS: Record<
   day: {
     hemiSky: 0xeef6ff,
     hemiGround: 0x4b5c52,
-    hemiIntensity: 2.15,
+    hemiIntensity: 2.2,
     sunColor: 0xffffff,
-    sunIntensity: 2.25,
+    sunIntensity: 2.35,
     sunPos: [-35, -40, 68],
     ballast: 0x7b8489,
     sleeper: 0x5c554c,
-    rail: 0x4a5560,
+    rail: 0x525e6b,
+    thirdRail: 0x9aa4ae,
     viaduct: 0xc9cfd4,
     parapet: 0xdce1e6,
     platform: 0xe3e7ea,
     canopy: 0xf2f5f7,
     pillar: 0x9aa6b2,
+    windowColor: 0x152938,
     windowEmissive: 0x000000,
     windowEmissiveIntensity: 0,
-    headlightIntensity: 0.9,
-    taillightIntensity: 0.7,
+    headlightIntensity: 0.75,
+    taillightIntensity: 0.75,
+    destLedIntensity: 0.85,
     platformLampIntensity: 0.1,
+    haloOpacity: 0,
+    groundBeamOpacity: 0,
     beamOpacity: 0,
-    shadowOpacity: 0.34,
+    shadowOpacity: 0.36,
   },
   sunset: {
     hemiSky: 0xffcda3,
     hemiGround: 0x40354a,
-    hemiIntensity: 1.75,
+    hemiIntensity: 1.8,
     sunColor: 0xffab66,
-    sunIntensity: 2.15,
+    sunIntensity: 2.2,
     sunPos: [-65, -18, 26],
     ballast: 0x5d5a60,
     sleeper: 0x49403c,
     rail: 0x8e9aa6,
+    thirdRail: 0xa29d9a,
     viaduct: 0x9ea0a8,
     parapet: 0xb7b3b8,
     platform: 0xb8b8c0,
     canopy: 0xd2ccd0,
     pillar: 0x7b7e8a,
-    windowEmissive: 0xffcf87,
-    windowEmissiveIntensity: 0.28,
-    headlightIntensity: 1.5,
-    taillightIntensity: 1.25,
+    windowColor: 0x203547,
+    windowEmissive: 0xffcb78,
+    windowEmissiveIntensity: 0.34,
+    headlightIntensity: 1.75,
+    taillightIntensity: 1.35,
+    destLedIntensity: 1.15,
     platformLampIntensity: 0.85,
-    beamOpacity: 0.05,
-    shadowOpacity: 0.38,
+    haloOpacity: 0.45,
+    groundBeamOpacity: 0.15,
+    beamOpacity: 0.04,
+    shadowOpacity: 0.4,
   },
   night: {
     hemiSky: 0x6280ad,
     hemiGround: 0x18212b,
-    hemiIntensity: 1.25,
+    hemiIntensity: 1.28,
     sunColor: 0x9bbdff,
-    sunIntensity: 1.1,
+    sunIntensity: 1.12,
     sunPos: [-25, -35, 55],
     ballast: 0x26313a,
     sleeper: 0x1d242b,
     rail: 0xb7c6d4,
+    thirdRail: 0x8b98a6,
     viaduct: 0x36434f,
     parapet: 0x485866,
     platform: 0x283642,
     canopy: 0x1b2833,
     pillar: 0x3e4d5a,
-    windowEmissive: 0xffe2a8,
-    windowEmissiveIntensity: 0.55,
-    headlightIntensity: 2.3,
-    taillightIntensity: 1.7,
+    windowColor: 0x253b4d,
+    windowEmissive: 0xffdda0,
+    windowEmissiveIntensity: 0.78,
+    headlightIntensity: 2.6,
+    taillightIntensity: 1.8,
+    destLedIntensity: 1.45,
     platformLampIntensity: 1.4,
-    beamOpacity: 0.11,
-    shadowOpacity: 0.45,
+    haloOpacity: 0.92,
+    groundBeamOpacity: 0.42,
+    beamOpacity: 0.09,
+    shadowOpacity: 0.52,
   },
+}
+
+type LegSceneEntry = {
+  group: THREE.Group
+  anchor: MercatorCoordinate
+  metres: number
 }
 
 export function createRideMetroLayer(options: CreateRideMetroLayerOptions): CustomLayerInterface {
@@ -319,28 +261,8 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
   scene.add(worldGroup)
   worldGroup.add(trainRoot)
 
-  const geometries: THREE.BufferGeometry[] = []
-  const materials: THREE.Material[] = []
-  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
-    geometries.push(g)
-    return g
-  }
-  const trackMat = <T extends THREE.Material>(m: T): T => {
-    materials.push(m)
-    return m
-  }
-
-  const firstCoord = tracks.find((t) => t.coords.length > 0)?.coords[0] ?? [77.5946, 12.9716]
-  const anchorMercator = MercatorCoordinate.fromLngLat(firstCoord)
-  const anchorMetres = anchorMercator.meterInMercatorCoordinateUnits()
-
-  const toLocal = (lon: number, lat: number): LocalPoint => {
-    const m = MercatorCoordinate.fromLngLat([lon, lat])
-    return {
-      x: (m.x - anchorMercator.x) / anchorMetres,
-      y: (anchorMercator.y - m.y) / anchorMetres,
-    }
-  }
+  const tracker = createThreeResourceTracker()
+  const { trackGeo, trackMat, trackTex, disposeAll } = tracker
 
   const initialMode: RideLightingMode = isDark ? 'night' : 'day'
   const preset0 = LIGHTING_PRESETS[initialMode]
@@ -353,6 +275,13 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
   )
   const railMat = trackMat(
     new THREE.MeshStandardMaterial({ color: preset0.rail, metalness: 0.78, roughness: 0.28 }),
+  )
+  const thirdRailMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: preset0.thirdRail,
+      metalness: 0.55,
+      roughness: 0.42,
+    }),
   )
   const viaductMat = trackMat(
     new THREE.MeshStandardMaterial({ color: preset0.viaduct, roughness: 0.86 }),
@@ -390,56 +319,122 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
   const pierGeo = trackGeo(new THREE.BoxGeometry(2.05, 2.05, 4.35))
   const canopyPostGeo = trackGeo(new THREE.BoxGeometry(0.28, 0.28, 3.0))
 
-  const sleeperTransforms: { x: number; y: number; z: number; angle: number }[] = []
-  const pierTransforms: { x: number; y: number; z: number }[] = []
-  const canopyPostTransforms: { x: number; y: number; z: number; angle: number }[] = []
+  const legEntries: LegSceneEntry[] = []
+  const dummy = new THREE.Object3D()
 
+  // Build each corridor leg in its own leg-local Mercator anchor to avoid coordinate drift
+  // and float32 precision loss across long Metro lines.
   for (const track of tracks) {
     if (track.coords.length < 2) continue
-    const localPoints = track.coords.map(([lon, lat]) => toLocal(lon, lat))
+    const midCoord = track.coords[Math.floor(track.coords.length / 2)] ?? track.coords[0]!
+    const legAnchor = MercatorCoordinate.fromLngLat(midCoord)
+    const legMetres = legAnchor.meterInMercatorCoordinateUnits()
+    const toLegLocal = (lon: number, lat: number): LocalPoint => {
+      const m = MercatorCoordinate.fromLngLat([lon, lat])
+      return {
+        x: (m.x - legAnchor.x) / legMetres,
+        y: (legAnchor.y - m.y) / legMetres,
+      }
+    }
+
+    const legGroup = new THREE.Group()
+    const rawLocalPoints = track.coords.map(([lon, lat]) => toLegLocal(lon, lat))
+    // Extend track bed, rails, and sleepers 48m behind start & 24m past end along entry/exit tangents
+    // so trailing cars extrapolated at departure always sit on solid 3D rails rather than bare ground.
+    const startPt = rawLocalPoints[0]!
+    const startNext = rawLocalPoints[Math.min(rawLocalPoints.length - 1, 1)]!
+    const startDx = startNext.x - startPt.x
+    const startDy = startNext.y - startPt.y
+    const startLen = Math.hypot(startDx, startDy) || 1
+    const entryLeadPt: LocalPoint = {
+      x: startPt.x - (startDx / startLen) * 48,
+      y: startPt.y - (startDy / startLen) * 48,
+    }
+    const endPt = rawLocalPoints[rawLocalPoints.length - 1]!
+    const endPrev = rawLocalPoints[Math.max(0, rawLocalPoints.length - 2)]!
+    const endDx = endPt.x - endPrev.x
+    const endDy = endPt.y - endPrev.y
+    const endLen = Math.hypot(endDx, endDy) || 1
+    const exitTailPt: LocalPoint = {
+      x: endPt.x + (endDx / endLen) * 24,
+      y: endPt.y + (endDy / endLen) * 24,
+    }
+    const localPoints = [entryLeadPt, ...rawLocalPoints, exitTailPt]
+    const extendedCumDist = [
+      0,
+      ...track.cumDistMeters.map((d) => d + 48),
+      (track.cumDistMeters[track.cumDistMeters.length - 1] ?? 0) + 72,
+    ]
     const isElevated = track.grade === 'elevated'
     const baseZ = isElevated ? 4.5 : 0.18
 
     const bedGeo = buildRibbonGeometry(localPoints, 1.68, 0, baseZ + 0.04)
-    if (bedGeo) worldGroup.add(new THREE.Mesh(trackGeo(bedGeo), ballastMat))
+    if (bedGeo) legGroup.add(new THREE.Mesh(trackGeo(bedGeo), ballastMat))
 
     const leftRail = buildRibbonGeometry(localPoints, 0.085, -0.72, baseZ + 0.18)
-    if (leftRail) worldGroup.add(new THREE.Mesh(trackGeo(leftRail), railMat))
+    if (leftRail) legGroup.add(new THREE.Mesh(trackGeo(leftRail), railMat))
 
     const rightRail = buildRibbonGeometry(localPoints, 0.085, 0.72, baseZ + 0.18)
-    if (rightRail) worldGroup.add(new THREE.Mesh(trackGeo(rightRail), railMat))
+    if (rightRail) legGroup.add(new THREE.Mesh(trackGeo(rightRail), railMat))
 
-    // Collect sleeper positions for single InstancedMesh draw call
-    const sleeperSamples = sampleLocalPointsAlongTrack(localPoints, track.cumDistMeters, 1.9)
-    for (const s of sleeperSamples) {
-      sleeperTransforms.push({ x: s.x, y: s.y, z: baseZ + 0.09, angle: s.angle })
+    // 750V DC third-rail power conductor along the track side
+    const powerRail = buildRibbonGeometry(localPoints, 0.075, -1.16, baseZ + 0.25)
+    if (powerRail) legGroup.add(new THREE.Mesh(trackGeo(powerRail), thirdRailMat))
+
+    const sleeperSamples = sampleLocalPointsAlongTrack(localPoints, extendedCumDist, 1.9)
+    if (sleeperSamples.length > 0) {
+      const sleeperInst = new THREE.InstancedMesh(sleeperGeo, sleeperMat, sleeperSamples.length)
+      for (let i = 0; i < sleeperSamples.length; i++) {
+        const s = sleeperSamples[i]!
+        dummy.position.set(s.x, s.y, baseZ + 0.09)
+        dummy.rotation.set(0, 0, s.angle)
+        dummy.updateMatrix()
+        sleeperInst.setMatrixAt(i, dummy.matrix)
+      }
+      sleeperInst.instanceMatrix.needsUpdate = true
+      sleeperInst.computeBoundingSphere()
+      legGroup.add(sleeperInst)
     }
 
     if (isElevated) {
       const deckGeo = buildRibbonGeometry(localPoints, 2.25, 0, baseZ - 0.24)
-      if (deckGeo) worldGroup.add(new THREE.Mesh(trackGeo(deckGeo), viaductMat))
+      if (deckGeo) legGroup.add(new THREE.Mesh(trackGeo(deckGeo), viaductMat))
 
       const leftParapet = buildRibbonGeometry(localPoints, 0.16, -2.18, baseZ + 0.36)
-      if (leftParapet) worldGroup.add(new THREE.Mesh(trackGeo(leftParapet), parapetMat))
+      if (leftParapet) legGroup.add(new THREE.Mesh(trackGeo(leftParapet), parapetMat))
 
       const rightParapet = buildRibbonGeometry(localPoints, 0.16, 2.18, baseZ + 0.36)
-      if (rightParapet) worldGroup.add(new THREE.Mesh(trackGeo(rightParapet), parapetMat))
+      if (rightParapet) legGroup.add(new THREE.Mesh(trackGeo(rightParapet), parapetMat))
 
+      const pierPositions: LocalPoint[] = []
       let nextPierDist = 36
-      for (let i = 1; i < track.cumDistMeters.length; i++) {
-        if (track.cumDistMeters[i]! >= nextPierDist) {
-          const pt = localPoints[i]!
-          pierTransforms.push({ x: pt.x, y: pt.y, z: baseZ * 0.5 })
-          nextPierDist = track.cumDistMeters[i]! + 58
+      for (let i = 1; i < extendedCumDist.length; i++) {
+        if (extendedCumDist[i]! >= nextPierDist) {
+          pierPositions.push(localPoints[i]!)
+          nextPierDist = extendedCumDist[i]! + 58
         }
+      }
+      if (pierPositions.length > 0) {
+        const pierInst = new THREE.InstancedMesh(pierGeo, viaductMat, pierPositions.length)
+        for (let i = 0; i < pierPositions.length; i++) {
+          const p = pierPositions[i]!
+          dummy.position.set(p.x, p.y, baseZ * 0.5)
+          dummy.rotation.set(0, 0, 0)
+          dummy.updateMatrix()
+          pierInst.setMatrixAt(i, dummy.matrix)
+        }
+        pierInst.instanceMatrix.needsUpdate = true
+        pierInst.computeBoundingSphere()
+        legGroup.add(pierInst)
       }
     }
 
-    const lineColor = linesById.get(track.lineId)?.color ?? track.color ?? '#168567'
+    const lineColor = resolveLineColor(track.lineId, linesById, track.color)
     const edgeMat = trackMat(new THREE.MeshStandardMaterial({ color: lineColor, roughness: 0.55 }))
+    const canopyPosts: { x: number; y: number; z: number; angle: number }[] = []
 
     for (const st of track.stationCoords) {
-      const pt = toLocal(st.lon, st.lat)
+      const pt = toLegLocal(st.lon, st.lat)
       const rad = -(st.bearing * Math.PI) / 180
       const stationGroup = new THREE.Group()
       stationGroup.position.set(pt.x, pt.y, baseZ)
@@ -461,13 +456,13 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       lampStrip.position.set(3.2, 0, 3.94)
       stationGroup.add(lampStrip)
 
-      worldGroup.add(stationGroup)
+      legGroup.add(stationGroup)
 
       const cos = Math.cos(rad)
       const sin = Math.sin(rad)
       for (const localY of [-18, 0, 18]) {
         const lx = 5.2
-        canopyPostTransforms.push({
+        canopyPosts.push({
           x: pt.x + lx * cos - localY * sin,
           y: pt.y + lx * sin + localY * cos,
           z: baseZ + 2.55,
@@ -475,98 +470,82 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         })
       }
     }
-  }
 
-  const dummy = new THREE.Object3D()
-  if (sleeperTransforms.length > 0) {
-    const sleeperInst = new THREE.InstancedMesh(sleeperGeo, sleeperMat, sleeperTransforms.length)
-    for (let i = 0; i < sleeperTransforms.length; i++) {
-      const s = sleeperTransforms[i]!
-      dummy.position.set(s.x, s.y, s.z)
-      dummy.rotation.set(0, 0, s.angle)
-      dummy.updateMatrix()
-      sleeperInst.setMatrixAt(i, dummy.matrix)
+    if (canopyPosts.length > 0) {
+      const postInst = new THREE.InstancedMesh(canopyPostGeo, pillarMat, canopyPosts.length)
+      for (let i = 0; i < canopyPosts.length; i++) {
+        const c = canopyPosts[i]!
+        dummy.position.set(c.x, c.y, c.z)
+        dummy.rotation.set(0, 0, c.angle)
+        dummy.updateMatrix()
+        postInst.setMatrixAt(i, dummy.matrix)
+      }
+      postInst.instanceMatrix.needsUpdate = true
+      postInst.computeBoundingSphere()
+      legGroup.add(postInst)
     }
-    sleeperInst.instanceMatrix.needsUpdate = true
-    sleeperInst.computeBoundingSphere()
-    worldGroup.add(sleeperInst)
-  }
 
-  if (pierTransforms.length > 0) {
-    const pierInst = new THREE.InstancedMesh(pierGeo, viaductMat, pierTransforms.length)
-    for (let i = 0; i < pierTransforms.length; i++) {
-      const p = pierTransforms[i]!
-      dummy.position.set(p.x, p.y, p.z)
-      dummy.rotation.set(0, 0, 0)
-      dummy.updateMatrix()
-      pierInst.setMatrixAt(i, dummy.matrix)
-    }
-    pierInst.instanceMatrix.needsUpdate = true
-    pierInst.computeBoundingSphere()
-    worldGroup.add(pierInst)
-  }
-
-  if (canopyPostTransforms.length > 0) {
-    const postInst = new THREE.InstancedMesh(
-      canopyPostGeo,
-      pillarMat,
-      canopyPostTransforms.length,
-    )
-    for (let i = 0; i < canopyPostTransforms.length; i++) {
-      const c = canopyPostTransforms[i]!
-      dummy.position.set(c.x, c.y, c.z)
-      dummy.rotation.set(0, 0, c.angle)
-      dummy.updateMatrix()
-      postInst.setMatrixAt(i, dummy.matrix)
-    }
-    postInst.instanceMatrix.needsUpdate = true
-    postInst.computeBoundingSphere()
-    worldGroup.add(postInst)
+    worldGroup.add(legGroup)
+    legEntries.push({ group: legGroup, anchor: legAnchor, metres: legMetres })
   }
 
   // 3-car articulated Namma Metro train consist
-  const initialLineColor =
-    linesById.get(tracks[0]?.lineId ?? '')?.color ?? tracks[0]?.color ?? '#168567'
+  const initialLineColor = resolveLineColor(tracks[0]?.lineId, linesById, tracks[0]?.color)
+  const destLedTexture = trackTex(createDestinationLedTexture('NAMMA METRO'))
+  const contactShadowTexture = trackTex(createContactShadowTexture())
+  const groundBeamTexture = trackTex(createGroundBeamTexture())
+  const haloTexture = trackTex(createHeadlightHaloTexture())
+
   const stripeMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: initialLineColor,
-      roughness: 0.44,
-      metalness: 0.16,
+      roughness: 0.42,
+      metalness: 0.14,
+      vertexColors: true,
+      side: THREE.DoubleSide,
     }),
   )
   const glassMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: '#1b313e',
-      roughness: 0.16,
-      metalness: 0.38,
+      color: preset0.windowColor,
+      roughness: 0.15,
+      metalness: 0.24,
       emissive: preset0.windowEmissive,
       emissiveIntensity: preset0.windowEmissiveIntensity,
+      vertexColors: true,
+      side: THREE.DoubleSide,
     }),
   )
   const headlightMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: '#fff8db',
-      emissive: '#ffe082',
+      emissive: '#ffe498',
       emissiveIntensity: preset0.headlightIntensity,
+      side: THREE.DoubleSide,
     }),
   )
   const taillightMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: '#ff5252',
-      emissive: '#d62828',
+      color: '#ff4d4d',
+      emissive: '#d92128',
       emissiveIntensity: preset0.taillightIntensity,
+      side: THREE.DoubleSide,
     }),
   )
   const destLedMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: '#ffa726',
-      emissive: '#ff9100',
-      emissiveIntensity: 0.9,
+      map: destLedTexture,
+      emissiveMap: destLedTexture,
+      color: '#ffffff',
+      emissive: '#ffaa33',
+      emissiveIntensity: preset0.destLedIntensity,
+      roughness: 0.3,
+      side: THREE.DoubleSide,
     }),
   )
   const shadowMat = trackMat(
     new THREE.MeshBasicMaterial({
-      color: '#071018',
+      map: contactShadowTexture,
       transparent: true,
       opacity: preset0.shadowOpacity,
       depthWrite: false,
@@ -574,44 +553,96 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       polygonOffsetFactor: -1,
     }),
   )
-  const beamMat = trackMat(
+  const beamConeMat = trackMat(
     new THREE.MeshBasicMaterial({
-      color: '#fff1b8',
+      color: '#fff2be',
       transparent: true,
       opacity: preset0.beamOpacity,
       depthWrite: false,
       side: THREE.DoubleSide,
     }),
   )
+  const groundBeamMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: groundBeamTexture,
+      color: '#ffe9b0',
+      transparent: true,
+      opacity: preset0.groundBeamOpacity,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    }),
+  )
+  const haloMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: haloTexture,
+      transparent: true,
+      opacity: preset0.haloOpacity,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  )
 
   const trainMaterials = {
     body: trackMat(
-      new THREE.MeshStandardMaterial({ color: '#e9eef3', roughness: 0.32, metalness: 0.48 }),
+      new THREE.MeshStandardMaterial({
+        color: '#f2f5f8',
+        roughness: 0.34,
+        metalness: 0.22,
+        vertexColors: true,
+        side: THREE.DoubleSide,
+      }),
     ),
     roof: trackMat(
-      new THREE.MeshStandardMaterial({ color: '#ccd5de', roughness: 0.5, metalness: 0.28 }),
+      new THREE.MeshStandardMaterial({
+        color: '#dce3e9',
+        roughness: 0.44,
+        metalness: 0.26,
+        vertexColors: true,
+        side: THREE.DoubleSide,
+      }),
     ),
-    dark: trackMat(new THREE.MeshStandardMaterial({ color: '#1b2730', roughness: 0.78 })),
-    glass: glassMat,
+    metal: trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#93a4b4',
+        roughness: 0.38,
+        metalness: 0.62,
+        vertexColors: true,
+        side: THREE.DoubleSide,
+      }),
+    ),
+    dark: trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#19242e',
+        roughness: 0.78,
+        metalness: 0.14,
+        vertexColors: true,
+        side: THREE.DoubleSide,
+      }),
+    ),
     stripe: stripeMat,
+    glass: glassMat,
     headlight: headlightMat,
     taillight: taillightMat,
     destLed: destLedMat,
+    collector: trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#d88424',
+        roughness: 0.48,
+        metalness: 0.2,
+        vertexColors: true,
+        side: THREE.DoubleSide,
+      }),
+    ),
     shadow: shadowMat,
-    beam: beamMat,
+    beamCone: beamConeMat,
+    groundBeam: groundBeamMat,
+    halo: haloMat,
   }
 
-  const sharedGeos = createSharedTrainGeometries(trackGeo)
-  const builtCars = [
-    createMetroCarMesh(true, false, true, sharedGeos, trainMaterials),
-    createMetroCarMesh(false, false, true, sharedGeos, trainMaterials),
-    createMetroCarMesh(false, true, false, sharedGeos, trainMaterials),
-  ]
-  const carGroups = builtCars.map((c) => {
-    trainRoot.add(c.group)
-    return c.group
-  })
-  const headlightBeam = builtCars[0]?.beam
+  const consist = createMetroConsist(tracker, trainMaterials, destLedTexture)
+  for (const group of consist.carGroups) trainRoot.add(group)
 
   const hemiLight = new THREE.HemisphereLight(
     preset0.hemiSky,
@@ -634,28 +665,34 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     ballastMat.color.setHex(p.ballast)
     sleeperMat.color.setHex(p.sleeper)
     railMat.color.setHex(p.rail)
+    thirdRailMat.color.setHex(p.thirdRail)
     viaductMat.color.setHex(p.viaduct)
     parapetMat.color.setHex(p.parapet)
     platformMat.color.setHex(p.platform)
     canopyMat.color.setHex(p.canopy)
     pillarMat.color.setHex(p.pillar)
+    glassMat.color.setHex(p.windowColor)
     glassMat.emissive.setHex(p.windowEmissive)
     glassMat.emissiveIntensity = p.windowEmissiveIntensity
     headlightMat.emissiveIntensity = p.headlightIntensity
     taillightMat.emissiveIntensity = p.taillightIntensity
+    destLedMat.emissiveIntensity = p.destLedIntensity
     platformLampMat.emissiveIntensity = p.platformLampIntensity
     shadowMat.opacity = p.shadowOpacity
-    beamMat.opacity = p.beamOpacity
-    if (headlightBeam) headlightBeam.visible = p.beamOpacity > 0
+    beamConeMat.opacity = p.beamOpacity
+    groundBeamMat.opacity = p.groundBeamOpacity
+    haloMat.opacity = p.haloOpacity
+
+    consist.headlightBeam.visible = p.beamOpacity > 0
+    consist.groundBeam.visible = p.groundBeamOpacity > 0
+    for (const halo of consist.haloPlanes) halo.visible = p.haloOpacity > 0
   }
 
+  applyLightingMode(initialMode)
+
   const camera = new THREE.Camera()
-  const translate = new THREE.Matrix4().makeTranslation(
-    anchorMercator.x,
-    anchorMercator.y,
-    anchorMercator.z,
-  )
-  const scale = new THREE.Matrix4().makeScale(anchorMetres, -anchorMetres, anchorMetres)
+  const translate = new THREE.Matrix4()
+  const scale = new THREE.Matrix4()
   let renderer: THREE.WebGLRenderer | undefined
   let lastLineId = tracks[0]?.lineId ?? ''
   let lastLightingMode: RideLightingMode = initialMode
@@ -667,15 +704,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     renderingMode: '3d',
     onAdd(map, gl) {
       try {
-        const flip = gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL)
-        const alpha = gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL)
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
-        renderer = new THREE.WebGLRenderer({ canvas: map.getCanvas(), context: gl })
-        renderer.autoClear = false
-        renderer.outputColorSpace = THREE.SRGBColorSpace
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, flip)
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, alpha)
+        renderer = createMapLibreThreeRenderer(map, gl)
       } catch (error) {
         console.warn('The 3D Metro environment could not be initialized:', error)
         onInitError?.(error)
@@ -692,40 +721,68 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         applyLightingMode(lightingMode)
       }
 
-      if (state.activeLineId && state.activeLineId !== lastLineId) {
-        lastLineId = state.activeLineId
-        const nextColor = linesById.get(state.activeLineId)?.color
-        if (nextColor) stripeMat.color.set(nextColor)
+      const activeLineId = state.activeLineId ?? state.cars[0]?.lineId
+      if (activeLineId && activeLineId !== lastLineId) {
+        lastLineId = activeLineId
+        stripeMat.color.set(resolveLineColor(activeLineId, linesById))
+      }
+
+      if (state.destinationLabel) {
+        consist.updateDestinationText(state.destinationLabel)
       }
 
       const activeTrack = tracks[state.activeLegIndex]
       const targetBaseZ = activeTrack?.grade === 'elevated' ? 4.68 : 0.36
       smoothedBaseZ += (targetBaseZ - smoothedBaseZ) * 0.14
 
+      // Use lead car as floating Mercator origin so train + camera stay near (0,0,0)
+      // with full float32 precision and zero drift across long corridors.
+      const leadCar = state.cars[0]!
+      const frameOrigin = MercatorCoordinate.fromLngLat([leadCar.lon, leadCar.lat])
+      const frameMetres = frameOrigin.meterInMercatorCoordinateUnits()
+
+      for (const leg of legEntries) {
+        leg.group.position.set(
+          (leg.anchor.x - frameOrigin.x) / frameMetres,
+          (frameOrigin.y - leg.anchor.y) / frameMetres,
+          0,
+        )
+        leg.group.scale.setScalar(leg.metres / frameMetres)
+      }
+
       if (state.camera === 'map') {
         trainRoot.visible = false
       } else {
         trainRoot.visible = true
-        for (let i = 0; i < carGroups.length; i++) {
+        for (let i = 0; i < consist.carGroups.length; i++) {
           const carPose = state.cars[i] ?? state.cars[state.cars.length - 1]!
-          const carMesh = carGroups[i]!
-          const pt = toLocal(carPose.lon, carPose.lat)
-          carMesh.position.set(pt.x, pt.y, smoothedBaseZ)
+          const carMerc = MercatorCoordinate.fromLngLat([carPose.lon, carPose.lat])
+          const carMetres = carMerc.meterInMercatorCoordinateUnits()
+          const carScale = carMetres / frameMetres
+          const carMesh = consist.carGroups[i]!
+          carMesh.position.set(
+            (carMerc.x - frameOrigin.x) / frameMetres,
+            (frameOrigin.y - carMerc.y) / frameMetres,
+            smoothedBaseZ * carScale,
+          )
+          carMesh.scale.setScalar(carScale)
           carMesh.rotation.z = -(carPose.bearing * Math.PI) / 180
         }
       }
 
+      translate.makeTranslation(frameOrigin.x, frameOrigin.y, frameOrigin.z)
+      scale.makeScale(frameMetres, -frameMetres, frameMetres)
       camera.projectionMatrix
         .fromArray(args.defaultProjectionData.mainMatrix)
         .multiply(translate)
         .multiply(scale)
+
       renderer.resetState()
       renderer.clearDepth()
       renderer.render(scene, camera)
     },
     onRemove() {
-      for (const geometry of geometries) geometry.dispose()
-      for (const material of materials) material.dispose()
+      disposeAll()
       renderer?.dispose()
       renderer = undefined
     },

@@ -1,5 +1,6 @@
 import { decodePolyline } from '../../core/polyline.ts'
 import {
+  advanceGeoPosition,
   geoBearingBetween,
   geoDistanceMeters,
   type JourneyTrackingState,
@@ -163,6 +164,7 @@ export function sampleTrackPolyline(
   coords: readonly [number, number][],
   cumDist: readonly number[],
   distanceMeters: number,
+  options?: { allowExtrapolation?: boolean },
 ): { lat: number; lon: number; bearing: number; clampedMeters: number } {
   if (coords.length === 0) {
     return { lat: 0, lon: 0, bearing: 0, clampedMeters: 0 }
@@ -182,6 +184,40 @@ export function sampleTrackPolyline(
       bearing: geoBearingBetween({ lat: first[1], lon: first[0] }, { lat: last[1], lon: last[0] }),
       clampedMeters: 0,
     }
+  }
+
+  if (options?.allowExtrapolation && distanceMeters < 0) {
+    const start = { lat: coords[0]![1], lon: coords[0]![0] }
+    const ahead = interpolateCoordAtDistance(coords, cumDist, Math.min(total, 12))
+    let entryBearing = 0
+    if (geoDistanceMeters(start, ahead) > 0.2) {
+      entryBearing = geoBearingBetween(start, ahead)
+    } else {
+      const b = coords[1]!
+      entryBearing = geoBearingBetween(start, { lat: b[1], lon: b[0] })
+    }
+    const pos = advanceGeoPosition(
+      start.lat,
+      start.lon,
+      (entryBearing + 180) % 360,
+      Math.abs(distanceMeters),
+    )
+    return { lat: pos.lat, lon: pos.lon, bearing: entryBearing, clampedMeters: 0 }
+  }
+
+  if (options?.allowExtrapolation && distanceMeters > total) {
+    const endCoord = coords[coords.length - 1]!
+    const end = { lat: endCoord[1], lon: endCoord[0] }
+    const back = interpolateCoordAtDistance(coords, cumDist, Math.max(0, total - 12))
+    let exitBearing = 0
+    if (geoDistanceMeters(back, end) > 0.2) {
+      exitBearing = geoBearingBetween(back, end)
+    } else {
+      const a = coords[coords.length - 2]!
+      exitBearing = geoBearingBetween({ lat: a[1], lon: a[0] }, end)
+    }
+    const pos = advanceGeoPosition(end.lat, end.lon, exitBearing, distanceMeters - total)
+    return { lat: pos.lat, lon: pos.lon, bearing: exitBearing, clampedMeters: total }
   }
 
   const center = interpolateCoordAtDistance(coords, cumDist, clamped)
@@ -967,8 +1003,10 @@ export function createMetroPositionEstimator(params: {
     }
     const cars: { lat: number; lon: number; bearing: number; lineId: string }[] = []
     for (let i = 0; i < carCount; i++) {
-      const dist = Math.max(0, state.activeLegDistanceMeters - i * carSpacingMeters)
-      const sampled = sampleTrackPolyline(track.coords, track.cumDistMeters, dist)
+      const dist = state.activeLegDistanceMeters - i * carSpacingMeters
+      const sampled = sampleTrackPolyline(track.coords, track.cumDistMeters, dist, {
+        allowExtrapolation: true,
+      })
       cars.push({
         lat: sampled.lat,
         lon: sampled.lon,

@@ -16,8 +16,14 @@ export const RIDE_CAMERA_ORDER: readonly RideCamera[] = [
   'map',
 ]
 
+export const METRO_RIDE_CAMERA_ORDER: readonly RideCamera[] = ['chase', 'front', 'orbit']
+
 export function isRideCamera(value: string): value is RideCamera {
   return (RIDE_CAMERA_ORDER as readonly string[]).includes(value)
+}
+
+export function isMetroRideCamera(value: string): value is 'chase' | 'front' | 'orbit' {
+  return value === 'chase' || value === 'front' || value === 'orbit'
 }
 
 export type JourneyViewMode = 'FOLLOW' | 'RIDE_3D'
@@ -181,6 +187,7 @@ function solveLookAtCamera(params: {
 export function computeRideCameraTarget(params: {
   point: { lat: number; lon: number; bearing?: number }
   camera?: RideCamera
+  mode?: TransportMode
   currentBearing: number
   orbitOffset: number
   orbitSpinDegrees: number
@@ -202,6 +209,7 @@ export function computeRideCameraTarget(params: {
   const {
     point,
     camera,
+    mode = 'bmtc',
     currentBearing,
     orbitOffset,
     orbitSpinDegrees,
@@ -246,26 +254,31 @@ export function computeRideCameraTarget(params: {
   }
 
   if (camera === 'front') {
-    // Positioned at the lead cab nose/roofline so the tracks rush forward with zero car clipping.
-    const yawClamped = clampNumber(lookYaw, -38, 38)
+    // Positioned ahead of the lead cab nose/windshield so the tracks rush forward with zero car clipping.
+    const yawClamped = clampNumber(lookYaw, mode === 'metro' ? -35 : -38, mode === 'metro' ? 35 : 38)
     const pitchOffset = clampNumber(lookPitch, -10, 12)
-    const eyeGeo = advanceGeoPosition(point.lat, point.lon, heading, cabForwardMeters)
+    const forwardDist = mode === 'metro' ? Math.max(9.0, cabForwardMeters) : cabForwardMeters
+    const eyeGeo = advanceGeoPosition(point.lat, point.lon, heading, forwardDist)
     const aimGeo = advanceGeoPosition(
       eyeGeo.lat,
       eyeGeo.lon,
       heading + yawClamped,
-      74,
+      mode === 'metro' ? 76 : 74,
     )
     const swayZ =
       isMoving && !reducedMotion ? 0.015 * Math.sin(travelDistanceMeters * 0.22) : 0
     return solveLookAtCamera({
-      eye: { lat: eyeGeo.lat, lon: eyeGeo.lon, alt: baseElevationMeters + 3.15 + swayZ },
+      eye: {
+        lat: eyeGeo.lat,
+        lon: eyeGeo.lon,
+        alt: baseElevationMeters + (mode === 'metro' ? 2.95 : 3.15) + swayZ,
+      },
       aim: {
         lat: aimGeo.lat,
         lon: aimGeo.lon,
         alt: Math.max(baseElevationMeters + 0.35, baseElevationMeters + 1.05 + pitchOffset * 0.35),
       },
-      fov: 55,
+      fov: mode === 'metro' ? 54 : 55,
       viewportHeight,
       maxZoom: 21.3,
       maxPitch: 84.5,
@@ -316,6 +329,19 @@ export function computeRideCameraTarget(params: {
   }
 
   if (camera === 'chase') {
+    if (mode === 'metro') {
+      // Elevated rear three-quarter view keeping the 50m consist prominent and above the bottom HUD.
+      const chaseCenterOffset = consistMidOffsetMeters * 1.05
+      const midGeo = advanceGeoPosition(point.lat, point.lon, heading, chaseCenterOffset)
+      return {
+        center: [midGeo.lon, midGeo.lat],
+        zoom: 19.35,
+        bearing: shortestAngleDelta(heading + 28 + lookYaw),
+        pitch: clampNumber(65 + lookPitch, 28, 78),
+        fov: 45,
+        elevation: baseElevationMeters + 1.25,
+      }
+    }
     const midGeo = advanceGeoPosition(point.lat, point.lon, heading, consistMidOffsetMeters * 0.3)
     return {
       center: [midGeo.lon, midGeo.lat],
@@ -353,6 +379,16 @@ export function computeRideCameraTarget(params: {
 
   // 'orbit'
   const midGeo = advanceGeoPosition(point.lat, point.lon, heading, consistMidOffsetMeters)
+  if (mode === 'metro') {
+    return {
+      center: [midGeo.lon, midGeo.lat],
+      zoom: orbitZoom !== undefined ? clampNumber(orbitZoom, 16.8, 20.6) : 19.25,
+      bearing: shortestAngleDelta(heading + orbitOffset + orbitSpinDegrees),
+      pitch: orbitPitch !== undefined ? clampNumber(orbitPitch, 20, 78) : 62,
+      fov: 45,
+      elevation: baseElevationMeters + 1.4,
+    }
+  }
   return {
     center: [midGeo.lon, midGeo.lat],
     zoom: orbitZoom !== undefined ? clampNumber(orbitZoom, 17.2, 20.8) : 19.2,

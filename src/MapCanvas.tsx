@@ -67,6 +67,7 @@ type MetroMapProps = {
         cars: { lat: number; lon: number; bearing: number; lineId: string }[]
       }
     | undefined
+  onTrackingTelemetry?: (state: MetroTrackingState) => void
   onRideWebGLUnavailable?: () => void
   onSelectLine: (lineId: string) => void
   onSelectStation: (stationId: string) => void
@@ -338,6 +339,7 @@ export function MapCanvas({
     onSelectLine: metro?.onSelectLine,
     onSelectStation: metro?.onSelectStation,
     onSelectTrain: metro?.onSelectTrain,
+    onTrackingTelemetry: metro?.onTrackingTelemetry,
     onRideWebGLUnavailable: metro?.onRideWebGLUnavailable,
   })
   const metroLiveRef = useRef(metro?.getLiveTracking)
@@ -361,6 +363,7 @@ export function MapCanvas({
   const orbitZoomRef = useRef<number | undefined>(undefined)
   const orbitPitchRef = useRef<number | undefined>(undefined)
   const orbitSpinRef = useRef(0)
+  const orbitInteractionUntilRef = useRef(0)
   const lookYawRef = useRef(0)
   const lookPitchRef = useRef(0)
   const lastRideHeading = useRef(0)
@@ -402,6 +405,7 @@ export function MapCanvas({
     onSelectLine: metro?.onSelectLine,
     onSelectStation: metro?.onSelectStation,
     onSelectTrain: metro?.onSelectTrain,
+    onTrackingTelemetry: metro?.onTrackingTelemetry,
     onRideWebGLUnavailable: metro?.onRideWebGLUnavailable,
   }
   metroLiveRef.current = metro?.getLiveTracking
@@ -849,10 +853,12 @@ export function MapCanvas({
       wasRiding.current = false
       orbitZoomRef.current = undefined
       orbitPitchRef.current = undefined
+      orbitInteractionUntilRef.current = 0
       lookYawRef.current = 0
       lookPitchRef.current = 0
       smoothedCameraRef.current = undefined
       smoothedBusPoseRef.current = undefined
+      smoothedMetroElevRef.current = 0
       cameraKey.current = ''
       map.setMaxZoom(18)
       map.setMaxPitch(60)
@@ -1151,6 +1157,8 @@ export function MapCanvas({
 
     let cancelled = false
     const linesById = new Map(metro.lines.map((item) => [item.id, item]))
+    const stationsById = new Map(metro.stations.map((item) => [item.id, item]))
+    const selectedJourney = metro.selectedJourney
     if (map.getLayer('metro-ride-3d')) {
       setRideLayerState('ready')
     } else {
@@ -1175,12 +1183,17 @@ export function MapCanvas({
                 const currentRide = metroRideRef.current
                 const live = metroLiveRef.current?.()
                 if (!currentRide || !live) return undefined
+                const activeLeg = selectedJourney?.legs[live.state.activeLegIndex]
+                const legDestName = activeLeg
+                  ? stationsById.get(activeLeg.alightStationId)?.name
+                  : undefined
                 return {
                   camera: currentRide.camera,
                   cars: live.cars,
                   activeLineId: live.state.activeLineId,
                   activeLegIndex: live.state.activeLegIndex,
                   lighting: currentRide.lighting,
+                  destinationLabel: legDestName ?? 'NAMMA METRO',
                 }
               },
               onInitError: () => {
@@ -1251,13 +1264,20 @@ export function MapCanvas({
       activePointers.current.add(event.pointerId)
       pointerDown.current = true
       dragPrevRef.current = { x: event.clientX, y: event.clientY }
+      if (currentRideCam() === 'orbit') {
+        orbitInteractionUntilRef.current = performance.now() + 1400
+      }
       if (!currentRideCam()) followPausedByPan = true
     }
 
     const onPointerMove = (event: PointerEvent) => {
       if (!pointerDown.current || !dragPrevRef.current) return
       const cam = currentRideCam()
-      if (!cam || cam === 'orbit' || cam === 'map') return
+      if (cam === 'orbit') {
+        orbitInteractionUntilRef.current = performance.now() + 1400
+        return
+      }
+      if (!cam || cam === 'map') return
       const dx = event.clientX - dragPrevRef.current.x
       const dy = event.clientY - dragPrevRef.current.y
       dragPrevRef.current = { x: event.clientX, y: event.clientY }
@@ -1276,13 +1296,20 @@ export function MapCanvas({
         )
         orbitZoomRef.current = map.getZoom()
         orbitPitchRef.current = map.getPitch()
+        orbitInteractionUntilRef.current = performance.now() + 1400
       }
     }
 
-    const onWheel = () => {
+    const onWheel = (event: WheelEvent) => {
       if (currentRideCam() === 'orbit') {
-        orbitZoomRef.current = map.getZoom()
-        orbitPitchRef.current = map.getPitch()
+        event.preventDefault()
+        event.stopPropagation()
+        const minZoom = modeRef.current === 'metro' ? 16.8 : 17.2
+        const maxZoom = modeRef.current === 'metro' ? 20.6 : 20.8
+        const baseZoom = orbitZoomRef.current ?? map.getZoom()
+        const delta = Math.sign(event.deltaY) * Math.min(0.65, Math.abs(event.deltaY) * 0.0028)
+        orbitZoomRef.current = Math.max(minZoom, Math.min(maxZoom, baseZoom - delta))
+        orbitInteractionUntilRef.current = performance.now() + 1500
       }
     }
 
@@ -1292,11 +1319,12 @@ export function MapCanvas({
       orbitOffset.current = 0
       orbitZoomRef.current = undefined
       orbitPitchRef.current = undefined
+      orbitInteractionUntilRef.current = 0
       followPausedByPan = false
     }
 
     canvas.addEventListener('pointerdown', onPointerDown)
-    canvas.addEventListener('wheel', onWheel, { passive: true })
+    canvas.addEventListener('wheel', onWheel, { passive: false })
     canvas.addEventListener('dblclick', onDblClick)
     window.addEventListener('pointermove', onPointerMove)
     window.addEventListener('pointerup', onPointerUp)
@@ -1305,6 +1333,8 @@ export function MapCanvas({
     let frame = 0
     let prevNow = performance.now()
     let prevPosKey = ''
+    let lastTelemetryMs = 0
+    let lastMilestoneKey = ''
 
     const tick = (now: number) => {
       frame = requestAnimationFrame(tick)
@@ -1331,6 +1361,17 @@ export function MapCanvas({
         camera = metroRideRef.current?.camera
         windowSide = metroRideRef.current?.windowSide ?? 'right'
 
+        // Keep React HUD telemetry decoupled from 60fps animation: emit ~1Hz or on station/status changes
+        const milestoneKey = `${live.state.status}:${live.state.currentStationId ?? ''}:${live.state.nextStationId ?? ''}:${live.state.activeLegIndex}`
+        if (
+          metroCallbacksRef.current.onTrackingTelemetry &&
+          (milestoneKey !== lastMilestoneKey || now - lastTelemetryMs >= 1000)
+        ) {
+          lastMilestoneKey = milestoneKey
+          lastTelemetryMs = now
+          metroCallbacksRef.current.onTrackingTelemetry(live.state)
+        }
+
         // Keep 2D train marker fresh in 2D Follow and in geographical Map camera mode
         const show2dMarker = !camera || camera === 'map'
         if (show2dMarker && now - last2dMarkerUpdate >= 60) {
@@ -1348,6 +1389,8 @@ export function MapCanvas({
         const targetElev = tracks[live.state.activeLegIndex]?.grade === 'elevated' ? 4.68 : 0.36
         smoothedMetroElevRef.current = dampScalar(smoothedMetroElevRef.current, targetElev, 6, dtSec)
         baseElev = smoothedMetroElevRef.current
+        consistMidOffset = -16.5
+        cabForward = 9.0
         travelDistance = live.state.activeLegDistanceMeters
         isMoving = live.state.status === 'IN_PROGRESS'
         nextKey = `metro:${metroJourneyId}:${camera ?? 'follow'}`
@@ -1414,7 +1457,7 @@ export function MapCanvas({
       if (!camera && followPausedByPan) return
 
       lastRideHeading.current = point.bearing ?? map.getBearing()
-      if (camera === 'orbit' && !reducedMotion) {
+      if (camera === 'orbit' && !reducedMotion && now >= orbitInteractionUntilRef.current) {
         orbitSpinRef.current = (orbitSpinRef.current + dtSec * 10) % 360
       }
 
@@ -1441,6 +1484,7 @@ export function MapCanvas({
       const target = computeRideCameraTarget({
         point,
         camera,
+        mode,
         currentBearing: map.getBearing(),
         orbitOffset: orbitOffset.current,
         orbitSpinDegrees: orbitSpinRef.current,
@@ -1602,15 +1646,15 @@ export function MapCanvas({
   useEffect(() => {
     const map = mapRef.current
     if (!ready || !map || loadedMapRef.current !== map || mode !== 'metro' || !metro) return
-    const linesById = new Map(metro.lines.map((item) => [item.id, item]))
-    updateMetroLayerData(map, {
-      train: buildMetroTrainGeoJson(
-        metro.followActive || metro.ride ? metro.trackingSnapshot : undefined,
-        linesById,
-        Boolean(metro.ride && metro.ride.camera !== 'map'),
-      ),
-    })
-  }, [metro?.followActive, metro?.lines, metro?.ride, metro?.trackingSnapshot, mode, ready])
+    const emptyPoints: FeatureCollection<Point> = { type: 'FeatureCollection', features: [] }
+    if (!metro.followActive && !metro.ride) {
+      updateMetroLayerData(map, { train: emptyPoints })
+      return
+    }
+    if (metro.ride && metro.ride.camera !== 'map') {
+      updateMetroLayerData(map, { train: emptyPoints })
+    }
+  }, [metro?.followActive, metro?.ride?.camera, Boolean(metro?.ride), mode, ready])
 
   useEffect(() => {
     const map = mapRef.current

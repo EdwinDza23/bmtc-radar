@@ -1066,6 +1066,15 @@ function App() {
     }
   }, [metroSelectedJourney?.id])
 
+  const handleMetroTelemetrySync = useCallback((nextState: MetroTrackingState) => {
+    setMetroTrackingSnapshot(nextState)
+    const currentTl = metroTimelineRef.current
+    if (nextState.status === 'COMPLETED' && currentTl && !currentTl.paused) {
+      metroTimelineRef.current = pauseMetroTimeline(currentTl)
+      setMetroPlaybackPaused(true)
+    }
+  }, [])
+
   useEffect(() => {
     if (transportMode !== 'metro' || (!metroFollowActive && !metroRideActive) || !metroEstimator) {
       return
@@ -1076,19 +1085,17 @@ function App() {
       const currentTl = metroTimelineRef.current
       if (!currentTl) return
       const sec = getMetroTimelineSeconds(currentTl)
-      const nextState = metroEstimator.estimateAt(sec)
-      setMetroTrackingSnapshot(nextState)
-      if (nextState.status === 'COMPLETED' && !currentTl.paused) {
-        metroTimelineRef.current = pauseMetroTimeline(currentTl)
-        setMetroPlaybackPaused(true)
-      }
+      handleMetroTelemetrySync(metroEstimator.estimateAt(sec))
     }
     syncOnce()
-    if (metroPlaybackPaused) return
-    const timer = window.setInterval(syncOnce, metroRideActive ? 220 : 450)
+    // During active 3D ride, MapCanvas's single rAF loop drives 60fps train motion
+    // and emits telemetry (~1Hz / on milestones) without triggering 220ms React renders.
+    if (metroPlaybackPaused || metroRideActive) return
+    const timer = window.setInterval(syncOnce, 450)
     return () => window.clearInterval(timer)
   }, [
     ensureMetroTimeline,
+    handleMetroTelemetrySync,
     metroEstimator,
     metroFollowActive,
     metroPlaybackPaused,
@@ -1480,6 +1487,7 @@ function App() {
                 trackingSnapshot: metroTrackingSnapshot,
                 estimatorTracks: metroEstimator?.tracks,
                 getLiveTracking: getMetroLiveTracking,
+                onTrackingTelemetry: handleMetroTelemetrySync,
                 onRideWebGLUnavailable: handleMetroWebGLFallback,
                 onSelectLine: openMetroLine,
                 onSelectStation: openMetroStation,
