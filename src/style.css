@@ -2789,6 +2789,9 @@ a:focus-visible {
   width: 100%;
   gap: 3px;
 }
+.ride-camera-options.is-metro {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 .ride-camera-options .ride-camera-option {
   display: inline-flex;
   align-items: center;
@@ -2922,6 +2925,9 @@ a:focus-visible {
     display: grid !important;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 3px;
+  }
+  .ride-camera-options.is-metro {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .ride-camera-options .ride-camera-option {
     flex-direction: row;

@@ -28,6 +28,7 @@ import { Button } from './components/ui/button'
 import { Slider } from './components/ui/slider'
 import { ToggleGroup, ToggleGroupItem } from './components/ui/toggle-group'
 import {
+  isMetroRideCamera,
   isRideCamera,
   type RideCamera,
   type RideLightingMode,
@@ -90,6 +91,17 @@ const CAMERAS: { id: RideCamera; label: string; shortcut: string; Icon: typeof N
   { id: 'map', label: 'Map', shortcut: '7', Icon: Compass },
 ]
 
+const METRO_CAMERAS: {
+  id: 'front' | 'orbit' | 'chase'
+  label: string
+  shortcut: string
+  Icon: typeof Navigation
+}[] = [
+  { id: 'front', label: 'Front', shortcut: '1', Icon: TrainFront },
+  { id: 'orbit', label: 'Orbit', shortcut: '2', Icon: Orbit },
+  { id: 'chase', label: 'Chase', shortcut: '3', Icon: Navigation },
+]
+
 function formatTime(timestamp: number) {
   return new Intl.DateTimeFormat('en-IN', {
     timeZone: 'Asia/Kolkata',
@@ -145,6 +157,7 @@ export function RidePanel({
   const shareTimerRef = useRef<number | undefined>(undefined)
 
   const isMetro = mode === 'metro' && Boolean(metro)
+  const visibleCameras = isMetro ? METRO_CAMERAS : CAMERAS
   const isCompleted = isMetro && metro?.tracking.status === 'COMPLETED'
   const isPlaying = isMetro ? !metro?.paused && !isCompleted : time === null || playbackRate > 0
 
@@ -227,7 +240,7 @@ export function RidePanel({
         return
       }
       if (event.key >= '1' && event.key <= '7') {
-        const nextCam = CAMERAS[Number(event.key) - 1]?.id
+        const nextCam = visibleCameras[Number(event.key) - 1]?.id
         if (nextCam) onCamera(nextCam)
         return
       }
@@ -235,7 +248,7 @@ export function RidePanel({
         onCycleLighting()
         return
       }
-      if ((event.key === 'w' || event.key === 'W') && camera === 'window') {
+      if ((event.key === 'w' || event.key === 'W') && !isMetro && camera === 'window') {
         onWindowSide(windowSide === 'right' ? 'left' : 'right')
         return
       }
@@ -263,6 +276,7 @@ export function RidePanel({
   }, [
     camera,
     isCompleted,
+    isMetro,
     metro,
     onCamera,
     onCycleLighting,
@@ -273,6 +287,7 @@ export function RidePanel({
     onWindowSide,
     toggleFullscreen,
     visible,
+    visibleCameras,
     windowSide,
   ])
 
@@ -504,7 +519,7 @@ export function RidePanel({
       </header>
 
       <section className="ride-panel" {...bindHover}>
-        {camera === 'window' && (
+        {!isMetro && camera === 'window' && (
           <div className="ride-seat-bar" role="group" aria-label="Window seat side">
             <button
               type="button"
@@ -635,15 +650,19 @@ export function RidePanel({
 
         <div className="ride-control-row">
           <ToggleGroup
-            className="ride-camera-options"
+            className={`ride-camera-options${isMetro ? ' is-metro' : ''}`}
             type="single"
             value={camera}
             onValueChange={(value) => {
-              if (isRideCamera(value)) onCamera(value)
+              if (isMetro) {
+                if (isMetroRideCamera(value)) onCamera(value)
+              } else if (isRideCamera(value)) {
+                onCamera(value)
+              }
             }}
             aria-label={isMetro ? 'Metro ride camera' : 'Ride camera'}
           >
-            {CAMERAS.map(({ id, label, shortcut, Icon }) => {
+            {visibleCameras.map(({ id, label, shortcut, Icon }) => {
               const ViewIcon = !isMetro && id === 'front' ? BusFront : Icon
               return (
                 <ToggleGroupItem

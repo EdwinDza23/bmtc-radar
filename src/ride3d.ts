@@ -1,6 +1,10 @@
 import * as THREE from 'three'
 import { MercatorCoordinate, type CustomLayerInterface } from 'maplibre-gl'
-import type { RideCamera, RideLightingMode } from './core/tracking'
+import {
+  createMapLibreThreeRenderer,
+  createThreeResourceTracker,
+} from './core/ride3d-utils.ts'
+import type { RideCamera, RideLightingMode } from './core/tracking.ts'
 
 export type RideBusPoint = {
   lat: number
@@ -13,39 +17,43 @@ export type RideBusPoint = {
 export function createRideBusLayer(getBus: () => RideBusPoint | undefined): CustomLayerInterface {
   const scene = new THREE.Scene()
   const bus = new THREE.Group()
-  const geometries: THREE.BufferGeometry[] = []
-  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
-    geometries.push(g)
-    return g
-  }
+  const { trackGeo, trackMat, disposeAll } = createThreeResourceTracker()
 
-  const green = new THREE.MeshStandardMaterial({ color: '#07845e', roughness: 0.65 })
-  const dark = new THREE.MeshStandardMaterial({ color: '#17242b', roughness: 0.82 })
-  const glass = new THREE.MeshStandardMaterial({
-    color: '#9bc9d5',
-    roughness: 0.2,
-    metalness: 0.14,
-    emissive: 0x000000,
-    emissiveIntensity: 0,
-  })
-  const light = new THREE.MeshStandardMaterial({
-    color: '#fff0ae',
-    emissive: '#f0b840',
-    emissiveIntensity: 1.0,
-  })
-  const taillight = new THREE.MeshStandardMaterial({
-    color: '#ff5252',
-    emissive: '#c82424',
-    emissiveIntensity: 0.8,
-  })
-  const shadowMat = new THREE.MeshBasicMaterial({
-    color: '#08121a',
-    transparent: true,
-    opacity: 0.34,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-  })
+  const green = trackMat(new THREE.MeshStandardMaterial({ color: '#07845e', roughness: 0.65 }))
+  const dark = trackMat(new THREE.MeshStandardMaterial({ color: '#17242b', roughness: 0.82 }))
+  const glass = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#9bc9d5',
+      roughness: 0.2,
+      metalness: 0.14,
+      emissive: 0x000000,
+      emissiveIntensity: 0,
+    }),
+  )
+  const light = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#fff0ae',
+      emissive: '#f0b840',
+      emissiveIntensity: 1.0,
+    }),
+  )
+  const taillight = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#ff5252',
+      emissive: '#c82424',
+      emissiveIntensity: 0.8,
+    }),
+  )
+  const shadowMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: '#08121a',
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    }),
+  )
 
   const box = (
     width: number,
@@ -113,15 +121,7 @@ export function createRideBusLayer(getBus: () => RideBusPoint | undefined): Cust
     renderingMode: '3d',
     onAdd(map, gl) {
       try {
-        const flip = gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL)
-        const alpha = gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL)
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
-        renderer = new THREE.WebGLRenderer({ canvas: map.getCanvas(), context: gl })
-        renderer.autoClear = false
-        renderer.outputColorSpace = THREE.SRGBColorSpace
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, flip)
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, alpha)
+        renderer = createMapLibreThreeRenderer(map, gl)
       } catch (error) {
         console.warn('The 3D bus model could not be initialized:', error)
       }
@@ -188,13 +188,7 @@ export function createRideBusLayer(getBus: () => RideBusPoint | undefined): Cust
       renderer.render(scene, camera)
     },
     onRemove() {
-      for (const geometry of geometries) geometry.dispose()
-      green.dispose()
-      dark.dispose()
-      glass.dispose()
-      light.dispose()
-      taillight.dispose()
-      shadowMat.dispose()
+      disposeAll()
       renderer?.dispose()
       renderer = undefined
     },

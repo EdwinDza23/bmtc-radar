@@ -443,9 +443,93 @@ describe('Metro 3D Ride camera math, consist orientation, and Three.js disposal'
     assert.equal(cars.length, 3)
     const carGap = geoDistanceMeters(cars[0]!, cars[1]!)
     assert.ok(carGap > 10 && carGap < 22, `Expected ~16.5m car spacing, got ${carGap.toFixed(1)}m`)
+
+    // Departure consist extrapolation: trailing cars must NOT stack at distance 0
+    const depCars = estimator.getConsistCarsAt(estimator.journeyStartSec!, 3, 16.5)
+    assert.equal(depCars.length, 3)
+    const depGap01 = geoDistanceMeters(depCars[0]!, depCars[1]!)
+    const depGap12 = geoDistanceMeters(depCars[1]!, depCars[2]!)
+    assert.ok(
+      depGap01 > 15 && depGap01 < 18,
+      `Expected ~16.5m departure spacing car0-car1, got ${depGap01.toFixed(2)}m`,
+    )
+    assert.ok(
+      depGap12 > 15 && depGap12 < 18,
+      `Expected ~16.5m departure spacing car1-car2, got ${depGap12.toFixed(2)}m`,
+    )
+    assert.ok(
+      Math.abs(depCars[0]!.bearing - depCars[1]!.bearing) < 2,
+      'Expected trailing cars aligned with entry tangent at departure',
+    )
+
+    // Metro 3-camera foundation: Chase (default), Front (clear of nose), Orbit (centered on middle)
+    const metroChase = computeRideCameraTarget({
+      point,
+      camera: 'chase',
+      mode: 'metro',
+      currentBearing: 0,
+      orbitOffset: 45,
+      orbitSpinDegrees: 30,
+      consistMidOffsetMeters: -16.5,
+      cabForwardMeters: 9.0,
+      baseElevationMeters: 4.68,
+    })
+    const metroFront = computeRideCameraTarget({
+      point,
+      camera: 'front',
+      mode: 'metro',
+      currentBearing: 0,
+      orbitOffset: 45,
+      orbitSpinDegrees: 30,
+      consistMidOffsetMeters: -16.5,
+      cabForwardMeters: 9.0,
+      baseElevationMeters: 4.68,
+    })
+    const metroOrbit = computeRideCameraTarget({
+      point,
+      camera: 'orbit',
+      mode: 'metro',
+      currentBearing: 0,
+      orbitOffset: 45,
+      orbitSpinDegrees: 30,
+      orbitZoom: 19.4,
+      orbitPitch: 56,
+      consistMidOffsetMeters: -16.5,
+      cabForwardMeters: 9.0,
+      baseElevationMeters: 4.68,
+    })
+    assert.equal(metroChase.zoom, 19.35)
+    assert.equal(metroChase.pitch, 65)
+    assert.ok(metroFront.fov === 54 && metroFront.pitch > 80)
+    assert.equal(metroOrbit.zoom, 19.4)
+    assert.equal(metroOrbit.pitch, 56)
   })
 
-  it('disposes Three.js geometries and materials on remove and notifies on WebGL init failure', () => {
+  it('maintains 3-car separation across interchange leg transitions', () => {
+    const res = calculateMetroRoutes(realNetwork, realSchedules, 'mg_road', 'yeshwanthpur', {
+      dateStr: WEEKDAY_DATE,
+      timeSec: MORNING_SEC,
+    })
+    assert.equal(res.status, 'ok')
+    const journey = res.routes[0]!
+    const estimator = createMetroPositionEstimator({
+      journey,
+      network: realNetwork,
+      schedules: realSchedules,
+      shapes: realShapes,
+      dateStr: WEEKDAY_DATE,
+    })
+    const leg1Start = journey.legs[1]!.departureSec!
+    const carsAtInterchange = estimator.getConsistCarsAt(leg1Start, 3, 16.5)
+    assert.equal(carsAtInterchange.length, 3)
+    assert.equal(carsAtInterchange[0]!.lineId, 'green')
+    const gap01 = geoDistanceMeters(carsAtInterchange[0]!, carsAtInterchange[1]!)
+    const gap12 = geoDistanceMeters(carsAtInterchange[1]!, carsAtInterchange[2]!)
+    assert.ok(gap01 > 15 && gap01 < 18, `Expected ~16.5m spacing at interchange, got ${gap01.toFixed(2)}m`)
+    assert.ok(gap12 > 15 && gap12 < 18, `Expected ~16.5m spacing at interchange, got ${gap12.toFixed(2)}m`)
+  })
+
+  it('disposes Three.js geometries, materials, and textures on remove and notifies on WebGL init failure', () => {
     const res = calculateMetroRoutes(realNetwork, realSchedules, 'indiranagar', 'mg_road', {
       dateStr: WEEKDAY_DATE,
       timeSec: MORNING_SEC,
@@ -481,18 +565,34 @@ describe('Metro 3D Ride camera math, consist orientation, and Three.js disposal'
     layer.onAdd?.(fakeMap, {} as WebGL2RenderingContext)
     assert.equal(errorReported, true)
 
-    // Spy on BufferGeometry.prototype.dispose to confirm full disposal on onRemove
+    // Spy on dispose to confirm full cleanup of geometries, materials, and textures on onRemove
     let disposedGeometries = 0
-    const origDispose = THREE.BufferGeometry.prototype.dispose
+    let disposedMaterials = 0
+    let disposedTextures = 0
+    const origGeoDispose = THREE.BufferGeometry.prototype.dispose
+    const origMatDispose = THREE.Material.prototype.dispose
+    const origTexDispose = THREE.Texture.prototype.dispose
     THREE.BufferGeometry.prototype.dispose = function () {
       disposedGeometries += 1
-      return origDispose.call(this)
+      return origGeoDispose.call(this)
+    }
+    THREE.Material.prototype.dispose = function () {
+      disposedMaterials += 1
+      return origMatDispose.call(this)
+    }
+    THREE.Texture.prototype.dispose = function () {
+      disposedTextures += 1
+      return origTexDispose.call(this)
     }
     try {
       layer.onRemove?.(fakeMap, {} as WebGL2RenderingContext)
-      assert.ok(disposedGeometries > 10, `Expected geometry disposal, got ${disposedGeometries}`)
+      assert.ok(disposedGeometries >= 10, `Expected geometry disposal, got ${disposedGeometries}`)
+      assert.ok(disposedMaterials >= 10, `Expected material disposal, got ${disposedMaterials}`)
+      assert.ok(disposedTextures >= 4, `Expected texture disposal, got ${disposedTextures}`)
     } finally {
-      THREE.BufferGeometry.prototype.dispose = origDispose
+      THREE.BufferGeometry.prototype.dispose = origGeoDispose
+      THREE.Material.prototype.dispose = origMatDispose
+      THREE.Texture.prototype.dispose = origTexDispose
     }
   })
 })

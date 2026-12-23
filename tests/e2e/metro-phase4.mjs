@@ -105,15 +105,14 @@ try {
     await ridePanel.getByText('km/h est.').waitFor({ state: 'visible' })
     assert.equal(await ridePanel.getByText(/Live GPS|km\/h actual/i).count(), 0)
 
-    // Switch across all 7 cameras without resetting progress
-    for (const cam of ['Front', 'Window', 'Side', 'Orbit', 'Aerial', 'Map', 'Chase']) {
+    // Switch across the 3 Metro cameras (Front, Orbit, Chase) without resetting progress
+    for (const cam of ['Front', 'Orbit', 'Chase']) {
       await ridePanel.getByRole('radio', { name: `${cam} camera` }).click()
     }
-
-    // Verify Window seat Left/Right toggle appears and works in Window view
-    await ridePanel.getByRole('radio', { name: 'Window camera' }).click()
-    await ridePanel.getByRole('button', { name: 'Left window' }).click()
-    await ridePanel.getByRole('button', { name: 'Right window' }).click()
+    // Confirm BMTC-only cameras are not exposed in Metro RidePanel
+    for (const omitted of ['Window', 'Side', 'Aerial', 'Map']) {
+      assert.equal(await ridePanel.getByRole('radio', { name: `${omitted} camera` }).count(), 0)
+    }
 
     // Verify lighting cycle button works (day -> sunset -> night -> day)
     await ridePanel.getByRole('button', { name: /Switch lighting to/i }).click()
