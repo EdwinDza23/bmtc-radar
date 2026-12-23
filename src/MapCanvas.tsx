@@ -879,15 +879,15 @@ export function MapCanvas({
 
     const nativeBuildings = (map.getStyle().layers ?? [])
       .map((layer) => {
+        const sl = 'source-layer' in layer ? layer['source-layer'] : undefined
         if (
           layer.type !== 'fill' ||
           !('source' in layer) ||
           typeof layer.source !== 'string' ||
-          !('source-layer' in layer) ||
-          layer['source-layer'] !== 'building'
+          (sl !== 'building' && sl !== 'buildings')
         )
           return undefined
-        return { id: layer.id, source: layer.source, sourceLayer: layer['source-layer'] }
+        return { id: layer.id, source: layer.source, sourceLayer: sl }
       })
       .filter((layer): layer is { id: string; source: string; sourceLayer: string } =>
         Boolean(layer),
@@ -895,6 +895,11 @@ export function MapCanvas({
     const hiddenBuildingLayers: string[] = []
     const buildingSource = nativeBuildings[0]
     const before = map.getStyle().layers?.find((layer) => layer.type === 'symbol')?.id
+
+    for (const layer of nativeBuildings) {
+      map.setLayoutProperty(layer.id, 'visibility', 'none')
+      hiddenBuildingLayers.push(layer.id)
+    }
 
     if (!map.getLayer('ride-atmosphere-veil')) {
       map.addLayer(
@@ -911,14 +916,11 @@ export function MapCanvas({
     }
 
     if (
+      mode === 'bmtc' &&
       buildingSource?.source &&
       buildingSource.sourceLayer &&
       !map.getLayer('bmtc-ride-buildings')
     ) {
-      for (const layer of nativeBuildings) {
-        map.setLayoutProperty(layer.id, 'visibility', 'none')
-        hiddenBuildingLayers.push(layer.id)
-      }
       map.addLayer(
         {
           id: 'bmtc-ride-buildings',
@@ -957,7 +959,7 @@ export function MapCanvas({
         }
       }
     }
-  }, [isRiding, mapTheme, ready])
+  }, [isRiding, mapTheme, mode, ready])
 
   useEffect(() => {
     const map = mapRef.current
@@ -1024,19 +1026,111 @@ export function MapCanvas({
             ? '#3d1f18'
             : '#eef4fa'
       const veilOpacity =
-        activeRideLighting === 'night'
-          ? mapTheme === 'dark'
-            ? 0.08
-            : 0.46
-          : activeRideLighting === 'sunset'
+        mode === 'metro'
+          ? activeRideLighting === 'night'
+            ? 0.05
+            : activeRideLighting === 'sunset'
+              ? 0.06
+              : 0
+          : activeRideLighting === 'night'
             ? mapTheme === 'dark'
-              ? 0.14
-              : 0.18
-            : 0
+              ? 0.08
+              : 0.46
+            : activeRideLighting === 'sunset'
+              ? mapTheme === 'dark'
+                ? 0.14
+                : 0.18
+              : 0
       map.setPaintProperty('ride-atmosphere-veil', 'background-color', veilColor)
       map.setPaintProperty('ride-atmosphere-veil', 'background-opacity', veilOpacity)
     }
-  }, [activeRideCamera, activeRideLighting, isRiding, mapTheme, ready])
+
+    // Synchronize basemap surface, parks, water, and roads with Day/Sunset/Night during Metro 3D Ride
+    const styleLayers = map.getStyle()?.layers ?? []
+    const savedPaint: { id: string; prop: 'background-color' | 'fill-color' | 'line-color'; value: unknown }[] = []
+    if (mode === 'metro') {
+      const setAndSave = (
+        id: string,
+        prop: 'background-color' | 'fill-color' | 'line-color',
+        val: string,
+      ) => {
+        if (!map.getLayer(id)) return
+        const prev = map.getPaintProperty(id, prop)
+        savedPaint.push({ id, prop, value: prev })
+        map.setPaintProperty(id, prop, val)
+      }
+      const palette =
+        activeRideLighting === 'night'
+          ? {
+              bg: '#101926',
+              park: '#162d2c',
+              residential: '#142030',
+              water: '#0c2036',
+              minorRoad: '#213144',
+              majorRoad: '#324861',
+              roadCase: '#0b131e',
+            }
+          : activeRideLighting === 'sunset'
+            ? {
+                bg: '#cfc0ae',
+                park: '#96a684',
+                residential: '#c6b6a4',
+                water: '#7a98ae',
+                minorRoad: '#dfd1c0',
+                majorRoad: '#f0e2d0',
+                roadCase: '#9e8e80',
+              }
+            : {
+                bg: '#f6f3ec',
+                park: '#d7e8d0',
+                residential: '#eeebe3',
+                water: '#bad6e2',
+                minorRoad: '#ffffff',
+                majorRoad: '#fffdf8',
+                roadCase: '#d4cec2',
+              }
+
+      setAndSave('background', 'background-color', palette.bg)
+      for (const id of ['landcover', 'park_national_park', 'park_nature_reserve', 'landuse']) {
+        setAndSave(id, 'fill-color', palette.park)
+      }
+      setAndSave('landuse_residential', 'fill-color', palette.residential)
+      setAndSave('water', 'fill-color', palette.water)
+      setAndSave('waterway', 'line-color', palette.water)
+
+      for (const layer of styleLayers) {
+        if (layer.type !== 'line') continue
+        const id = layer.id
+        if (id === 'road_path_areas') {
+          setAndSave(id, 'line-color', palette.residential)
+        } else if (id.startsWith('road_') || id.startsWith('bridge_') || id.startsWith('tunnel_')) {
+          if (id.endsWith('_case') || id.endsWith('_case_noramp') || id.endsWith('_case_ramp')) {
+            setAndSave(id, 'line-color', palette.roadCase)
+          } else if (id.includes('minor') || id.includes('service') || id.includes('path')) {
+            setAndSave(id, 'line-color', palette.minorRoad)
+          } else if (id.includes('_fill')) {
+            setAndSave(id, 'line-color', palette.majorRoad)
+          }
+        } else if (id === 'rail' || id === 'rail_dash' || id === 'tunnel_rail' || id === 'tunnel_rail_dash') {
+          setAndSave(id, 'line-color', palette.roadCase)
+        }
+      }
+    }
+
+    return () => {
+      if (mapRef.current === map && savedPaint.length > 0) {
+        for (const item of savedPaint) {
+          if (map.getLayer(item.id)) {
+            try {
+              map.setPaintProperty(item.id, item.prop, item.value as never)
+            } catch {
+              // Ignore if style changed
+            }
+          }
+        }
+      }
+    }
+  }, [activeRideCamera, activeRideLighting, isRiding, mapTheme, mode, ready])
 
   useEffect(() => {
     const map = mapRef.current
@@ -1065,10 +1159,24 @@ export function MapCanvas({
       }
     } else if (mode === 'metro') {
       const closeMetroHideIds = [
+        'metro-lines-casing',
+        'metro-lines-proposed',
+        'metro-lines-approved-planned',
+        'metro-lines-under-construction',
+        'metro-lines-suspended',
+        'metro-lines-operational',
+        'metro-selected-line-casing',
+        'metro-selected-line-core',
+        'metro-journey-casing',
+        'metro-journey-line',
+        'metro-station-selected-ring',
         'metro-station-interchange-labels',
         'metro-station-labels',
         'metro-stations-circles',
         'metro-station-interchange-halo',
+        'metro-journey-stops-halo',
+        'metro-journey-stops-circles',
+        'metro-journey-stops-labels',
       ]
       for (const id of closeMetroHideIds) {
         if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', hideClutter ? 'none' : 'visible')
@@ -1178,6 +1286,8 @@ export function MapCanvas({
             createRideMetroLayer({
               tracks: metro.estimatorTracks ?? [],
               linesById,
+              stationsById,
+              map,
               isDark: mapTheme === 'dark',
               getRideState: () => {
                 const currentRide = metroRideRef.current
@@ -1295,7 +1405,10 @@ export function MapCanvas({
           map.getBearing() - lastRideHeading.current - orbitSpinRef.current,
         )
         orbitZoomRef.current = map.getZoom()
-        orbitPitchRef.current = map.getPitch()
+        orbitPitchRef.current =
+          modeRef.current === 'metro'
+            ? Math.max(24, Math.min(76, map.getPitch()))
+            : map.getPitch()
         orbitInteractionUntilRef.current = performance.now() + 1400
       }
     }

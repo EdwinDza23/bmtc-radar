@@ -382,9 +382,9 @@ export function computeRideCameraTarget(params: {
   if (mode === 'metro') {
     return {
       center: [midGeo.lon, midGeo.lat],
-      zoom: orbitZoom !== undefined ? clampNumber(orbitZoom, 16.8, 20.6) : 19.25,
+      zoom: orbitZoom !== undefined ? clampNumber(orbitZoom, 16.8, 20.5) : 19.15,
       bearing: shortestAngleDelta(heading + orbitOffset + orbitSpinDegrees),
-      pitch: orbitPitch !== undefined ? clampNumber(orbitPitch, 20, 78) : 62,
+      pitch: orbitPitch !== undefined ? clampNumber(orbitPitch, 24, 76) : 60,
       fov: 45,
       elevation: baseElevationMeters + 1.4,
     }
