@@ -2,23 +2,29 @@
   "schema": 1,
   "activeVersionId": "bmrcl-2026-12-v1",
   "scheduledVersionId": null,
-  "lastCheckedAt": "2026-12-22T18:50:18+00:00",
-  "lastGtfsSyncAt": "2026-12-22T17:44:46+00:00",
-  "lastBmrclCheckAt": "2026-12-22",
-  "lastDecision": "INITIALIZED",
+  "lastCheckedAt": "2026-12-23T05:59:54+00:00",
+  "lastGtfsSyncAt": "2026-12-23T05:59:52+00:00",
+  "lastBmrclCheckAt": "2026-12-23T05:59:54+00:00",
+  "lastDecision": "NO_CHANGE",
   "pendingApprovalCount": 0,
   "sources": {
     "gtfs": {
-      "sourceUrl": "https://github.com/reclaimchennai/India_GTFS/blob/main/karnataka/bengaluru/metro.zip",
+      "sourceUrl": "https://raw.githubusercontent.com/reclaimchennai/India_GTFS/main/karnataka/bengaluru/metro.zip",
       "archiveSha256": "b2838ada7786628a6ad78c02889310071b5f2e927b6132fde60490b232873c81",
       "feedVersion": "2026-12-07-311a147",
-      "etag": "",
-      "commitSha": "",
-      "fileChecksums": {}
+      "etag": "\"95b4ddfc7359f8a79d28f3a4a1deb06de017299bd3db8902c167345c1f4435dc\"",
+      "commitSha": "247d114d32f7fb19abf8d1f2ef354f28ca7ee52a",
+      "fileChecksums": {
+        "fare_attributes.txt": "868686eb2329a75b829a1b14102e3d6155b180e3a3bd53ae100a5b95be67f76c",
+        "fare_rules.txt": "d81fa2862a152a5a741db80175859348b1734ce446cc9220547eaf1fcb78f5b1",
+        "routes.txt": "e6e0d1c6bff0f328168ef775c5184da56b5c7355886228fa7eea127d64cd1d0a",
+        "stops.txt": "690d2b476ac4ddb7c9499ad07434215a30e352334a88d80c2884d73eb734b525",
+        "feed_info.txt": "25ba78ae0ed186e0ab3b6a9eda4f8630c202d0b0a22f17852e9126d4d6212725"
+      }
     },
     "bmrcl": {
       "sourceUrl": "https://english.bmrc.co.in/tickets/",
-      "contentSha256": "",
+      "contentSha256": "7b4aae1d530c20989935a881baa30330e2288b8689c42b2f91fd5d91708e98ea",
       "etag": ""
     }
   },
