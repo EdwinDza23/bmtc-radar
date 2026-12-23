@@ -1,3 +1,5 @@
+import type { RideCamera } from './tracking.ts'
+
 export type TransportMode = 'bmtc' | 'metro'
 
 export type SharedLocation = { lat: number; lon: number }
@@ -59,7 +61,7 @@ export type ModeTransientState = {
     passengerCount: number
     followActive: boolean
     rideActive: boolean
-    rideCamera: 'chase' | 'front' | 'orbit'
+    rideCamera: RideCamera
     playbackPaused: boolean
     playbackSpeed: 1 | 2 | 4
   }

@@ -13,6 +13,7 @@ import type {
   MetroShapesMap,
   MetroStation,
 } from './metro.types.ts'
+import type { MetroLiveTrainRecord } from './metro-live.ts'
 import type { MetroJourneyOption } from './metro-routing.ts'
 import type { MetroTrackingState } from './metro-tracking.ts'
 
@@ -22,6 +23,7 @@ export const METRO_SOURCE_IDS = [
   'metro-journey-route',
   'metro-stations',
   'metro-journey-stops',
+  'metro-fleet-trains',
   'metro-train-marker',
 ] as const
 
@@ -44,9 +46,20 @@ export const METRO_LAYER_IDS = [
   'metro-journey-stops-halo',
   'metro-journey-stops-circles',
   'metro-journey-stops-labels',
+  'metro-fleet-selected-halo',
+  'metro-fleet-trains-halo',
+  'metro-fleet-trains-core',
+  'metro-fleet-trains-arrow',
+  'metro-fleet-trains-label',
   'metro-train-halo',
   'metro-train-core',
   'metro-train-label',
+] as const
+
+export const METRO_INTERACTIVE_TRAIN_LAYERS = [
+  'metro-fleet-trains-halo',
+  'metro-fleet-trains-core',
+  'metro-fleet-trains-arrow',
 ] as const
 
 export const METRO_INTERACTIVE_STATION_LAYERS = [
@@ -396,6 +409,66 @@ export function buildMetroJourneyGeoJson(
   return {
     route: { type: 'FeatureCollection', features: routeFeatures },
     stops: { type: 'FeatureCollection', features: stopFeatures },
+  }
+}
+
+export function buildMetroFleetGeoJson(
+  trains: readonly MetroLiveTrainRecord[],
+  linesById: Map<string, MetroLine>,
+  selectedTrainId = '',
+  hideMarkers = false,
+  stationsById?: Map<string, MetroStation>,
+): FeatureCollection<Point> {
+  if (hideMarkers || !trains.length) {
+    return { type: 'FeatureCollection', features: [] }
+  }
+
+  return {
+    type: 'FeatureCollection',
+    features: trains.map((train) => {
+      const line = linesById.get(train.lineId)
+      const shortName = line?.shortName ?? 'M'
+      const isSelected = Boolean(selectedTrainId && train.id === selectedTrainId)
+      const nextStationName = train.nextStationId
+        ? (stationsById?.get(train.nextStationId)?.name ?? train.nextStationId)
+        : ''
+      // Always enforce Scheduled / Estimated label for non-live simulated trains.
+      const sourceLabel = train.isLiveSource ? 'Live' : 'Scheduled / Estimated'
+      const label = isSelected
+        ? `${shortName} → ${train.headsign || nextStationName || 'In service'}`
+        : shortName
+
+      return {
+        type: 'Feature',
+        id: `fleet-${train.id}`,
+        geometry: {
+          type: 'Point',
+          coordinates: [train.lon, train.lat],
+        },
+        properties: {
+          trainId: train.id,
+          tripId: train.tripId,
+          lineId: train.lineId,
+          lineName: line?.name ?? train.lineId,
+          shortName,
+          color: line?.color ?? '#168567',
+          textColor: line?.textColor ?? '#ffffff',
+          direction: train.direction,
+          headsign: train.headsign,
+          bearing: Number.isFinite(train.bearing) ? train.bearing : 0,
+          speedKmh: train.speedKmh,
+          status: train.status,
+          nextStationId: train.nextStationId ?? '',
+          nextStationName,
+          progressPercentage: train.progressPercentage,
+          isSelected,
+          isLiveSource: false,
+          quality: train.isLiveSource ? 'live' : 'estimated',
+          sourceLabel,
+          label,
+        },
+      }
+    }),
   }
 }
 
@@ -757,6 +830,90 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
       },
     },
     {
+      id: 'metro-fleet-selected-halo',
+      type: 'circle',
+      source: 'metro-fleet-trains',
+      filter: ['==', ['get', 'isSelected'], true],
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 15, 14, 19, 17, 23],
+        'circle-color': ['get', 'color'],
+        'circle-opacity': 0.24,
+        'circle-stroke-color': selectedRingColor,
+        'circle-stroke-width': 2.6,
+      },
+    },
+    {
+      id: 'metro-fleet-trains-halo',
+      type: 'circle',
+      source: 'metro-fleet-trains',
+      paint: {
+        'circle-radius': [
+          'case',
+          ['get', 'isSelected'],
+          ['interpolate', ['linear'], ['zoom'], 10, 11, 14, 13.5, 17, 16],
+          ['interpolate', ['linear'], ['zoom'], 10, 8, 14, 10, 17, 12],
+        ],
+        'circle-color': ['get', 'color'],
+        'circle-opacity': ['case', ['get', 'isSelected'], 0.28, 0.16],
+      },
+    },
+    {
+      id: 'metro-fleet-trains-core',
+      type: 'circle',
+      source: 'metro-fleet-trains',
+      paint: {
+        'circle-radius': [
+          'case',
+          ['get', 'isSelected'],
+          ['interpolate', ['linear'], ['zoom'], 10, 8.5, 14, 10.5, 17, 12.5],
+          ['interpolate', ['linear'], ['zoom'], 10, 6.2, 14, 7.8, 17, 9.5],
+        ],
+        'circle-color': ['get', 'color'],
+        'circle-stroke-color': '#ffffff',
+        'circle-stroke-width': ['case', ['get', 'isSelected'], 2.5, 1.8],
+      },
+    },
+    {
+      id: 'metro-fleet-trains-arrow',
+      type: 'symbol',
+      source: 'metro-fleet-trains',
+      layout: {
+        'text-field': '▲',
+        'text-size': [
+          'case',
+          ['get', 'isSelected'],
+          ['interpolate', ['linear'], ['zoom'], 10, 9.5, 14, 11.5, 17, 13.5],
+          ['interpolate', ['linear'], ['zoom'], 10, 6.8, 14, 8.5, 17, 10],
+        ],
+        'text-rotate': ['get', 'bearing'],
+        'text-rotation-alignment': 'map',
+        'text-allow-overlap': true,
+        'text-ignore-placement': true,
+      },
+      paint: {
+        'text-color': '#ffffff',
+      },
+    },
+    {
+      id: 'metro-fleet-trains-label',
+      type: 'symbol',
+      source: 'metro-fleet-trains',
+      filter: ['==', ['get', 'isSelected'], true],
+      layout: {
+        'text-field': ['get', 'label'],
+        'text-size': 11,
+        'text-offset': [0, -1.7],
+        'text-anchor': 'bottom',
+        'text-allow-overlap': true,
+        'text-max-width': 14,
+      },
+      paint: {
+        'text-color': labelColor,
+        'text-halo-color': labelHalo,
+        'text-halo-width': 2,
+      },
+    },
+    {
       id: 'metro-train-halo',
       type: 'circle',
       source: 'metro-train-marker',
@@ -819,6 +976,13 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
     map.setPaintProperty('metro-station-labels', 'text-halo-color', labelHalo)
     map.setPaintProperty('metro-journey-stops-labels', 'text-color', labelColor)
     map.setPaintProperty('metro-journey-stops-labels', 'text-halo-color', labelHalo)
+    if (map.getLayer('metro-fleet-selected-halo')) {
+      map.setPaintProperty('metro-fleet-selected-halo', 'circle-stroke-color', selectedRingColor)
+    }
+    if (map.getLayer('metro-fleet-trains-label')) {
+      map.setPaintProperty('metro-fleet-trains-label', 'text-color', labelColor)
+      map.setPaintProperty('metro-fleet-trains-label', 'text-halo-color', labelHalo)
+    }
     map.setPaintProperty('metro-train-label', 'text-color', labelColor)
     map.setPaintProperty('metro-train-label', 'text-halo-color', labelHalo)
   }
@@ -832,6 +996,7 @@ export function updateMetroLayerData(
     stations?: FeatureCollection<Point>
     journeyRoute?: FeatureCollection<LineString>
     journeyStops?: FeatureCollection<Point>
+    fleetTrains?: FeatureCollection<Point>
     train?: FeatureCollection<Point>
   },
 ): void {
@@ -847,6 +1012,7 @@ export function updateMetroLayerData(
   if (payload.stations) setGeoJson('metro-stations', payload.stations)
   if (payload.journeyRoute) setGeoJson('metro-journey-route', payload.journeyRoute)
   if (payload.journeyStops) setGeoJson('metro-journey-stops', payload.journeyStops)
+  if (payload.fleetTrains) setGeoJson('metro-fleet-trains', payload.fleetTrains)
   if (payload.train) setGeoJson('metro-train-marker', payload.train)
 }
 

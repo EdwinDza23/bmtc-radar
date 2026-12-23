@@ -105,9 +105,27 @@ try {
     await ridePanel.getByText('km/h est.').waitFor({ state: 'visible' })
     assert.equal(await ridePanel.getByText(/Live GPS|km\/h actual/i).count(), 0)
 
-    // Switch between Front, Orbit, Chase without resetting progress
-    await ridePanel.getByRole('radio', { name: 'Front camera' }).click()
-    await ridePanel.getByRole('radio', { name: 'Orbit camera' }).click()
+    // Switch across all 7 cameras without resetting progress
+    for (const cam of ['Front', 'Window', 'Side', 'Orbit', 'Aerial', 'Map', 'Chase']) {
+      await ridePanel.getByRole('radio', { name: `${cam} camera` }).click()
+    }
+
+    // Verify Window seat Left/Right toggle appears and works in Window view
+    await ridePanel.getByRole('radio', { name: 'Window camera' }).click()
+    await ridePanel.getByRole('button', { name: 'Left window' }).click()
+    await ridePanel.getByRole('button', { name: 'Right window' }).click()
+
+    // Verify lighting cycle button works (day -> sunset -> night -> day)
+    await ridePanel.getByRole('button', { name: /Switch lighting to/i }).click()
+    await ridePanel.getByRole('button', { name: /Switch lighting to/i }).click()
+    await ridePanel.getByRole('button', { name: /Switch lighting to/i }).click()
+
+    // Verify Hide / Show controls toggle
+    await ridePanel.getByRole('button', { name: 'Hide ride controls' }).click()
+    await page.getByRole('button', { name: 'Show ride controls' }).click()
+    await ridePanel.waitFor({ state: 'visible' })
+
+    // Return to Chase camera
     await ridePanel.getByRole('radio', { name: 'Chase camera' }).click()
 
     // Change playback speed in 3D Ride
