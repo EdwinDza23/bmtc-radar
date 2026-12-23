@@ -2,9 +2,9 @@
   "schema": 1,
   "activeVersionId": "bmrcl-2026-12-v1",
   "scheduledVersionId": null,
-  "lastCheckedAt": "2026-12-23T05:59:54+00:00",
-  "lastGtfsSyncAt": "2026-12-23T05:59:52+00:00",
-  "lastBmrclCheckAt": "2026-12-23T05:59:54+00:00",
+  "lastCheckedAt": "2026-12-23T13:47:30+00:00",
+  "lastGtfsSyncAt": "2026-12-23T13:47:28+00:00",
+  "lastBmrclCheckAt": "2026-12-23T13:47:29+00:00",
   "lastDecision": "NO_CHANGE",
   "pendingApprovalCount": 0,
   "sources": {
