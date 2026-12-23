@@ -1,4 +1,14 @@
-import { AlertTriangle, Compass, Crosshair, RefreshCw, TrainFront, X } from 'lucide-react'
+import {
+  AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
+  Crosshair,
+  RefreshCw,
+  RotateCcw,
+  TrainFront,
+  X,
+} from 'lucide-react'
 import { Button } from '../../../components/ui/button'
 import type { MetroLiveFleetSnapshot, MetroLiveTrainRecord } from '../metro-live'
 import type { MetroLine, MetroStation } from '../metro.types'
@@ -9,6 +19,7 @@ type FleetStatusProps = {
   error: string
   stale: boolean
   onRetry: () => void
+  onSelectTrain?: () => void
 }
 
 export function MetroFleetStatusStrip({
@@ -17,6 +28,7 @@ export function MetroFleetStatusStrip({
   error,
   stale,
   onRetry,
+  onSelectTrain,
 }: FleetStatusProps) {
   const hasError = Boolean(error || snapshot?.status === 'error')
   const count = snapshot?.trainCount ?? 0
@@ -52,7 +64,7 @@ export function MetroFleetStatusStrip({
         <strong>{headline}</strong>
         <small>{detail}</small>
       </span>
-      {hasError && (
+      {hasError ? (
         <button
           type="button"
           className="refresh-button"
@@ -62,6 +74,19 @@ export function MetroFleetStatusStrip({
         >
           <RefreshCw size={15} />
         </button>
+      ) : (
+        count > 0 &&
+        onSelectTrain && (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={onSelectTrain}
+            aria-label="Inspect active Metro trains"
+          >
+            Track
+          </Button>
+        )
       )}
     </div>
   )
@@ -73,7 +98,14 @@ type SelectedTrainProps = {
   stationsById: Map<string, MetroStation>
   following: boolean
   stale: boolean
+  trainIndex?: number
+  totalTrains?: number
+  webglFallbackNotice?: string
   onToggleFollow: () => void
+  onStartRide3D?: () => void
+  onPrevTrain?: () => void
+  onNextTrain?: () => void
+  onResetCamera?: () => void
   onSelectStation: (stationId: string) => void
   onClose: () => void
 }
@@ -84,7 +116,14 @@ export function MetroFleetTrainCard({
   stationsById,
   following,
   stale,
+  trainIndex,
+  totalTrains,
+  webglFallbackNotice,
   onToggleFollow,
+  onStartRide3D,
+  onPrevTrain,
+  onNextTrain,
+  onResetCamera,
   onSelectStation,
   onClose,
 }: SelectedTrainProps) {
@@ -185,22 +224,75 @@ export function MetroFleetTrainCard({
         />
       </div>
 
+      {webglFallbackNotice && (
+        <div className="metro-follow-fallback" role="status">
+          <AlertTriangle size={14} aria-hidden="true" />
+          <span>{webglFallbackNotice}</span>
+        </div>
+      )}
+
       <div className="metro-fleet-card-actions">
-        <Button
-          type="button"
-          size="sm"
-          variant={following ? 'default' : 'outline'}
-          onClick={onToggleFollow}
-          aria-pressed={following}
-        >
-          <Crosshair size={14} aria-hidden="true" />
-          <span>{following ? 'Following train' : 'Follow train'}</span>
-        </Button>
-        <span className="metro-fleet-disclaimer">
-          <TrainFront size={12} aria-hidden="true" />
-          <span>Timetable simulation · not live GPS</span>
-        </span>
+        <div className="metro-fleet-card-primary-actions">
+          <Button
+            type="button"
+            size="sm"
+            variant={following ? 'default' : 'outline'}
+            onClick={onToggleFollow}
+            aria-pressed={following}
+          >
+            <Crosshair size={14} aria-hidden="true" />
+            <span>{following ? 'Following' : 'Follow train'}</span>
+          </Button>
+          {onStartRide3D && (
+            <Button type="button" size="sm" variant="default" onClick={onStartRide3D}>
+              <TrainFront size={14} aria-hidden="true" />
+              <span>Ride in 3D</span>
+            </Button>
+          )}
+          {onResetCamera && (
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="outline"
+              onClick={onResetCamera}
+              aria-label="Reset camera to train"
+              title="Reset camera"
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+            </Button>
+          )}
+        </div>
+        {totalTrains !== undefined && totalTrains > 1 && onPrevTrain && onNextTrain && (
+          <div className="metro-fleet-switcher" role="group" aria-label="Switch Metro train">
+            <button
+              type="button"
+              className="metro-fleet-switch-btn"
+              onClick={onPrevTrain}
+              aria-label="Previous active train"
+              title="Previous train"
+            >
+              <ChevronLeft size={14} />
+            </button>
+            <span className="metro-fleet-switch-count">
+              {(trainIndex ?? 0) + 1}/{totalTrains}
+            </span>
+            <button
+              type="button"
+              className="metro-fleet-switch-btn"
+              onClick={onNextTrain}
+              aria-label="Next active train"
+              title="Next train"
+            >
+              <ChevronRight size={14} />
+            </button>
+          </div>
+        )}
       </div>
+
+      <span className="metro-fleet-disclaimer">
+        <TrainFront size={12} aria-hidden="true" />
+        <span>Timetable simulation · not live GPS</span>
+      </span>
     </section>
   )
 }

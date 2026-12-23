@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
+  Crosshair,
   Eye,
   EyeOff,
   Maximize2,
@@ -48,6 +49,14 @@ type MetroRideProps = {
   activeLine?: MetroLine
   stationsById: Map<string, MetroStation>
   paused: boolean
+  isFleetMode?: boolean
+  fleetSourceLabel?: string
+  fleetStale?: boolean
+  trainIndex?: number
+  totalTrains?: number
+  onPrevTrain?: () => void
+  onNextTrain?: () => void
+  onResetCamera?: () => void
   onRestart: () => void
   onSwitchToFollow: () => void
 }
@@ -157,8 +166,9 @@ export function RidePanel({
   const shareTimerRef = useRef<number | undefined>(undefined)
 
   const isMetro = mode === 'metro' && Boolean(metro)
+  const isFleetMetro = isMetro && Boolean(metro?.isFleetMode)
   const visibleCameras = isMetro ? METRO_CAMERAS : CAMERAS
-  const isCompleted = isMetro && metro?.tracking.status === 'COMPLETED'
+  const isCompleted = isMetro && !isFleetMetro && metro?.tracking.status === 'COMPLETED'
   const isPlaying = isMetro ? !metro?.paused && !isCompleted : time === null || playbackRate > 0
 
   const resetIdleTimer = useCallback(() => {
@@ -233,10 +243,14 @@ export function RidePanel({
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return
 
-      if (event.code === 'Space' && target?.getAttribute('role') !== 'button') {
+      if (event.code === 'Space' && !isFleetMetro && target?.getAttribute('role') !== 'button') {
         event.preventDefault()
         if (isCompleted && metro) metro.onRestart()
         else onTogglePlayback()
+        return
+      }
+      if ((event.key === 'r' || event.key === 'R') && isMetro && metro?.onResetCamera) {
+        metro.onResetCamera()
         return
       }
       if (event.key >= '1' && event.key <= '7') {
@@ -276,6 +290,7 @@ export function RidePanel({
   }, [
     camera,
     isCompleted,
+    isFleetMetro,
     isMetro,
     metro,
     onCamera,
@@ -294,22 +309,24 @@ export function RidePanel({
   if (!visible) {
     return (
       <div className="ride-minimal-dock">
-        <Button
-          className="ride-minimal-btn"
-          variant="ghost"
-          size="icon"
-          onClick={isCompleted && metro ? metro.onRestart : onTogglePlayback}
-          aria-label={isCompleted ? 'Replay ride' : isPlaying ? 'Pause ride' : 'Resume ride'}
-          title={isCompleted ? 'Replay' : isPlaying ? 'Pause' : 'Resume'}
-        >
-          {isCompleted ? (
-            <RotateCcw size={15} />
-          ) : isPlaying ? (
-            <Pause size={15} fill="currentColor" />
-          ) : (
-            <Play size={15} fill="currentColor" />
-          )}
-        </Button>
+        {!isFleetMetro && (
+          <Button
+            className="ride-minimal-btn"
+            variant="ghost"
+            size="icon"
+            onClick={isCompleted && metro ? metro.onRestart : onTogglePlayback}
+            aria-label={isCompleted ? 'Replay ride' : isPlaying ? 'Pause ride' : 'Resume ride'}
+            title={isCompleted ? 'Replay' : isPlaying ? 'Pause' : 'Resume'}
+          >
+            {isCompleted ? (
+              <RotateCcw size={15} />
+            ) : isPlaying ? (
+              <Pause size={15} fill="currentColor" />
+            ) : (
+              <Play size={15} fill="currentColor" />
+            )}
+          </Button>
+        )}
         <Button
           className="ride-show-controls"
           variant="default"
@@ -338,18 +355,20 @@ export function RidePanel({
     ? Math.max(metroStartSec, Math.min(metroEndSec, metro.tracking.journeyTimeSec))
     : 0
   const metroSourceLabel = metro
-    ? metro.tracking.trackingSource === 'SCHEDULED'
-      ? 'Schedule-based'
-      : metro.tracking.trackingSource === 'ESTIMATED'
-        ? 'Estimated (Frequency)'
-        : 'Tracking unavailable'
+    ? isFleetMetro
+      ? (metro.fleetSourceLabel ?? 'Scheduled / Estimated')
+      : metro.tracking.trackingSource === 'SCHEDULED'
+        ? 'Schedule-based'
+        : metro.tracking.trackingSource === 'ESTIMATED'
+          ? 'Estimated (Frequency)'
+          : 'Tracking unavailable'
     : ''
 
   const bmtcCanSeek =
     historyStart !== undefined && historyEnd !== undefined && historyEnd > historyStart
   const bmtcDisplayTime = time ?? historyEnd ?? Date.now()
   const subtitleText = isMetro
-    ? `${metroSourceLabel} · ${formatSecondsOfDay(metroClampedSec)} IST`
+    ? `${metroSourceLabel}${metro?.fleetStale ? ' · Updating…' : ''} · ${formatSecondsOfDay(metroClampedSec)} IST`
     : time === null
       ? 'Live GPS'
       : `${formatTime(bmtcDisplayTime)} IST`
@@ -395,13 +414,15 @@ export function RidePanel({
   const primaryStopHeading = isMetro
     ? isCompleted
       ? 'Destination reached'
-      : (nextStation?.name ?? 'Station unavailable')
+      : (nextStation?.name ?? (isFleetMetro ? 'Terminus' : 'Station unavailable'))
     : (nextStop?.name ?? 'Stop information unavailable')
 
   const primaryStopMeta = isMetro
     ? isCompleted
       ? `100% complete · Arrived ${metro?.tracking.estimatedArrivalSec !== undefined ? formatSecondsOfDay(metro.tracking.estimatedArrivalSec) : ''}`
-      : `${metro!.tracking.nextStopDistanceMeters !== undefined ? distanceLabel(metro!.tracking.nextStopDistanceMeters) : '—'} · ${metro!.tracking.remainingStationIds.length} left · ${Math.round(metro!.tracking.progressPercentage)}%${metro!.tracking.estimatedArrivalSec !== undefined ? ` · ETA ${formatSecondsOfDay(metro!.tracking.estimatedArrivalSec)}` : ''}`
+      : isFleetMetro
+        ? `${metro!.tracking.nextStopDistanceMeters !== undefined ? distanceLabel(metro!.tracking.nextStopDistanceMeters) : '—'} · ${Math.round(metro!.tracking.progressPercentage)}% trip`
+        : `${metro!.tracking.nextStopDistanceMeters !== undefined ? distanceLabel(metro!.tracking.nextStopDistanceMeters) : '—'} · ${metro!.tracking.remainingStationIds.length} left · ${Math.round(metro!.tracking.progressPercentage)}%${metro!.tracking.estimatedArrivalSec !== undefined ? ` · ETA ${formatSecondsOfDay(metro!.tracking.estimatedArrivalSec)}` : ''}`
     : nextStop
       ? `${distanceLabel(nextStop.distance)} · ETA unavailable`
       : 'Using published BMTC stop data'
@@ -468,6 +489,18 @@ export function RidePanel({
               title="Switch to 2D Follow view"
             >
               2D Follow
+            </Button>
+          )}
+          {isMetro && metro?.onResetCamera && (
+            <Button
+              className="ride-top-btn"
+              variant="ghost"
+              size="icon"
+              onClick={metro.onResetCamera}
+              aria-label="Reset camera"
+              title="Reset camera (R)"
+            >
+              <Crosshair size={17} />
             </Button>
           )}
           {!isMetro && time !== null && (
@@ -551,102 +584,148 @@ export function RidePanel({
             <strong>{primaryStopHeading}</strong>
             <small>{primaryStopMeta}</small>
           </div>
-          <div className="ride-playback">
-            <Button
-              className="ride-play-button"
-              variant="default"
-              size="icon"
-              onClick={isCompleted && metro ? metro.onRestart : onTogglePlayback}
-              aria-label={
-                isMetro
-                  ? isCompleted
-                    ? 'Replay Metro 3D ride'
-                    : metro!.paused
-                      ? 'Resume Metro 3D ride'
-                      : 'Pause Metro 3D ride'
-                  : time === null
-                    ? 'Pause live ride'
-                    : playbackRate > 0
-                      ? 'Pause GPS playback'
-                      : 'Play GPS history'
-              }
-              title={
-                isCompleted
-                  ? 'Replay journey'
-                  : isPlaying
-                    ? 'Pause (Space)'
-                    : 'Play (Space)'
-              }
-            >
-              {isCompleted ? (
-                <RotateCcw size={16} />
-              ) : isPlaying ? (
-                <Pause size={16} fill="currentColor" />
-              ) : (
-                <Play size={16} fill="currentColor" />
-              )}
-            </Button>
-            <div
-              className="ride-speed-options"
-              role="group"
-              aria-label={isMetro ? 'Metro playback speed' : 'GPS playback speed'}
-            >
-              {([1, 2, 4] as const).map((speed) => (
-                <Button
-                  key={speed}
-                  className="ride-speed-option"
-                  variant={playbackSpeed === speed ? 'secondary' : 'ghost'}
-                  size="sm"
-                  onClick={() => onPlaybackSpeed(speed)}
-                  aria-pressed={playbackSpeed === speed}
-                >
-                  {speed}×
-                </Button>
-              ))}
+          {isFleetMetro ? (
+            <div className="ride-fleet-switcher" role="group" aria-label="Switch active Metro train">
+              <Button
+                className="ride-top-btn"
+                variant="ghost"
+                size="icon"
+                onClick={metro?.onPrevTrain}
+                disabled={!metro?.onPrevTrain || (metro?.totalTrains ?? 0) <= 1}
+                aria-label="Previous active train"
+                title="Previous train"
+              >
+                <ChevronLeft size={16} />
+              </Button>
+              <span className="ride-fleet-count">
+                {(metro?.trainIndex ?? 0) + 1}/{Math.max(1, metro?.totalTrains ?? 1)}
+              </span>
+              <Button
+                className="ride-top-btn"
+                variant="ghost"
+                size="icon"
+                onClick={metro?.onNextTrain}
+                disabled={!metro?.onNextTrain || (metro?.totalTrains ?? 0) <= 1}
+                aria-label="Next active train"
+                title="Next train"
+              >
+                <ChevronRight size={16} />
+              </Button>
             </div>
-          </div>
+          ) : (
+            <div className="ride-playback">
+              <Button
+                className="ride-play-button"
+                variant="default"
+                size="icon"
+                onClick={isCompleted && metro ? metro.onRestart : onTogglePlayback}
+                aria-label={
+                  isMetro
+                    ? isCompleted
+                      ? 'Replay Metro 3D ride'
+                      : metro!.paused
+                        ? 'Resume Metro 3D ride'
+                        : 'Pause Metro 3D ride'
+                    : time === null
+                      ? 'Pause live ride'
+                      : playbackRate > 0
+                        ? 'Pause GPS playback'
+                        : 'Play GPS history'
+                }
+                title={
+                  isCompleted
+                    ? 'Replay journey'
+                    : isPlaying
+                      ? 'Pause (Space)'
+                      : 'Play (Space)'
+                }
+              >
+                {isCompleted ? (
+                  <RotateCcw size={16} />
+                ) : isPlaying ? (
+                  <Pause size={16} fill="currentColor" />
+                ) : (
+                  <Play size={16} fill="currentColor" />
+                )}
+              </Button>
+              <div
+                className="ride-speed-options"
+                role="group"
+                aria-label={isMetro ? 'Metro playback speed' : 'GPS playback speed'}
+              >
+                {([1, 2, 4] as const).map((speed) => (
+                  <Button
+                    key={speed}
+                    className="ride-speed-option"
+                    variant={playbackSpeed === speed ? 'secondary' : 'ghost'}
+                    size="sm"
+                    onClick={() => onPlaybackSpeed(speed)}
+                    aria-pressed={playbackSpeed === speed}
+                  >
+                    {speed}×
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
-        <div className="ride-timeline-row">
-          <span>
-            {isMetro
-              ? canSeek
-                ? formatSecondsOfDay(metroStartSec)
-                : '—'
-              : historyStart === undefined
-                ? 'LIVE'
-                : formatTime(historyStart)}
-          </span>
-          <Slider
-            aria-label={
-              isMetro ? 'Metro journey timeline position' : 'Recorded BMTC GPS playback position'
-            }
-            min={isMetro ? metroStartSec : (historyStart ?? 0)}
-            max={isMetro ? metroEndSec : (historyEnd ?? 1)}
-            step={isMetro ? 5 : 1_000}
-            value={[
-              isMetro
-                ? metroClampedSec
-                : canSeek
-                  ? Math.max(historyStart!, Math.min(historyEnd!, bmtcDisplayTime))
-                  : 0,
-            ]}
-            disabled={!canSeek}
-            onValueChange={(value) => {
-              const next = value[0]
-              if (next !== undefined) onSeek(next)
-            }}
-          />
-          <span>
-            {isMetro
-              ? canSeek
-                ? formatSecondsOfDay(metroEndSec)
-                : '—'
-              : historyEnd === undefined
-                ? 'LIVE'
-                : formatTime(historyEnd)}
-          </span>
-        </div>
+        {isFleetMetro ? (
+          <div className="ride-fleet-progress-row" aria-label="Trip progress">
+            <span>{formatSecondsOfDay(metroStartSec)}</span>
+            <div className="ride-fleet-progress-track">
+              <div
+                className="ride-fleet-progress-fill"
+                style={{
+                  width: `${Math.max(2, Math.min(100, metro?.tracking.progressPercentage ?? 0))}%`,
+                  background: metro?.activeLine?.color ?? '#168567',
+                }}
+              />
+            </div>
+            <span>{formatSecondsOfDay(metroEndSec)}</span>
+          </div>
+        ) : (
+          <div className="ride-timeline-row">
+            <span>
+              {isMetro
+                ? canSeek
+                  ? formatSecondsOfDay(metroStartSec)
+                  : '—'
+                : historyStart === undefined
+                  ? 'LIVE'
+                  : formatTime(historyStart)}
+            </span>
+            <Slider
+              aria-label={
+                isMetro ? 'Metro journey timeline position' : 'Recorded BMTC GPS playback position'
+              }
+              min={isMetro ? metroStartSec : (historyStart ?? 0)}
+              max={isMetro ? metroEndSec : (historyEnd ?? 1)}
+              step={isMetro ? 5 : 1_000}
+              value={[
+                isMetro
+                  ? metroClampedSec
+                  : canSeek
+                    ? Math.max(historyStart!, Math.min(historyEnd!, bmtcDisplayTime))
+                    : 0,
+              ]}
+              disabled={!canSeek}
+              onValueChange={(value) => {
+                const next = value[0]
+                if (next !== undefined) onSeek(next)
+              }}
+            />
+            <span>
+              {isMetro
+                ? canSeek
+                  ? formatSecondsOfDay(metroEndSec)
+                  : '—'
+                : historyEnd === undefined
+                  ? 'LIVE'
+                  : formatTime(historyEnd)}
+            </span>
+          </div>
+        )}
 
         <div className="ride-control-row">
           <ToggleGroup

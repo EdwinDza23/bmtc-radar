@@ -4773,7 +4773,46 @@ a:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
+}
+.metro-fleet-card-primary-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.metro-fleet-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+}
+.metro-fleet-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  cursor: pointer;
+}
+.metro-fleet-switch-btn:hover {
+  background: var(--background);
+}
+.metro-fleet-switch-count {
+  min-width: 34px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
 }
 .metro-fleet-disclaimer {
   display: inline-flex;
@@ -4781,6 +4820,54 @@ a:focus-visible {
   gap: 4px;
   font-size: 10.5px;
   color: var(--muted-foreground);
+}
+.ride-fleet-switcher {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 12px;
+  background: rgba(45, 62, 79, 0.52);
+  border: 1px solid rgba(186, 208, 228, 0.14);
+}
+.ride-fleet-switcher .ride-top-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  color: #e4eff8;
+}
+.ride-fleet-count {
+  min-width: 38px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #d6e4f0;
+}
+.ride-fleet-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 5px 9px;
+}
+.ride-fleet-progress-row > span {
+  flex: none;
+  color: #9db0c0;
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+.ride-fleet-progress-track {
+  flex: 1 1 0%;
+  min-width: 0;
+  height: 5px;
+  border-radius: 999px;
+  background: #35485a;
+  overflow: hidden;
+}
+.ride-fleet-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 350ms ease;
 }
 @media (max-width: 640px) {
   .metro-fleet-card {
