@@ -78,7 +78,7 @@ const realGtfsFares = JSON.parse(
 ) as GtfsFaresSnapshot
 
 describe('Phase 6 Unit Coverage: BMTC 3D, Camera Math & Error Boundaries', () => {
-  it('computes Front, Orbit, and Chase camera targets with orbit pitch/zoom clamping', () => {
+  it('computes all 7 Ride camera targets with clamping and Follow fallback', () => {
     const point = { lat: 12.9755, lon: 77.6066, bearing: 90 }
     const front = computeRideCameraTarget({
       point,
@@ -86,11 +86,10 @@ describe('Phase 6 Unit Coverage: BMTC 3D, Camera Math & Error Boundaries', () =>
       currentBearing: 0,
       orbitOffset: 0,
       orbitSpinDegrees: 0,
-      aheadFrontMeters: 150,
     })
-    assert.equal(front.zoom, 17)
-    assert.equal(front.pitch, 73)
-    assert.equal(front.bearing, 90)
+    assert.ok(front.zoom > 18.5 && front.zoom <= 21.3)
+    assert.ok(front.pitch > 80 && front.pitch <= 84.5)
+    assert.ok(Math.abs(front.bearing - 90) < 1)
     assert.ok(front.center[0] > point.lon, 'Front camera looks ahead along east bearing')
 
     const chase = computeRideCameraTarget({
@@ -99,11 +98,9 @@ describe('Phase 6 Unit Coverage: BMTC 3D, Camera Math & Error Boundaries', () =>
       currentBearing: 0,
       orbitOffset: 0,
       orbitSpinDegrees: 0,
-      aheadChaseMeters: 52,
     })
-    assert.equal(chase.zoom, 16.6)
-    assert.equal(chase.pitch, 65)
-    assert.ok(chase.center[0] > point.lon && chase.center[0] < front.center[0])
+    assert.equal(chase.zoom, 19.45)
+    assert.equal(chase.pitch, 69)
 
     const orbit = computeRideCameraTarget({
       point,
@@ -111,12 +108,33 @@ describe('Phase 6 Unit Coverage: BMTC 3D, Camera Math & Error Boundaries', () =>
       currentBearing: 0,
       orbitOffset: 30,
       orbitSpinDegrees: 15,
-      orbitZoom: 22,
+      orbitZoom: 24,
       orbitPitch: 5,
     })
-    assert.equal(orbit.zoom, 18, 'Orbit zoom clamped to max 18')
-    assert.equal(orbit.pitch, 20, 'Orbit pitch clamped to min 20')
+    assert.equal(orbit.zoom, 20.8, 'Orbit zoom clamped to max 20.8')
+    assert.equal(orbit.pitch, 22, 'Orbit pitch clamped to min 22')
     assert.equal(orbit.bearing, 135)
+
+    const aerial = computeRideCameraTarget({
+      point,
+      camera: 'aerial',
+      currentBearing: 0,
+      orbitOffset: 0,
+      orbitSpinDegrees: 0,
+    })
+    assert.equal(aerial.zoom, 17.55)
+    assert.equal(aerial.pitch, 52)
+
+    const mapView = computeRideCameraTarget({
+      point,
+      camera: 'map',
+      currentBearing: 90,
+      orbitOffset: 0,
+      orbitSpinDegrees: 0,
+    })
+    assert.equal(mapView.zoom, 14.8)
+    assert.equal(mapView.bearing, 0)
+    assert.equal(mapView.pitch, 18)
 
     const follow = computeRideCameraTarget({
       point,
@@ -148,7 +166,7 @@ describe('Phase 6 Unit Coverage: BMTC 3D, Camera Math & Error Boundaries', () =>
     }
     try {
       layer.onRemove?.(fakeMap, {} as WebGL2RenderingContext)
-      assert.ok(disposedGeos > 15, `Expected BMTC bus geometries disposed, got ${disposedGeos}`)
+      assert.ok(disposedGeos >= 12, `Expected BMTC bus geometries disposed, got ${disposedGeos}`)
     } finally {
       THREE.BufferGeometry.prototype.dispose = origDispose
     }

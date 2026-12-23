@@ -103,7 +103,7 @@ export type MetroPositionEstimator = {
 const MAX_METRO_SPEED_KMH = 90
 const TRAPEZOID_RAMP_FRACTION = 0.15
 
-function nearestCoordIndexRange(
+export function nearestCoordIndexRange(
   coords: readonly [number, number][],
   target: [number, number],
   fromIdx = 0,
@@ -134,6 +134,31 @@ export function buildCumulativeDistances(coords: readonly [number, number][]): n
   return cum
 }
 
+function interpolateCoordAtDistance(
+  coords: readonly [number, number][],
+  cumDist: readonly number[],
+  clampedMeters: number,
+): { lat: number; lon: number; segIdx: number } {
+  let lo = 0
+  let hi = cumDist.length - 2
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (cumDist[mid]! <= clampedMeters) lo = mid
+    else hi = mid - 1
+  }
+  const d0 = cumDist[lo]!
+  const d1 = cumDist[lo + 1]!
+  const segLen = d1 - d0
+  const a = coords[lo]!
+  const b = coords[lo + 1]!
+  const t = segLen > 0 ? Math.max(0, Math.min(1, (clampedMeters - d0) / segLen)) : 0
+  return {
+    lat: a[1] + (b[1] - a[1]) * t,
+    lon: a[0] + (b[0] - a[0]) * t,
+    segIdx: lo,
+  }
+}
+
 export function sampleTrackPolyline(
   coords: readonly [number, number][],
   cumDist: readonly number[],
@@ -159,37 +184,23 @@ export function sampleTrackPolyline(
     }
   }
 
-  let lo = 0
-  let hi = cumDist.length - 2
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1
-    if (cumDist[mid]! <= clamped) lo = mid
-    else hi = mid - 1
-  }
-
-  const d0 = cumDist[lo]!
-  const d1 = cumDist[lo + 1]!
-  const segLen = d1 - d0
-  const a = coords[lo]!
-  const b = coords[lo + 1]!
-  const t = segLen > 0 ? Math.max(0, Math.min(1, (clamped - d0) / segLen)) : 0
-  const lon = a[0] + (b[0] - a[0]) * t
-  const lat = a[1] + (b[1] - a[1]) * t
+  const center = interpolateCoordAtDistance(coords, cumDist, clamped)
+  // Smooth chord tangent over ±12m eliminates abrupt bearing steps at polyline vertices.
+  const backDist = Math.max(0, clamped - 12)
+  const aheadDist = Math.min(total, clamped + 12)
+  const back = interpolateCoordAtDistance(coords, cumDist, backDist)
+  const ahead = interpolateCoordAtDistance(coords, cumDist, aheadDist)
 
   let bearing = 0
-  if (segLen > 0.25) {
-    bearing = geoBearingBetween({ lat: a[1], lon: a[0] }, { lat: b[1], lon: b[0] })
+  if (geoDistanceMeters(back, ahead) > 0.2) {
+    bearing = geoBearingBetween(back, ahead)
   } else {
-    // Look ahead/back slightly for a stable tangent on very dense points
-    const lookNext = coords[Math.min(coords.length - 1, lo + 2)]!
-    const lookPrev = coords[Math.max(0, lo - 1)]!
-    bearing = geoBearingBetween(
-      { lat: lookPrev[1], lon: lookPrev[0] },
-      { lat: lookNext[1], lon: lookNext[0] },
-    )
+    const a = coords[center.segIdx]!
+    const b = coords[center.segIdx + 1]!
+    bearing = geoBearingBetween({ lat: a[1], lon: a[0] }, { lat: b[1], lon: b[0] })
   }
 
-  return { lat, lon, bearing, clampedMeters: clamped }
+  return { lat: center.lat, lon: center.lon, bearing, clampedMeters: clamped }
 }
 
 function resolveVerifiedLegGrade(
@@ -322,7 +333,7 @@ export function buildLegTrackGeometry(
   }
 }
 
-function interpolateSegmentMotion(
+export function interpolateSegmentMotion(
   elapsedSec: number,
   durationSec: number,
   segmentDistMeters: number,

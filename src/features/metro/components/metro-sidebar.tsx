@@ -19,6 +19,8 @@ import type {
   MetroNetworkSnapshot,
   MetroScheduleSnapshot,
 } from '../metro.types'
+import type { MetroLiveFleetSnapshot } from '../metro-live'
+import { MetroFleetStatusStrip } from './metro-fleet-panel'
 import { MetroLineDetail } from './metro-line-detail'
 import { MetroPlanner } from './metro-planner'
 import { MetroStationDetail } from './metro-station-detail'
@@ -83,6 +85,11 @@ type Props = {
   onRetryLoad: () => void
   onRetrySchedules: () => void
   onRetryFares: () => void
+  fleetSnapshot?: MetroLiveFleetSnapshot
+  fleetLoading?: boolean
+  fleetError?: string
+  fleetStale?: boolean
+  onRetryFleet?: () => void
 }
 
 export function MetroSidebar({
@@ -144,6 +151,11 @@ export function MetroSidebar({
   onRetryLoad,
   onRetrySchedules,
   onRetryFares,
+  fleetSnapshot,
+  fleetLoading = false,
+  fleetError = '',
+  fleetStale = false,
+  onRetryFleet,
 }: Props) {
   const searchWrapRef = useRef<HTMLDivElement>(null)
 
@@ -354,6 +366,16 @@ export function MetroSidebar({
           </button>
         )}
       </div>
+
+      {onRetryFleet && (
+        <MetroFleetStatusStrip
+          snapshot={fleetSnapshot}
+          loading={fleetLoading}
+          error={fleetError}
+          stale={fleetStale}
+          onRetry={onRetryFleet}
+        />
+      )}
 
       <div className="panel-scroll">
         {loading && !network ? (

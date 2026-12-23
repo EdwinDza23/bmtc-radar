@@ -1,6 +1,24 @@
 import type { TransportMode } from './transport-mode.ts'
 
-export type RideCamera = 'chase' | 'front' | 'orbit'
+export type RideCamera = 'chase' | 'front' | 'window' | 'side' | 'orbit' | 'aerial' | 'map'
+
+export type WindowSide = 'left' | 'right'
+
+export type RideLightingMode = 'day' | 'sunset' | 'night'
+
+export const RIDE_CAMERA_ORDER: readonly RideCamera[] = [
+  'chase',
+  'front',
+  'window',
+  'side',
+  'orbit',
+  'aerial',
+  'map',
+]
+
+export function isRideCamera(value: string): value is RideCamera {
+  return (RIDE_CAMERA_ORDER as readonly string[]).includes(value)
+}
 
 export type JourneyViewMode = 'FOLLOW' | 'RIDE_3D'
 
@@ -29,6 +47,9 @@ export type JourneyTrackingState = {
   updatedAtMs: number
 }
 
+const EARTH_RADIUS_M = 6_371_000
+const EARTH_CIRCUMFERENCE_M = 40_075_016.686
+
 export function geoDistanceMeters(
   a: Pick<TrackingPoint, 'lat' | 'lon'>,
   b: Pick<TrackingPoint, 'lat' | 'lon'>,
@@ -39,7 +60,7 @@ export function geoDistanceMeters(
   const q =
     Math.sin(dLat / 2) ** 2 +
     Math.cos(radians(a.lat)) * Math.cos(radians(b.lat)) * Math.sin(dLon / 2) ** 2
-  return 6_371_000 * 2 * Math.atan2(Math.sqrt(q), Math.sqrt(1 - q))
+  return EARTH_RADIUS_M * 2 * Math.atan2(Math.sqrt(q), Math.sqrt(1 - q))
 }
 
 export function geoBearingBetween(
@@ -59,6 +80,18 @@ export function shortestAngleDelta(degrees: number): number {
   return (((degrees % 360) + 540) % 360) - 180
 }
 
+export function dampScalar(current: number, target: number, rate: number, dtSec: number): number {
+  if (dtSec <= 0) return current
+  if (rate >= 100) return target
+  return current + (target - current) * (1 - Math.exp(-rate * dtSec))
+}
+
+export function dampAngle(current: number, target: number, rate: number, dtSec: number): number {
+  if (dtSec <= 0) return current
+  if (rate >= 100) return target
+  return current + shortestAngleDelta(target - current) * (1 - Math.exp(-rate * dtSec))
+}
+
 export function advanceGeoPosition(
   lat: number,
   lon: number,
@@ -68,7 +101,7 @@ export function advanceGeoPosition(
   if (distanceMeters === 0) return { lat, lon }
   const radians = (degrees: number) => (degrees * Math.PI) / 180
   const toDegrees = (angle: number) => (angle * 180) / Math.PI
-  const angularDistance = distanceMeters / 6_371_000
+  const angularDistance = distanceMeters / EARTH_RADIUS_M
   const heading = radians(bearing)
   const latitude = radians(lat)
   const longitude = radians(lon)
@@ -93,6 +126,56 @@ export type RideCameraTarget = {
   zoom: number
   bearing: number
   pitch: number
+  fov: number
+  elevation: number
+}
+
+function clampNumber(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value))
+}
+
+function solveLookAtCamera(params: {
+  eye: { lat: number; lon: number; alt: number }
+  aim: { lat: number; lon: number; alt: number }
+  fov: number
+  viewportHeight?: number
+  minZoom?: number
+  maxZoom?: number
+  maxPitch?: number
+}): RideCameraTarget {
+  const {
+    eye,
+    aim,
+    fov,
+    viewportHeight = 800,
+    minZoom = 14,
+    maxZoom = 21.3,
+    maxPitch = 84.5,
+  } = params
+  const groundDist = Math.max(0.5, geoDistanceMeters(eye, aim))
+  const dz = aim.alt - eye.alt
+  const dist3D = Math.hypot(groundDist, dz)
+  const bearing = geoBearingBetween(eye, aim)
+  const rawPitch =
+    dz < 0
+      ? 90 - (Math.atan2(-dz, groundDist) * 180) / Math.PI
+      : 90 + (Math.atan2(dz, groundDist) * 180) / Math.PI
+  const pitch = clampNumber(rawPitch, 5, maxPitch)
+
+  const metersPerPxAtZoom0 =
+    (EARTH_CIRCUMFERENCE_M * Math.cos((aim.lat * Math.PI) / 180)) / 512
+  const cameraToCenterPx =
+    (0.5 / Math.tan(((fov * Math.PI) / 180) / 2)) * Math.max(320, viewportHeight)
+  const rawZoom = Math.log2((cameraToCenterPx * metersPerPxAtZoom0) / Math.max(1, dist3D))
+
+  return {
+    center: [aim.lon, aim.lat],
+    zoom: clampNumber(rawZoom, minZoom, maxZoom),
+    bearing,
+    pitch,
+    fov,
+    elevation: aim.alt,
+  }
 }
 
 export function computeRideCameraTarget(params: {
@@ -103,8 +186,18 @@ export function computeRideCameraTarget(params: {
   orbitSpinDegrees: number
   orbitZoom?: number
   orbitPitch?: number
-  aheadFrontMeters?: number
-  aheadChaseMeters?: number
+  lookYaw?: number
+  lookPitch?: number
+  windowSide?: WindowSide
+  baseElevationMeters?: number
+  consistMidOffsetMeters?: number
+  cabForwardMeters?: number
+  windowCoachOffsetMeters?: number
+  windowLateralMeters?: number
+  viewportHeight?: number
+  travelDistanceMeters?: number
+  isMoving?: boolean
+  reducedMotion?: boolean
 }): RideCameraTarget {
   const {
     point,
@@ -114,34 +207,183 @@ export function computeRideCameraTarget(params: {
     orbitSpinDegrees,
     orbitZoom,
     orbitPitch,
-    aheadFrontMeters = 150,
-    aheadChaseMeters = 52,
+    lookYaw = 0,
+    lookPitch = 0,
+    windowSide = 'right',
+    baseElevationMeters = 0,
+    consistMidOffsetMeters = -14,
+    cabForwardMeters = 8.4,
+    windowCoachOffsetMeters = -16.5,
+    windowLateralMeters = 1.66,
+    viewportHeight = 800,
+    travelDistanceMeters = 0,
+    isMoving = false,
+    reducedMotion = false,
   } = params
-  const ahead = camera === 'front' ? aheadFrontMeters : camera === 'chase' ? aheadChaseMeters : 0
-  const center =
-    ahead && point.bearing !== undefined
-      ? advanceGeoPosition(point.lat, point.lon, point.bearing, ahead)
-      : { lat: point.lat, lon: point.lon }
-  const baseBearing = point.bearing ?? currentBearing
-  const bearing =
-    camera === 'orbit'
-      ? shortestAngleDelta(baseBearing + orbitOffset + orbitSpinDegrees)
-      : camera
-        ? baseBearing
+
+  const heading = point.bearing ?? currentBearing
+
+  if (!camera) {
+    return {
+      center: [point.lon, point.lat],
+      zoom: 15.4,
+      bearing: 0,
+      pitch: 0,
+      fov: 36.87,
+      elevation: 0,
+    }
+  }
+
+  if (camera === 'map') {
+    return {
+      center: [point.lon, point.lat],
+      zoom: 14.8,
+      bearing: 0,
+      pitch: 18,
+      fov: 40,
+      elevation: baseElevationMeters,
+    }
+  }
+
+  if (camera === 'front') {
+    // Positioned at the lead cab nose/roofline so the tracks rush forward with zero car clipping.
+    const yawClamped = clampNumber(lookYaw, -38, 38)
+    const pitchOffset = clampNumber(lookPitch, -10, 12)
+    const eyeGeo = advanceGeoPosition(point.lat, point.lon, heading, cabForwardMeters)
+    const aimGeo = advanceGeoPosition(
+      eyeGeo.lat,
+      eyeGeo.lon,
+      heading + yawClamped,
+      74,
+    )
+    const swayZ =
+      isMoving && !reducedMotion ? 0.015 * Math.sin(travelDistanceMeters * 0.22) : 0
+    return solveLookAtCamera({
+      eye: { lat: eyeGeo.lat, lon: eyeGeo.lon, alt: baseElevationMeters + 3.15 + swayZ },
+      aim: {
+        lat: aimGeo.lat,
+        lon: aimGeo.lon,
+        alt: Math.max(baseElevationMeters + 0.35, baseElevationMeters + 1.05 + pitchOffset * 0.35),
+      },
+      fov: 55,
+      viewportHeight,
+      maxZoom: 21.3,
+      maxPitch: 84.5,
+    })
+  }
+
+  if (camera === 'window') {
+    // Eye just outside the passenger window of the coach, angled outward-forward so curves show the lead car.
+    const hand = windowSide === 'right' ? 1 : -1
+    const sway =
+      isMoving && !reducedMotion
+        ? 0.014 * Math.sin(travelDistanceMeters * 0.24) +
+          0.004 * Math.sin(travelDistanceMeters * 0.95)
         : 0
-  const defaultZoom = camera ? (camera === 'front' ? 17 : 16.6) : 15.4
-  const defaultPitch = camera ? (camera === 'front' ? 73 : camera === 'chase' ? 65 : 61) : 0
+    const coachCenter =
+      windowCoachOffsetMeters !== 0
+        ? advanceGeoPosition(
+            point.lat,
+            point.lon,
+            heading,
+            windowCoachOffsetMeters,
+          )
+        : { lat: point.lat, lon: point.lon }
+    const sideBearing = heading + hand * 90
+    const eyeGeo = advanceGeoPosition(
+      coachCenter.lat,
+      coachCenter.lon,
+      sideBearing,
+      windowLateralMeters + sway,
+    )
+    const yawClamped = clampNumber(lookYaw * hand, -48, 48)
+    const outAngle = clampNumber(34 + yawClamped, 14, 128)
+    const aimBearing = heading + hand * outAngle
+    const pitchTilt = clampNumber(lookPitch, -18, 22)
+    const aimGeo = advanceGeoPosition(eyeGeo.lat, eyeGeo.lon, aimBearing, 62)
+    return solveLookAtCamera({
+      eye: { lat: eyeGeo.lat, lon: eyeGeo.lon, alt: baseElevationMeters + 2.45 + sway * 0.35 },
+      aim: {
+        lat: aimGeo.lat,
+        lon: aimGeo.lon,
+        alt: Math.max(baseElevationMeters + 0.15, baseElevationMeters + 0.95 + pitchTilt * 0.45),
+      },
+      fov: 54,
+      viewportHeight,
+      maxZoom: 21.3,
+      maxPitch: 84.5,
+    })
+  }
+
+  if (camera === 'chase') {
+    const midGeo = advanceGeoPosition(point.lat, point.lon, heading, consistMidOffsetMeters * 0.3)
+    return {
+      center: [midGeo.lon, midGeo.lat],
+      zoom: 19.45,
+      bearing: shortestAngleDelta(heading + 12 + lookYaw),
+      pitch: clampNumber(69 + lookPitch, 30, 82),
+      fov: 46,
+      elevation: baseElevationMeters + 1.6,
+    }
+  }
+
+  if (camera === 'side') {
+    const midGeo = advanceGeoPosition(point.lat, point.lon, heading, consistMidOffsetMeters)
+    return {
+      center: [midGeo.lon, midGeo.lat],
+      zoom: 19.35,
+      bearing: shortestAngleDelta(heading - 82 + lookYaw),
+      pitch: clampNumber(72 + lookPitch, 28, 82),
+      fov: 44,
+      elevation: baseElevationMeters + 1.5,
+    }
+  }
+
+  if (camera === 'aerial') {
+    const aheadGeo = advanceGeoPosition(point.lat, point.lon, heading, 24)
+    return {
+      center: [aheadGeo.lon, aheadGeo.lat],
+      zoom: 17.55,
+      bearing: shortestAngleDelta(heading - 34 + lookYaw),
+      pitch: clampNumber(52 + lookPitch, 24, 76),
+      fov: 48,
+      elevation: baseElevationMeters + 1.2,
+    }
+  }
+
+  // 'orbit'
+  const midGeo = advanceGeoPosition(point.lat, point.lon, heading, consistMidOffsetMeters)
   return {
-    center: [center.lon, center.lat],
-    zoom:
-      camera === 'orbit' && orbitZoom !== undefined
-        ? Math.max(15, Math.min(18, orbitZoom))
-        : defaultZoom,
-    bearing,
-    pitch:
-      camera === 'orbit' && orbitPitch !== undefined
-        ? Math.max(20, Math.min(78, orbitPitch))
-        : defaultPitch,
+    center: [midGeo.lon, midGeo.lat],
+    zoom: orbitZoom !== undefined ? clampNumber(orbitZoom, 17.2, 20.8) : 19.2,
+    bearing: shortestAngleDelta(heading + orbitOffset + orbitSpinDegrees),
+    pitch: orbitPitch !== undefined ? clampNumber(orbitPitch, 22, 80) : 62,
+    fov: 45,
+    elevation: baseElevationMeters + 1.5,
+  }
+}
+
+export function smoothRideCameraPose(
+  current: RideCameraTarget,
+  target: RideCameraTarget,
+  dtSec: number,
+  options?: { transitionProgress?: number; reducedMotion?: boolean },
+): RideCameraTarget {
+  if (options?.reducedMotion || dtSec <= 0) return target
+  const blend = options?.transitionProgress ?? 1
+  const posRate = 4.5 + blend * 9.5
+  const angleRate = 4.2 + blend * 7.8
+  const scalarRate = 4.5 + blend * 7.5
+  return {
+    center: [
+      dampScalar(current.center[0], target.center[0], posRate, dtSec),
+      dampScalar(current.center[1], target.center[1], posRate, dtSec),
+    ],
+    zoom: dampScalar(current.zoom, target.zoom, scalarRate, dtSec),
+    bearing: dampAngle(current.bearing, target.bearing, angleRate, dtSec),
+    pitch: dampScalar(current.pitch, target.pitch, scalarRate, dtSec),
+    fov: dampScalar(current.fov, target.fov, scalarRate, dtSec),
+    elevation: dampScalar(current.elevation, target.elevation, scalarRate, dtSec),
   }
 }
 

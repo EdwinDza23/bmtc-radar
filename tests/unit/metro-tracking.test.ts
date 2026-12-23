@@ -4,8 +4,11 @@ import { resolve } from 'node:path'
 import { describe, it } from 'node:test'
 import * as THREE from 'three'
 import {
+  advanceGeoPosition,
   computeRideCameraTarget,
+  geoBearingBetween,
   geoDistanceMeters,
+  smoothRideCameraPose,
 } from '../../src/core/tracking.ts'
 import {
   createEmptyTransientState,
@@ -323,7 +326,7 @@ describe('Metro Follow timeline, map layers, and mode switching', () => {
 })
 
 describe('Metro 3D Ride camera math, consist orientation, and Three.js disposal', () => {
-  it('computes Front, Orbit, and Chase camera targets and multi-car consist poses', () => {
+  it('computes all 7 distinct camera targets, smooth damping, and multi-car consist poses', () => {
     const res = calculateMetroRoutes(realNetwork, realSchedules, 'indiranagar', 'mg_road', {
       dateStr: WEEKDAY_DATE,
       timeSec: MORNING_SEC,
@@ -340,38 +343,100 @@ describe('Metro 3D Ride camera math, consist orientation, and Three.js disposal'
     const state = estimator.estimateAt(midTime)
     assert.ok(state.position)
 
-    const front = computeRideCameraTarget({
-      point: state.position!,
-      camera: 'front',
-      currentBearing: 0,
-      orbitOffset: 45,
-      orbitSpinDegrees: 30,
-    })
-    const orbit = computeRideCameraTarget({
-      point: state.position!,
-      camera: 'orbit',
-      currentBearing: 0,
-      orbitOffset: 45,
-      orbitSpinDegrees: 30,
-      orbitZoom: 17.2,
-      orbitPitch: 52,
-    })
+    const point = state.position!
     const chase = computeRideCameraTarget({
-      point: state.position!,
+      point,
       camera: 'chase',
       currentBearing: 0,
       orbitOffset: 45,
       orbitSpinDegrees: 30,
+      baseElevationMeters: 4.68,
+    })
+    const front = computeRideCameraTarget({
+      point,
+      camera: 'front',
+      currentBearing: 0,
+      orbitOffset: 45,
+      orbitSpinDegrees: 30,
+      baseElevationMeters: 4.68,
+    })
+    const winRight = computeRideCameraTarget({
+      point,
+      camera: 'window',
+      windowSide: 'right',
+      currentBearing: 0,
+      orbitOffset: 45,
+      orbitSpinDegrees: 30,
+      baseElevationMeters: 4.68,
+    })
+    const winLeft = computeRideCameraTarget({
+      point,
+      camera: 'window',
+      windowSide: 'left',
+      currentBearing: 0,
+      orbitOffset: 45,
+      orbitSpinDegrees: 30,
+      baseElevationMeters: 4.68,
+    })
+    const side = computeRideCameraTarget({
+      point,
+      camera: 'side',
+      currentBearing: 0,
+      orbitOffset: 45,
+      orbitSpinDegrees: 30,
+      baseElevationMeters: 4.68,
+    })
+    const orbit = computeRideCameraTarget({
+      point,
+      camera: 'orbit',
+      currentBearing: 0,
+      orbitOffset: 45,
+      orbitSpinDegrees: 30,
+      orbitZoom: 19.6,
+      orbitPitch: 52,
+      baseElevationMeters: 4.68,
+    })
+    const aerial = computeRideCameraTarget({
+      point,
+      camera: 'aerial',
+      currentBearing: 0,
+      orbitOffset: 45,
+      orbitSpinDegrees: 30,
+      baseElevationMeters: 4.68,
+    })
+    const mapView = computeRideCameraTarget({
+      point,
+      camera: 'map',
+      currentBearing: 0,
+      orbitOffset: 45,
+      orbitSpinDegrees: 30,
+      baseElevationMeters: 4.68,
     })
 
-    // Front faces along train heading with steeper pitch/zoom; Orbit centers directly on train
-    assert.equal(front.zoom, 17)
-    assert.equal(front.pitch, 73)
-    assert.deepEqual(orbit.center, [state.position!.lon, state.position!.lat])
-    assert.equal(orbit.zoom, 17.2)
+    // Each of the 7 views provides a distinct perspective, zoom, pitch, and FOV
+    assert.equal(chase.zoom, 19.45)
+    assert.equal(chase.pitch, 69)
+    assert.ok(front.pitch > 80 && front.zoom > 18.5 && front.fov === 55)
+    assert.ok(winRight.pitch > 78 && winRight.fov === 54)
+    assert.notEqual(Math.round(winRight.bearing), Math.round(winLeft.bearing))
+    assert.equal(side.zoom, 19.35)
+    assert.equal(side.pitch, 72)
+    assert.equal(orbit.zoom, 19.6)
     assert.equal(orbit.pitch, 52)
-    assert.equal(chase.zoom, 16.6)
-    assert.equal(chase.pitch, 65)
+    assert.equal(aerial.zoom, 17.55)
+    assert.equal(aerial.pitch, 52)
+    assert.equal(mapView.zoom, 14.8)
+    assert.equal(mapView.bearing, 0)
+    assert.equal(mapView.pitch, 18)
+
+    // Smooth damping converges without wrapping 359 -> 1 the long way around
+    const damped = smoothRideCameraPose(
+      { ...chase, bearing: 358 },
+      { ...chase, bearing: 4 },
+      0.016,
+      { transitionProgress: 1 },
+    )
+    assert.ok(damped.bearing > 358 || damped.bearing < 4, `Expected shortest-arc wrap, got ${damped.bearing}`)
 
     // 3-car articulated consist stays ordered along the track
     const cars = estimator.getConsistCarsAt(midTime, 3, 16.5)

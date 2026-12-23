@@ -27,7 +27,12 @@ import {
   X,
 } from 'lucide-react'
 import { MapCanvas } from './MapCanvas'
-import { RidePanel, type RideCamera } from './RidePanel'
+import {
+  RidePanel,
+  type RideCamera,
+  type RideLightingMode,
+  type WindowSide,
+} from './RidePanel'
 import { closestPattern, nextStopAlongRoute } from './routeProgress'
 import { fetchVehicles } from './realtime'
 import type { Network, Pattern, Route, Stop, Vehicle } from './types'
@@ -88,6 +93,13 @@ import type {
   MetroScheduleSnapshot,
   MetroShapesMap,
 } from './features/metro/metro.types'
+import {
+  createMetroLiveFleet,
+  type MetroLiveFleet,
+  type MetroLiveFleetSnapshot,
+} from './features/metro/metro-live'
+import { loadMetroScheduleProvider } from './features/metro/metro-schedule-provider'
+import { MetroFleetTrainCard } from './features/metro/components/metro-fleet-panel'
 import { MetroNetworkFilters } from './features/metro/components/metro-network-filters'
 import { MetroSidebar } from './features/metro/components/metro-sidebar'
 import { decodePolyline } from './core/polyline'
@@ -298,6 +310,14 @@ function App() {
   const [metroWebglFallbackNotice, setMetroWebglFallbackNotice] = useState('')
   const [metroTrackingSnapshot, setMetroTrackingSnapshot] = useState<MetroTrackingState>()
   const metroTimelineRef = useRef<MetroTimelineState | undefined>(undefined)
+  const metroFleetRef = useRef<MetroLiveFleet | undefined>(undefined)
+  const [metroFleetSnapshot, setMetroFleetSnapshot] = useState<MetroLiveFleetSnapshot>()
+  const [metroFleetLoading, setMetroFleetLoading] = useState(false)
+  const [metroFleetError, setMetroFleetError] = useState('')
+  const [metroFleetRetryCount, setMetroFleetRetryCount] = useState(0)
+  const [selectedMetroTrainId, setSelectedMetroTrainId] = useState('')
+  const [followMetroTrainId, setFollowMetroTrainId] = useState('')
+  const [metroFleetStale, setMetroFleetStale] = useState(false)
 
   const [network, setNetwork] = useState<Network>()
   const [networkError, setNetworkError] = useState('')
@@ -322,6 +342,10 @@ function App() {
   const [followVehicleId, setFollowVehicleId] = useState('')
   const [rideVehicleId, setRideVehicleId] = useState('')
   const [rideCamera, setRideCamera] = useState<RideCamera>('chase')
+  const [rideWindowSide, setRideWindowSide] = useState<WindowSide>('right')
+  const [rideLightingOverride, setRideLightingOverride] = useState<RideLightingMode | undefined>(
+    undefined,
+  )
   const [rideControlsVisible, setRideControlsVisible] = useState(true)
   const [ridePlaybackSpeed, setRidePlaybackSpeed] = useState<1 | 2 | 4>(1)
   const [location, setLocation] = useState<{ lat: number; lon: number }>()
@@ -500,6 +524,130 @@ function App() {
       })
     return () => controller.abort()
   }, [metroSchedules, metroSchedulesRetryCount, transportMode])
+
+  useEffect(() => {
+    if (transportMode !== 'metro') {
+      metroFleetRef.current?.clear()
+      metroFleetRef.current = undefined
+      setMetroFleetSnapshot(undefined)
+      setMetroFleetLoading(false)
+      setMetroFleetError('')
+      setMetroFleetStale(false)
+      setSelectedMetroTrainId('')
+      setFollowMetroTrainId('')
+      return
+    }
+
+    const controller = new AbortController()
+    const epoch = modeEpochRef.current
+    let timer: number | undefined
+    let disposed = false
+
+    const tickFleet = async () => {
+      const fleet = metroFleetRef.current
+      if (!fleet || disposed || activeModeRef.current !== 'metro') return
+      try {
+        const snap = await fleet.update(Date.now())
+        if (
+          disposed ||
+          !isModeResponseCurrent('metro', epoch, activeModeRef.current, modeEpochRef.current)
+        ) {
+          return
+        }
+        setMetroFleetSnapshot(snap)
+        if (snap.status === 'error') {
+          setMetroFleetError(snap.errorMessage ?? 'Scheduled Metro trains are unavailable.')
+          setMetroFleetStale(true)
+        } else {
+          setMetroFleetError('')
+          setMetroFleetStale(false)
+        }
+      } catch (err: unknown) {
+        if (disposed) return
+        setMetroFleetError(
+          err instanceof Error ? err.message : 'Scheduled Metro trains are unavailable.',
+        )
+        setMetroFleetStale(true)
+      }
+    }
+
+    setMetroFleetLoading(true)
+    setMetroFleetError('')
+    loadMetroScheduleProvider(controller.signal)
+      .then((provider) => {
+        if (
+          disposed ||
+          !isModeResponseCurrent('metro', epoch, activeModeRef.current, modeEpochRef.current)
+        ) {
+          return
+        }
+        const fleet = createMetroLiveFleet({ provider })
+        metroFleetRef.current = fleet
+        return tickFleet()
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return
+        if (
+          disposed ||
+          !isModeResponseCurrent('metro', epoch, activeModeRef.current, modeEpochRef.current)
+        ) {
+          return
+        }
+        setMetroFleetError(
+          err instanceof Error ? err.message : 'Could not load scheduled Metro trains.',
+        )
+        setMetroFleetStale(false)
+      })
+      .finally(() => {
+        if (!disposed) setMetroFleetLoading(false)
+      })
+
+    timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && activeModeRef.current === 'metro') {
+        void tickFleet()
+      }
+    }, 2000)
+
+    return () => {
+      disposed = true
+      controller.abort()
+      if (timer !== undefined) window.clearInterval(timer)
+    }
+  }, [metroFleetRetryCount, transportMode])
+
+  const selectedMetroTrain = useMemo(
+    () =>
+      selectedMetroTrainId ? metroFleetSnapshot?.trainsById.get(selectedMetroTrainId) : undefined,
+    [metroFleetSnapshot, selectedMetroTrainId],
+  )
+
+  useEffect(() => {
+    if (
+      selectedMetroTrainId &&
+      metroFleetSnapshot &&
+      !metroFleetSnapshot.trainsById.has(selectedMetroTrainId)
+    ) {
+      setSelectedMetroTrainId('')
+      setFollowMetroTrainId('')
+    }
+  }, [metroFleetSnapshot, selectedMetroTrainId])
+
+  const handleSelectMetroTrain = useCallback((trainId: string) => {
+    setSelectedMetroTrainId(trainId)
+    setFollowMetroTrainId('')
+  }, [])
+
+  const handleToggleFollowMetroTrain = useCallback(() => {
+    if (!selectedMetroTrainId) return
+    setFollowMetroTrainId((current) =>
+      current === selectedMetroTrainId ? '' : selectedMetroTrainId,
+    )
+  }, [selectedMetroTrainId])
+
+  const handleCloseMetroTrain = useCallback(() => {
+    setSelectedMetroTrainId('')
+    setFollowMetroTrainId('')
+  }, [])
 
   useEffect(() => {
     if (
@@ -829,6 +977,8 @@ function App() {
     setMetroRideActive(false)
     setMetroRideCamera('chase')
     setMetroRideControlsVisible(true)
+    setRideWindowSide('right')
+    setRideLightingOverride(undefined)
     setMetroPlaybackPaused(false)
     setMetroPlaybackSpeed(1)
     setMetroWebglFallbackNotice('')
@@ -935,7 +1085,7 @@ function App() {
     }
     syncOnce()
     if (metroPlaybackPaused) return
-    const timer = window.setInterval(syncOnce, 450)
+    const timer = window.setInterval(syncOnce, metroRideActive ? 220 : 450)
     return () => window.clearInterval(timer)
   }, [
     ensureMetroTimeline,
@@ -988,6 +1138,7 @@ function App() {
     setMetroWebglFallbackNotice('')
     setMetroFollowActive(true)
     setMetroRideControlsVisible(true)
+    setRideLightingOverride(undefined)
     setMetroRideActive(true)
   }, [ensureMetroTimeline, metroEstimator, metroSelectedJourney])
 
@@ -1157,6 +1308,7 @@ function App() {
     if (!selectedVehicle) return
     setRideVehicleId(selectedVehicle.id)
     setRideCamera('chase')
+    setRideLightingOverride(undefined)
     setRideControlsVisible(true)
     setFollowVehicleId(selectedVehicle.id)
     if (playbackRate !== 0 && ![1, 2, 4].includes(playbackRate)) setPlaybackRate(ridePlaybackSpeed)
@@ -1266,6 +1418,34 @@ function App() {
   }
 
   const isAnyRiding = Boolean(rideVehicleId || (transportMode === 'metro' && metroRideActive))
+  const effectiveRideLighting: RideLightingMode =
+    rideLightingOverride ?? (resolvedTheme === 'dark' ? 'night' : 'day')
+  const cycleRideLighting = () => {
+    setRideLightingOverride((current) => {
+      const active = current ?? (resolvedTheme === 'dark' ? 'night' : 'day')
+      return active === 'day' ? 'sunset' : active === 'sunset' ? 'night' : 'day'
+    })
+  }
+  const shareRide = async () => {
+    const title =
+      transportMode === 'metro' && metroSelectedJourney
+        ? `Namma Metro 3D Ride: ${metroStationsById.get(metroSelectedJourney.originStationId)?.name ?? metroSelectedJourney.originStationId} → ${metroStationsById.get(metroSelectedJourney.destinationStationId)?.name ?? metroSelectedJourney.destinationStationId}`
+        : `BMTC 3D Ride: ${rideRoute?.number ?? 'Bus'}`
+    const url = window.location.href
+    try {
+      if (navigator.share) {
+        await navigator.share({ title, url })
+        return true
+      }
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url)
+        return true
+      }
+    } catch {
+      // Ignore user-cancelled share sheet or blocked clipboard
+    }
+    return false
+  }
 
   return (
     <main className={`app-shell${isAnyRiding ? ' is-riding' : ''}`}>
@@ -1290,13 +1470,23 @@ function App() {
                 selectedStationId: selectedMetroStationId,
                 selectedJourney: metroSelectedJourney,
                 followActive: metroFollowActive,
-                ride: metroRideActive ? { camera: metroRideCamera } : undefined,
+                ride: metroRideActive
+                  ? {
+                      camera: metroRideCamera,
+                      windowSide: rideWindowSide,
+                      lighting: effectiveRideLighting,
+                    }
+                  : undefined,
                 trackingSnapshot: metroTrackingSnapshot,
                 estimatorTracks: metroEstimator?.tracks,
                 getLiveTracking: getMetroLiveTracking,
                 onRideWebGLUnavailable: handleMetroWebGLFallback,
                 onSelectLine: openMetroLine,
                 onSelectStation: openMetroStation,
+                fleetTrains: metroFleetSnapshot?.trains,
+                selectedTrainId: selectedMetroTrainId,
+                followTrainId: followMetroTrainId,
+                onSelectTrain: handleSelectMetroTrain,
               }
             : undefined
         }
@@ -1307,7 +1497,16 @@ function App() {
         sidebarCollapsed={sidebarCollapsed}
         mapTheme={resolvedTheme}
         followVehicleId={followVehicleId}
-        ride={rideVehicleId ? { vehicleId: rideVehicleId, camera: rideCamera } : undefined}
+        ride={
+          rideVehicleId
+            ? {
+                vehicleId: rideVehicleId,
+                camera: rideCamera,
+                windowSide: rideWindowSide,
+                lighting: effectiveRideLighting,
+              }
+            : undefined
+        }
         mapTimestamp={mapTime}
       />
 
@@ -1433,6 +1632,11 @@ function App() {
               clearMetroFareCache()
               setMetroFaresRetryCount((count) => count + 1)
             }}
+            fleetSnapshot={metroFleetSnapshot}
+            fleetLoading={metroFleetLoading}
+            fleetError={metroFleetError}
+            fleetStale={metroFleetStale}
+            onRetryFleet={() => setMetroFleetRetryCount((count) => count + 1)}
           />
         ) : (
           <>
@@ -2053,6 +2257,8 @@ function App() {
               : undefined
           }
           camera={rideCamera}
+          windowSide={rideWindowSide}
+          lighting={effectiveRideLighting}
           visible={rideControlsVisible}
           time={mapTime}
           playbackRate={playbackRate}
@@ -2060,6 +2266,9 @@ function App() {
           historyStart={historyRange.start}
           historyEnd={historyRange.end}
           onCamera={setRideCamera}
+          onWindowSide={setRideWindowSide}
+          onCycleLighting={cycleRideLighting}
+          onShare={shareRide}
           onTogglePlayback={toggleRidePlayback}
           onPlaybackSpeed={chooseRidePlaybackSpeed}
           onSeek={(time) => {
@@ -2094,11 +2303,16 @@ function App() {
               onSwitchToFollow: switchMetroRideToFollow,
             }}
             camera={metroRideCamera}
+            windowSide={rideWindowSide}
+            lighting={effectiveRideLighting}
             visible={metroRideControlsVisible}
             time={null}
             playbackRate={metroPlaybackPaused ? 0 : metroPlaybackSpeed}
             playbackSpeed={metroPlaybackSpeed}
             onCamera={setMetroRideCamera}
+            onWindowSide={setRideWindowSide}
+            onCycleLighting={cycleRideLighting}
+            onShare={shareRide}
             onTogglePlayback={toggleMetroPlaybackPause}
             onPlaybackSpeed={changeMetroPlaybackSpeed}
             onSeek={seekMetroTracking}
@@ -2108,6 +2322,19 @@ function App() {
             onExit={exitMetroRide3D}
           />
         )}
+
+      {transportMode === 'metro' && !metroRideActive && selectedMetroTrain && (
+        <MetroFleetTrainCard
+          train={selectedMetroTrain}
+          line={metroLinesById.get(selectedMetroTrain.lineId)}
+          stationsById={metroStationsById}
+          following={followMetroTrainId === selectedMetroTrain.id}
+          stale={metroFleetStale}
+          onToggleFollow={handleToggleFollowMetroTrain}
+          onSelectStation={openMetroStation}
+          onClose={handleCloseMetroTrain}
+        />
+      )}
 
       <div className="map-top-controls">
         {transportMode === 'bmtc' && (
