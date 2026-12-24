@@ -9,7 +9,13 @@ import {
 import type { MetroLiveTrainRecord } from './metro-live.ts'
 import { buildTrackElevationSampler } from './metro-elevation.ts'
 import type { MetroInfrastructureSnapshot } from './metro-infrastructure.types.ts'
-import { smoothMetroTrackPoints } from './metro-environment3d.ts'
+import {
+  buildLineDoubleTrackPair,
+  cleanMetroGeoCenterline,
+  METRO_DOUBLE_TRACK_SPACING_METERS,
+  METRO_TRACK_HALF_SPACING_METERS,
+  offsetGeoPolyline,
+} from './metro-track-geometry.ts'
 import { isLineVisible } from './metro-network.ts'
 import {
   buildCumulativeDistances,
@@ -137,25 +143,17 @@ export function createMetroFleetMotionEngine(options?: {
     if (cached) return cached
     const encoded = shapes[shapeId]
     if (!encoded) return undefined
-    const rawCoords = decodePolyline(encoded)
-    if (rawCoords.length < 2) return undefined
+    const decoded = decodePolyline(encoded)
+    if (decoded.length < 2) return undefined
 
-    const originLon = rawCoords[0]![0]
-    const originLat = rawCoords[0]![1]
-    const metersPerDegLat = 111_320
-    const metersPerDegLon = metersPerDegLat * Math.cos((originLat * Math.PI) / 180)
-    const rawLocal = rawCoords.map(([lon, lat]) => ({
-      x: (lon - originLon) * metersPerDegLon,
-      y: (lat - originLat) * metersPerDegLat,
-    }))
-    const smoothedLocal = smoothMetroTrackPoints(rawLocal)
+    // Clean Z-shapes/hairpins and shift to left-hand directional running track (-2.1m).
+    // Because RETURN shapes travel in opposite direction (B -> A), -2.1m relative to travel
+    // places RETURN trains at +2.1m relative to GO centerline — strictly parallel, 4.2m apart.
+    const cleaned = cleanMetroGeoCenterline(decoded, { filletCurves: true })
     const coords: [number, number][] =
-      smoothedLocal.length >= 2
-        ? smoothedLocal.map((p) => [
-            originLon + p.x / metersPerDegLon,
-            originLat + p.y / metersPerDegLat,
-          ])
-        : rawCoords
+      cleaned.length >= 2
+        ? offsetGeoPolyline(cleaned, -METRO_TRACK_HALF_SPACING_METERS)
+        : decoded
 
     const cumDistMeters = buildCumulativeDistances(coords)
     const totalLengthMeters = cumDistMeters[cumDistMeters.length - 1] ?? 0
@@ -452,34 +450,21 @@ export function buildMetroNetworkTrackGeometries(
     if (!isLineVisible(line) || !line.isJourneyEnabled) continue
 
     const primaryDir = line.directions[0]
-    const shapeId = primaryDir?.shapeId ?? line.shapeIds[0] ?? ''
     const stationIds =
       primaryDir && primaryDir.stationIds.length >= 2 ? primaryDir.stationIds : line.stationIds
     if (stationIds.length < 2) continue
 
-    const encoded = shapeId ? shapes[shapeId] : undefined
+    const doubleTrackPair = buildLineDoubleTrackPair(line, shapes, { filletCurves: true })
     let coords: [number, number][] = []
+    let goTrackCoords: [number, number][] | undefined
+    let returnTrackCoords: [number, number][] | undefined
     let geometrySource: 'shape' | 'stations' | 'none' = 'none'
 
-    if (encoded) {
-      const decoded = decodePolyline(encoded)
-      if (decoded.length >= 2) {
-        const originLon = decoded[0]![0]
-        const originLat = decoded[0]![1]
-        const mLat = 111_320
-        const mLon = mLat * Math.cos((originLat * Math.PI) / 180)
-        const smoothedLocal = smoothMetroTrackPoints(
-          decoded.map(([lon, lat]) => ({
-            x: (lon - originLon) * mLon,
-            y: (lat - originLat) * mLat,
-          })),
-        )
-        coords =
-          smoothedLocal.length >= 2
-            ? smoothedLocal.map((p) => [originLon + p.x / mLon, originLat + p.y / mLat])
-            : decoded
-        geometrySource = 'shape'
-      }
+    if (doubleTrackPair) {
+      coords = doubleTrackPair.centerlineCoords
+      goTrackCoords = doubleTrackPair.goTrack.coords
+      returnTrackCoords = doubleTrackPair.returnTrack.coords
+      geometrySource = 'shape'
     }
 
     if (coords.length < 2) {
@@ -488,7 +473,9 @@ export function buildMetroNetworkTrackGeometries(
         .filter((s): s is MetroStation => Boolean(s))
         .map((s) => [s.lon, s.lat] as [number, number])
       if (fallbackCoords.length >= 2) {
-        coords = fallbackCoords
+        coords = cleanMetroGeoCenterline(fallbackCoords, { filletCurves: true })
+        goTrackCoords = offsetGeoPolyline(coords, -METRO_TRACK_HALF_SPACING_METERS)
+        returnTrackCoords = offsetGeoPolyline(coords, METRO_TRACK_HALF_SPACING_METERS).reverse()
         geometrySource = 'stations'
       }
     }
@@ -574,6 +561,15 @@ export function buildMetroNetworkTrackGeometries(
       grade,
       elevationSampler,
       corridorProfile,
+      direction: '0',
+      trackRole: 'go',
+      trackId: `${line.id}-corridor`,
+      trackOffsetMeters: 0,
+      trackSpacingMeters: METRO_DOUBLE_TRACK_SPACING_METERS,
+      centerlineCoords: coords,
+      centerlineCumDistMeters: cumDistMeters,
+      goTrackCoords,
+      returnTrackCoords,
     })
   }
 

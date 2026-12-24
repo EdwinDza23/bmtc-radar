@@ -1,4 +1,11 @@
 import { decodePolyline } from '../../core/polyline.ts'
+import {
+  buildLineDoubleTrackPair,
+  cleanMetroGeoCenterline,
+  METRO_TRACK_HALF_SPACING_METERS,
+  offsetGeoPolyline,
+  type MetroDoubleTrackPair,
+} from './metro-track-geometry.ts'
 import type {
   MetroFeedDiagnostic,
   MetroLiveTrainRecord,
@@ -58,6 +65,11 @@ function buildPatternTrackCache(
   const stationsById = new Map<string, MetroStation>(
     data.network.stations.map((station) => [station.id, station]),
   )
+  const doubleTrackPairsByLine = new Map<string, MetroDoubleTrackPair>()
+  for (const line of data.network.lines) {
+    const pair = buildLineDoubleTrackPair(line, data.shapes, { filletCurves: true })
+    if (pair) doubleTrackPairsByLine.set(line.id, pair)
+  }
   const cache = new Map<string, CachedPatternTrack>()
 
   for (const pattern of data.schedules.patterns) {
@@ -82,7 +94,24 @@ function buildPatternTrackCache(
       continue
     }
 
-    const coords = decodePolyline(encoded)
+    const pair = doubleTrackPairsByLine.get(pattern.lineId)
+    let coords: [number, number][] = []
+    if (pair) {
+      const dirTrack = pattern.direction === '1' ? pair.returnTrack : pair.goTrack
+      coords = dirTrack.coords
+    } else {
+      const decoded = decodePolyline(encoded)
+      const fallbackRaw =
+        decoded.length >= 2
+          ? decoded
+          : pattern.stationIds
+              .map((sid) => stationsById.get(sid))
+              .filter((s): s is MetroStation => Boolean(s))
+              .map((s) => [s.lon, s.lat] as [number, number])
+      const cleaned = cleanMetroGeoCenterline(fallbackRaw, { filletCurves: true })
+      coords = offsetGeoPolyline(cleaned, -METRO_TRACK_HALF_SPACING_METERS)
+    }
+
     if (coords.length < 2) {
       diagnostics.push({
         code: 'INVALID_SHAPE',

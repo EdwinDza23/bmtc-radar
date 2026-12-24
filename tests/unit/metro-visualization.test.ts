@@ -351,7 +351,11 @@ describe('Metro MapLibre GeoJSON generation and layer lifecycle', () => {
     assert.equal(greenFeature?.properties?.dimmed, true)
 
     const selectedGeoJson = buildMetroSelectedLineGeoJson(displayLines, realShapes, 'purple')
-    assert.equal(selectedGeoJson.features.length, 1)
+    assert.equal(selectedGeoJson.features.length, 2)
+    assert.deepEqual(
+      selectedGeoJson.features.map((f) => f.properties?.trackRole).sort(),
+      ['go', 'return'],
+    )
 
     const stationsGeoJson = buildMetroStationsGeoJson(
       realNetwork.stations,
@@ -392,7 +396,8 @@ describe('Metro MapLibre GeoJSON generation and layer lifecycle', () => {
     })
 
     const lineSource = map.getSource('metro-lines') as { data: { features: unknown[] } }
-    assert.equal(lineSource.data.features.length, 4)
+    // 4 operational lines × 2 independent directional tracks (GO and RETURN) = 8 features
+    assert.equal(lineSource.data.features.length, 8)
 
     // Switching back to BMTC cleans up all Metro layers and sources.
     removeMetroLayersAndSources(map)

@@ -11,7 +11,15 @@ import {
   buildTrackElevationSampler,
   type TrackElevationSampler,
 } from './metro-elevation.ts'
-import { smoothMetroTrackPoints } from './metro-environment3d.ts'
+import {
+  buildLineDoubleTrackPair,
+  cleanMetroGeoCenterline,
+  METRO_DOUBLE_TRACK_SPACING_METERS,
+  METRO_TRACK_HALF_SPACING_METERS,
+  offsetGeoPolyline,
+  type MetroTrackDirection,
+  type MetroTrackRole,
+} from './metro-track-geometry.ts'
 import type {
   MetroCorridorProfile,
   MetroInfrastructureSnapshot,
@@ -36,6 +44,7 @@ export type MetroLegTrackGeometry = {
   legIndex: number
   lineId: string
   color: string
+  /** Track geometry oriented in the train's travel direction (GO/RETURN offset track for journey legs; centerline for corridor records). */
   coords: [number, number][]
   cumDistMeters: number[]
   totalLengthMeters: number
@@ -53,6 +62,18 @@ export type MetroLegTrackGeometry = {
   grade: MetroInfrastructureGrade
   elevationSampler?: TrackElevationSampler
   corridorProfile?: MetroCorridorProfile
+  direction?: MetroTrackDirection
+  trackRole?: MetroTrackRole
+  trackId?: string
+  trackOffsetMeters?: number
+  trackSpacingMeters?: number
+  /** Cleaned Z-shape-free corridor centerline (shared by viaduct, piers, and platforms). */
+  centerlineCoords?: [number, number][]
+  centerlineCumDistMeters?: number[]
+  /** Independent parallel GO track (direction '0', A -> B). */
+  goTrackCoords?: [number, number][]
+  /** Independent parallel RETURN track (direction '1', B -> A). */
+  returnTrackCoords?: [number, number][]
 }
 
 export type MetroTrackingState = JourneyTrackingState & {
@@ -299,9 +320,63 @@ export function buildLegTrackGeometry(
   const encoded = leg.shapeId ? shapes[leg.shapeId] : undefined
 
   let coords: [number, number][] = []
+  let centerlineCoords: [number, number][] = []
+  let goTrackCoords: [number, number][] | undefined
+  let returnTrackCoords: [number, number][] | undefined
+  let trackOffsetMeters = 0
   let geometrySource: 'shape' | 'stations' | 'none' = 'none'
+  const direction: MetroTrackDirection = leg.direction === '1' ? '1' : '0'
+  const trackRole: MetroTrackRole = direction === '1' ? 'return' : 'go'
 
-  if (encoded && board && alight) {
+  const doubleTrackPair = line ? buildLineDoubleTrackPair(line, shapes, { filletCurves: true }) : null
+
+  if (doubleTrackPair && board && alight) {
+    // Slice strictly along the cleaned canonical centerline first, then derive the
+    // exact directional track slice (GO = -2.1m, RETURN = +2.1m reversed) so both
+    // directions stay aligned to the exact same physical double-track viaduct.
+    const fullCenter = doubleTrackPair.centerlineCoords
+    const startIdx = nearestCoordIndexRange(fullCenter, [board.lon, board.lat], 0)
+    const endIdx = nearestCoordIndexRange(fullCenter, [alight.lon, alight.lat], 0)
+    const lo = Math.min(startIdx, endIdx)
+    const hi = Math.max(startIdx, endIdx)
+    const isForward = startIdx <= endIdx
+
+    if (hi > lo) {
+      const centerSliceForward = fullCenter.slice(lo, hi + 1)
+      centerlineCoords = isForward ? centerSliceForward : [...centerSliceForward].reverse()
+
+      if (doubleTrackPair.usesSharedCenterline) {
+        const goSliceForward = doubleTrackPair.goTrack.coords.slice(lo, hi + 1)
+        const retSliceForward = [...doubleTrackPair.returnTrack.coords]
+          .reverse()
+          .slice(lo, hi + 1)
+        goTrackCoords = goSliceForward
+        returnTrackCoords = [...retSliceForward].reverse()
+        coords = isForward ? goSliceForward : [...retSliceForward].reverse()
+        trackOffsetMeters = isForward
+          ? -METRO_TRACK_HALF_SPACING_METERS
+          : METRO_TRACK_HALF_SPACING_METERS
+      } else {
+        const dirFull =
+          direction === '1' ? doubleTrackPair.returnTrack.coords : doubleTrackPair.goTrack.coords
+        const ds = nearestCoordIndexRange(dirFull, [board.lon, board.lat], 0)
+        const de = nearestCoordIndexRange(dirFull, [alight.lon, alight.lat], 0)
+        coords =
+          ds < de
+            ? dirFull.slice(ds, de + 1)
+            : ds > de
+              ? dirFull.slice(de, ds + 1).reverse()
+              : []
+        goTrackCoords = doubleTrackPair.goTrack.coords
+        returnTrackCoords = doubleTrackPair.returnTrack.coords
+      }
+      if (coords.length >= 2) {
+        geometrySource = 'shape'
+      }
+    }
+  }
+
+  if (coords.length < 2 && encoded && board && alight) {
     const decoded = decodePolyline(encoded)
     if (decoded.length >= 2) {
       const startIdx = nearestCoordIndexRange(decoded, [board.lon, board.lat], 0)
@@ -313,21 +388,9 @@ export function buildLegTrackGeometry(
         sliced = decoded.slice(endIdx, startIdx + 1).reverse()
       }
       if (sliced.length >= 2) {
-        // Match 3D track smoothing so journey consists stay centered on curved rails & skip GTFS spurs.
-        const originLon = sliced[0]![0]
-        const originLat = sliced[0]![1]
-        const mLat = 111_320
-        const mLon = mLat * Math.cos((originLat * Math.PI) / 180)
-        const smoothedLocal = smoothMetroTrackPoints(
-          sliced.map(([lon, lat]) => ({
-            x: (lon - originLon) * mLon,
-            y: (lat - originLat) * mLat,
-          })),
-        )
-        coords =
-          smoothedLocal.length >= 2
-            ? smoothedLocal.map((p) => [originLon + p.x / mLon, originLat + p.y / mLat])
-            : sliced
+        centerlineCoords = cleanMetroGeoCenterline(sliced, { filletCurves: true })
+        coords = offsetGeoPolyline(centerlineCoords, -METRO_TRACK_HALF_SPACING_METERS)
+        trackOffsetMeters = direction === '1' ? METRO_TRACK_HALF_SPACING_METERS : -METRO_TRACK_HALF_SPACING_METERS
         geometrySource = 'shape'
       }
     }
@@ -339,12 +402,16 @@ export function buildLegTrackGeometry(
       .filter((st): st is MetroStation => Boolean(st))
       .map((st) => [st.lon, st.lat] as [number, number])
     if (stationPoints.length >= 2) {
-      coords = stationPoints
+      centerlineCoords = cleanMetroGeoCenterline(stationPoints, { filletCurves: true })
+      coords = offsetGeoPolyline(centerlineCoords, -METRO_TRACK_HALF_SPACING_METERS)
+      trackOffsetMeters = direction === '1' ? METRO_TRACK_HALF_SPACING_METERS : -METRO_TRACK_HALF_SPACING_METERS
       geometrySource = 'stations'
     }
   }
 
   const cumDistMeters = buildCumulativeDistances(coords)
+  const centerlineCumDistMeters =
+    centerlineCoords.length >= 2 ? buildCumulativeDistances(centerlineCoords) : cumDistMeters
   const totalLengthMeters = cumDistMeters[cumDistMeters.length - 1] ?? 0
   const stationIndices: number[] = []
   const stationDistMeters: number[] = []
@@ -391,9 +458,7 @@ export function buildLegTrackGeometry(
     }
   })
 
-  const fullShapeId = line?.directions[0]?.shapeId ?? line?.shapeIds[0]
-  const fullEncoded = fullShapeId ? shapes[fullShapeId] : undefined
-  const fullLineCoords = fullEncoded ? decodePolyline(fullEncoded) : undefined
+  const fullLineCoords = doubleTrackPair?.centerlineCoords
   const fullLineCumDistMeters =
     fullLineCoords && fullLineCoords.length >= 2
       ? buildCumulativeDistances(fullLineCoords)
@@ -402,8 +467,8 @@ export function buildLegTrackGeometry(
   const elevationSampler = corridorProfile
     ? buildTrackElevationSampler({
         lineId: leg.lineId,
-        coords,
-        cumDistMeters,
+        coords: centerlineCoords.length >= 2 ? centerlineCoords : coords,
+        cumDistMeters: centerlineCoords.length >= 2 ? centerlineCumDistMeters : cumDistMeters,
         stationsById,
         profile: corridorProfile,
         fallbackGrade: baseGrade,
@@ -435,6 +500,15 @@ export function buildLegTrackGeometry(
     grade,
     elevationSampler,
     corridorProfile,
+    direction,
+    trackRole,
+    trackId: `${leg.lineId}-${trackRole}`,
+    trackOffsetMeters,
+    trackSpacingMeters: METRO_DOUBLE_TRACK_SPACING_METERS,
+    centerlineCoords: centerlineCoords.length >= 2 ? centerlineCoords : coords,
+    centerlineCumDistMeters,
+    goTrackCoords,
+    returnTrackCoords,
   }
 }
 

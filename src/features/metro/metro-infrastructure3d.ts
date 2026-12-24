@@ -8,6 +8,7 @@ import {
   type TrackFrameSampler,
 } from './metro-environment3d.ts'
 import type { ElevationSample, TrackElevationSampler } from './metro-elevation.ts'
+import { METRO_DOUBLE_TRACK_DECK_HALF_WIDTH_METERS } from './metro-track-geometry.ts'
 
 export type InfrastructureMaterials = {
   roadGround: THREE.MeshStandardMaterial
@@ -672,9 +673,9 @@ export function createSharedPierGeometries(tracker: ThreeResourceTracker): Share
     colStd: tracker.trackGeo(createChamferedColumnGeo(1.72, 1.38)),
     colLower: tracker.trackGeo(createChamferedColumnGeo(2.3, 1.78)),
     colUpper: tracker.trackGeo(createChamferedColumnGeo(1.72, 1.36)),
-    capMetro: tracker.trackGeo(createHammerheadCapGeo(4.95, 2.0, 1.48, 0.92)),
+    capMetro: tracker.trackGeo(createHammerheadCapGeo(8.4, 2.4, 1.56, 0.96)),
     capRoadWing: tracker.trackGeo(createHammerheadCapGeo(11.6, 2.5, 1.78, 1.18)),
-    capAccentCollar: tracker.trackGeo(new THREE.BoxGeometry(5.06, 1.54, 0.24)),
+    capAccentCollar: tracker.trackGeo(new THREE.BoxGeometry(8.52, 1.62, 0.24)),
     flyoverPoleMast,
     flyoverPoleArm: tracker.trackGeo(new THREE.BoxGeometry(1.15, 0.09, 0.09)),
     flyoverPoleHead: tracker.trackGeo(new THREE.BoxGeometry(0.42, 0.22, 0.09)),
@@ -771,7 +772,7 @@ export function buildCorridorInfrastructure(params: {
     }
 
     // Soft under-deck shadow band cast onto ground arterial road
-    const groundShadowHalfW = hasFlyover ? Math.max(7.2, maxRoadW * 0.44) : 2.95
+    const groundShadowHalfW = hasFlyover ? Math.max(7.2, maxRoadW * 0.44) : 4.55
     const groundShadowRibbon = buildVariableZRibbon(
       span.map((s) => ({ frame: s.frame, z: 0.044 })),
       -groundShadowHalfW,
@@ -897,11 +898,11 @@ export function buildCorridorInfrastructure(params: {
       if (topRail) group.add(new THREE.Mesh(tracker.trackGeo(topRail), materials.railBar))
     }
 
-    // Soft shadow band cast by upper 16m metro viaduct onto the 8m flyover asphalt deck
+    // Soft shadow band cast by upper 16m double-track metro viaduct onto the 8m flyover asphalt deck
     const flyoverShadowRibbon = buildVariableZRibbon(
       span.map((s) => ({ frame: s.frame, z: (s.elev.roadFlyoverZ ?? 0.08) + 0.02 })),
-      -2.6,
-      2.6,
+      -4.35,
+      4.35,
       16,
     )
     if (flyoverShadowRibbon) {
@@ -1038,11 +1039,12 @@ export function buildCorridorInfrastructure(params: {
     group.add(mastInst, armInst, headInst)
   }
 
-  // 3. Second elevated level: Metro viaduct deck + box girder + parapets + safety rails
+  // 3. Second elevated level: Double-track Metro viaduct deck + box girder + parapets + safety rails
   const elevatedMetroSpans = splitSpans(samples, (s) => s.elev.metroZ > 1.2)
   for (const span of elevatedMetroSpans) {
-    const halfW =
+    const profileHalfW =
       (span.reduce((sum, s) => sum + s.elev.viaductWidthMeters, 0) / span.length) * 0.5
+    const halfW = Math.max(METRO_DOUBLE_TRACK_DECK_HALF_WIDTH_METERS, profileHalfW)
 
     const deckRibbon = buildVariableZRibbon(
       span.map((s) => ({ frame: s.frame, z: s.elev.metroZ - 0.14 })),
@@ -1055,7 +1057,7 @@ export function buildCorridorInfrastructure(params: {
     const girderGeo = buildVariableZBoxGirder(
       span.map((s) => {
         const mz = s.elev.metroZ
-        const depth = mz > 3.0 ? 1.52 : Math.max(0.22, mz * 0.5)
+        const depth = mz > 3.0 ? 1.56 : Math.max(0.22, mz * 0.5)
         return {
           frame: s.frame,
           zTop: mz - 0.15,
@@ -1063,30 +1065,34 @@ export function buildCorridorInfrastructure(params: {
         }
       }),
       halfW * 0.92,
-      Math.max(1.05, halfW * 0.48),
+      Math.max(2.05, halfW * 0.48),
     )
     if (girderGeo) group.add(new THREE.Mesh(tracker.trackGeo(girderGeo), materials.concreteGirder))
 
-    for (const side of [-1, 1]) {
-      const parapet = buildVariableZWall(
-        span.map((s) => ({ frame: s.frame, zBase: s.elev.metroZ - 0.14 })),
-        side * (halfW - 0.14),
-        0.16,
-        0.72,
-      )
-      if (parapet) group.add(new THREE.Mesh(tracker.trackGeo(parapet), materials.parapet))
+    // Viaduct outer parapets & safety rails stop cleanly at station platform ends
+    const parapetSpans = splitSpans(span, (s) => !nearAnyStation(s.frame.distMeters, 27.5))
+    for (const pSpan of parapetSpans) {
+      for (const side of [-1, 1]) {
+        const parapet = buildVariableZWall(
+          pSpan.map((s) => ({ frame: s.frame, zBase: s.elev.metroZ - 0.14 })),
+          side * (halfW - 0.14),
+          0.16,
+          0.72,
+        )
+        if (parapet) group.add(new THREE.Mesh(tracker.trackGeo(parapet), materials.parapet))
 
-      const safetyRail = buildVariableZWall(
-        span.map((s) => ({ frame: s.frame, zBase: s.elev.metroZ + 0.58 })),
-        side * (halfW - 0.14),
-        0.045,
-        0.26,
-      )
-      if (safetyRail) group.add(new THREE.Mesh(tracker.trackGeo(safetyRail), materials.railBar))
+        const safetyRail = buildVariableZWall(
+          pSpan.map((s) => ({ frame: s.frame, zBase: s.elev.metroZ + 0.58 })),
+          side * (halfW - 0.14),
+          0.045,
+          0.26,
+        )
+        if (safetyRail) group.add(new THREE.Mesh(tracker.trackGeo(safetyRail), materials.railBar))
+      }
     }
   }
 
-  // 4. Underground portal troughs (-4.5m < metroZ <= 1.2m) & at-grade shoulders
+  // 4. Underground double-track portal troughs (-4.5m < metroZ <= 1.2m) & at-grade shoulders
   const portalSpans = splitSpans(
     samples,
     (s) => s.elev.structure === 'underground' && s.elev.metroZ > -4.8 && s.elev.metroZ <= 1.2,
@@ -1096,8 +1102,8 @@ export function buildCorridorInfrastructure(params: {
     for (const side of [-1, 1]) {
       const wall = buildVariableZWall(
         span.map((item) => ({ frame: item.frame, zBase: item.elev.metroZ - 0.2 })),
-        side * 2.35,
-        0.22,
+        side * (METRO_DOUBLE_TRACK_DECK_HALF_WIDTH_METERS + 0.1),
+        0.24,
         Math.max(0.9, 1.4 - Math.min(0, minMetroZ)),
       )
       if (wall) group.add(new THREE.Mesh(tracker.trackGeo(wall), materials.concreteGirder))
@@ -1112,8 +1118,8 @@ export function buildCorridorInfrastructure(params: {
     for (const side of [-1, 1]) {
       const shoulder = buildVariableZWall(
         span.map((s) => ({ frame: s.frame, zBase: s.elev.metroZ - 0.05 })),
-        side * 1.92,
-        0.22,
+        side * 4.02,
+        0.24,
         0.24,
       )
       if (shoulder) group.add(new THREE.Mesh(tracker.trackGeo(shoulder), materials.parapet))
