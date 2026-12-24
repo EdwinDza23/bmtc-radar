@@ -383,6 +383,7 @@ function computeTrainPositionOnTrack(params: {
     nextStationId,
     nextStopDistanceMeters:
       nextStopDistanceMeters !== undefined ? Number(nextStopDistanceMeters.toFixed(1)) : undefined,
+    trackDistMeters: Number(sampled.clampedMeters.toFixed(2)),
     progressPercentage,
     tripStartSec,
     tripEndSec,

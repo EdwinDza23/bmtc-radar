@@ -546,9 +546,14 @@ export function offsetGeoPolyline(
   return localPointsToGeo(shifted, ref)
 }
 
+const doubleTrackPairCache = new WeakMap<MetroShapesMap, Map<string, MetroDoubleTrackPair | null>>()
+
 /**
  * Builds independent parallel GO (direction '0') and RETURN (direction '1') track geometries
  * for a Metro line from its actual GTFS shapes.
+ *
+ * Results are cached per `shapes` object identity so repeated calls across map layers,
+ * routing, tracking, schedule simulation, and 3D rendering reuse identical canonical geometry.
  *
  * - When GO and RETURN share the same physical centerline (true for current BMRCL GTFS),
  *   both tracks derive symmetrically from the single cleaned canonical centerline:
@@ -572,11 +577,26 @@ export function buildLineDoubleTrackPair(
   const dir1 = line.directions.find((d) => d.direction === '1')
   const goShapeId = dir0?.shapeId ?? line.shapeIds[0]
   const retShapeId = dir1?.shapeId ?? line.shapeIds[1]
+  const cacheKey = `${line.id}|${goShapeId ?? ''}|${retShapeId ?? ''}|${filletCurves ? 1 : 0}|${halfSpacing}`
+
+  let byKey = doubleTrackPairCache.get(shapes)
+  if (!byKey) {
+    byKey = new Map()
+    doubleTrackPairCache.set(shapes, byKey)
+  } else if (byKey.has(cacheKey)) {
+    return byKey.get(cacheKey) ?? null
+  }
 
   const goEncoded = goShapeId ? shapes[goShapeId] : undefined
-  if (!goEncoded) return null
+  if (!goEncoded) {
+    byKey.set(cacheKey, null)
+    return null
+  }
   const rawGo = decodePolyline(goEncoded)
-  if (rawGo.length < 2) return null
+  if (rawGo.length < 2) {
+    byKey.set(cacheKey, null)
+    return null
+  }
 
   const retEncoded = retShapeId ? shapes[retShapeId] : undefined
   const rawRet = retEncoded ? decodePolyline(retEncoded) : undefined
@@ -593,7 +613,7 @@ export function buildLineDoubleTrackPair(
     const goLocal = offsetLocalPolyline(centerlineLocal, -halfSpacing)
     const returnLocalForward = offsetLocalPolyline(centerlineLocal, +halfSpacing)
 
-    return {
+    const result: MetroDoubleTrackPair = {
       lineId: line.id,
       centerlineCoords: localPointsToGeo(centerlineLocal, ref),
       goTrack: {
@@ -616,12 +636,14 @@ export function buildLineDoubleTrackPair(
       spacingMeters: halfSpacing * 2,
       usesSharedCenterline: true,
     }
+    byKey.set(cacheKey, result)
+    return result
   }
 
   // Distinct physical GTFS geometries for GO and RETURN: preserve real alignments & clean Z-shapes
   const goClean = cleanMetroGeoCenterline(rawGo, { filletCurves })
   const retClean = cleanMetroGeoCenterline(rawRet, { filletCurves })
-  return {
+  const result: MetroDoubleTrackPair = {
     lineId: line.id,
     centerlineCoords: goClean,
     goTrack: {
@@ -643,6 +665,8 @@ export function buildLineDoubleTrackPair(
     spacingMeters: halfSpacing * 2,
     usesSharedCenterline: false,
   }
+  byKey.set(cacheKey, result)
+  return result
 }
 
 function buildCosineCrossoverLocal(params: {

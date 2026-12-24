@@ -42,6 +42,8 @@ export type MetroLiveTrainRecord = {
   previousStationId?: string
   nextStationId?: string
   nextStopDistanceMeters?: number
+  /** Exact cumulative distance along this record's canonical directional track polyline (m). */
+  trackDistMeters?: number
   progressPercentage: number
   tripStartSec: number
   tripEndSec: number

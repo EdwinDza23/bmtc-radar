@@ -304,17 +304,24 @@ export function createMetroFleetMotionEngine(options?: {
       }
 
       const track = getTrack(record.shapeId, registeredShapes)
-      const proj = track
-        ? projectPointOntoTrack(track.coords, track.cumDistMeters, record.lon, record.lat)
-        : undefined
-      if (track && proj !== undefined) {
-        const sampled = sampleTrackPolyline(track.coords, track.cumDistMeters, proj.distMeters)
+      const directDist =
+        record.trackDistMeters !== undefined && Number.isFinite(record.trackDistMeters)
+          ? Math.max(0, Math.min(track?.totalLengthMeters ?? record.trackDistMeters, record.trackDistMeters))
+          : undefined
+      const resolvedDist =
+        directDist !== undefined
+          ? directDist
+          : track
+            ? projectPointOntoTrack(track.coords, track.cumDistMeters, record.lon, record.lat)?.distMeters
+            : undefined
+      if (track && resolvedDist !== undefined) {
+        const sampled = sampleTrackPolyline(track.coords, track.cumDistMeters, resolvedDist)
         const cars: { lat: number; lon: number; bearing: number; lineId: string }[] = []
         for (let i = 0; i < 3; i++) {
           const carSample = sampleTrackPolyline(
             track.coords,
             track.cumDistMeters,
-            proj.distMeters - i * 16.5,
+            resolvedDist - i * 16.5,
             { allowExtrapolation: true },
           )
           cars.push({
@@ -329,7 +336,7 @@ export function createMetroFleetMotionEngine(options?: {
           lat: sampled.lat,
           lon: sampled.lon,
           bearing: sampled.bearing,
-          distMeters: proj.distMeters,
+          distMeters: resolvedDist,
           cars,
         })
       } else {
@@ -583,6 +590,11 @@ export function createMetroFleetMotionEngine(options?: {
     shapes,
     lines,
   ) => {
+    const sameInputs =
+      evaluator === deterministicEvaluator &&
+      shapes === registeredShapes &&
+      lines === registeredLines
+    if (sameInputs) return
     deterministicEvaluator = evaluator
     lastEvalMs = -Infinity
     cachedEvalTrains = []

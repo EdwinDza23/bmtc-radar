@@ -1520,7 +1520,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
   }
 
   const consistFactory = createMetroConsistFactory(tracker, trainMaterials)
-  const MAX_POOLED_TRAINS = 48
+  const MAX_POOLED_TRAINS = 64
   const consistPool: BuiltMetroConsist[] = []
   const acquireConsist = (index: number): BuiltMetroConsist => {
     while (consistPool.length <= index) {
@@ -1719,18 +1719,21 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       const activeTrack = tracks[state.activeLegIndex]
       const focusLineId = selectedTrain?.lineId || state.activeLineId || state.cars[0]?.lineId
       const leadCar0 = selectedTrain?.cars[0] ?? state.cars[0]
+      const focusLeadMerc = leadCar0
+        ? MercatorCoordinate.fromLngLat([leadCar0.lon, leadCar0.lat])
+        : undefined
+      const focusLeadElev =
+        leadCar0 && focusLeadMerc && focusLineId
+          ? leadCar0.zMeters !== undefined
+            ? { zMeters: leadCar0.zMeters, pitchRad: leadCar0.pitchRad ?? 0 }
+            : resolveCarElevation(focusLeadMerc, focusLineId, leadCar0.bearing)
+          : undefined
       const targetBaseZ =
-        leadCar0?.zMeters !== undefined
-          ? leadCar0.zMeters
-          : leadCar0 && focusLineId
-            ? resolveCarElevation(
-                MercatorCoordinate.fromLngLat([leadCar0.lon, leadCar0.lat]),
-                focusLineId,
-                leadCar0.bearing,
-              ).zMeters
-            : activeTrack?.grade === 'elevated'
-              ? 10.18
-              : (gradeByLineId.get(focusLineId ?? '') ?? 0.36)
+        focusLeadElev !== undefined
+          ? focusLeadElev.zMeters
+          : activeTrack?.grade === 'elevated'
+            ? 10.18
+            : (gradeByLineId.get(focusLineId ?? '') ?? 0.36)
       const renderNowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
       const renderDtSec =
         lastRenderNowMs > 0
@@ -1803,11 +1806,14 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
           if (train.cars.length === 0) continue
 
           const leadPose = train.cars[0]!
-          const leadMerc = MercatorCoordinate.fromLngLat([leadPose.lon, leadPose.lat])
+          const isPrimary = idx === 0
+          const leadMerc =
+            isPrimary && focusLeadMerc && leadPose === leadCar0
+              ? focusLeadMerc
+              : MercatorCoordinate.fromLngLat([leadPose.lon, leadPose.lat])
           const leadWx = (leadMerc.x - frameOrigin.x) / frameMetres
           const leadWy = (frameOrigin.y - leadMerc.y) / frameMetres
           const leadDistSq = leadWx * leadWx + leadWy * leadWy
-          const isPrimary = idx === 0
           if (!isPrimary && !train.isSelected && leadDistSq > maxTrainVisSq) continue
 
           const consist = acquireConsist(poolIdx++)
@@ -1815,7 +1821,8 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
           const useLowLod = !isPrimary && !train.isSelected && leadDistSq > trainLod1Sq
           consist.setLod(useLowLod ? 1 : 0)
           consist.setStripeMaterial(getLineStripeMaterial(lineId))
-          consist.setSelected(Boolean(train.isSelected))
+          // Hide the stretched mint-green selection ring under the active train in 3D view.
+          consist.setSelected(false)
           consist.setVisible(true)
 
           if (isPrimary) {
@@ -1830,26 +1837,28 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
             consist.setHeadlightsVisible(false, false, !useLowLod && preset.haloOpacity > 0)
           }
 
+          const trainScale = leadMerc.meterInMercatorCoordinateUnits() / frameMetres
           for (let i = 0; i < consist.carGroups.length; i++) {
             const carPose = train.cars[i] ?? train.cars[train.cars.length - 1]!
             const carMerc =
               i === 0 ? leadMerc : MercatorCoordinate.fromLngLat([carPose.lon, carPose.lat])
-            const carMetres = carMerc.meterInMercatorCoordinateUnits()
-            const carScale = carMetres / frameMetres
             const carMesh = consist.carGroups[i]!
-            const poseElev = resolveCarElevation(
-              carMerc,
-              lineId,
-              carPose.bearing,
-              carPose.zMeters,
-              carPose.pitchRad,
-            )
+            const poseElev =
+              i === 0 && isPrimary && focusLeadElev && carPose === leadCar0
+                ? focusLeadElev
+                : resolveCarElevation(
+                    carMerc,
+                    lineId,
+                    carPose.bearing,
+                    carPose.zMeters,
+                    carPose.pitchRad,
+                  )
             carMesh.position.set(
               i === 0 ? leadWx : (carMerc.x - frameOrigin.x) / frameMetres,
               i === 0 ? leadWy : (frameOrigin.y - carMerc.y) / frameMetres,
-              poseElev.zMeters * carScale,
+              poseElev.zMeters * trainScale,
             )
-            carMesh.scale.setScalar(carScale)
+            carMesh.scale.setScalar(trainScale)
             carMesh.rotation.order = 'ZXY'
             carMesh.rotation.set(poseElev.pitchRad, 0, -(carPose.bearing * Math.PI) / 180)
           }

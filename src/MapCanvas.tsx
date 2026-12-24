@@ -401,6 +401,7 @@ export function MapCanvas({
   const metroFleetRecordsRef = useRef(metro?.fleetTrains ?? [])
   const metroFleetMotionRef = useRef<MetroFleetMotionEngine | undefined>(undefined)
   const metroSampledTrainsRef = useRef<InterpolatedFleetTrain[]>([])
+  const lastFleetHiddenRef = useRef(false)
   const followPausedByPanRef = useRef(false)
   const vehiclesRef = useRef(vehicles)
   const syncVehiclesRef = useRef<(() => void) | null>(null)
@@ -1369,15 +1370,23 @@ export function MapCanvas({
         metro.shapes,
         metro.lines,
       )
-      metroFleetMotionRef.current.updateSnapshot({
-        trains: metro.fleetTrains ?? [],
-        shapes: metro.shapes,
-        lines: metro.lines,
-        evaluatedAtMs: metro.fleetEvaluatedAtMs ?? Date.now(),
-        status: metro.fleetStatus ?? 'ok',
-      })
       metroSampledTrainsRef.current = metroFleetMotionRef.current.sampleAt(Date.now(), 0)
     }
+  }, [metro?.fleetEvaluator, metro?.lines, metro?.shapes, mode])
+
+  useEffect(() => {
+    if (mode !== 'metro' || !metro || metro.fleetEvaluator) return
+    if (!metroFleetMotionRef.current) {
+      metroFleetMotionRef.current = createMetroFleetMotionEngine()
+    }
+    metroFleetMotionRef.current.updateSnapshot({
+      trains: metro.fleetTrains ?? [],
+      shapes: metro.shapes,
+      lines: metro.lines,
+      evaluatedAtMs: metro.fleetEvaluatedAtMs ?? Date.now(),
+      status: metro.fleetStatus ?? 'ok',
+    })
+    metroSampledTrainsRef.current = metroFleetMotionRef.current.sampleAt(Date.now(), 0)
   }, [
     metro?.fleetEvaluatedAtMs,
     metro?.fleetEvaluator,
@@ -1852,10 +1861,12 @@ export function MapCanvas({
           smoothedMetroElevRef.current = dampScalar(smoothedMetroElevRef.current, targetElev, 6, dtSec)
           baseElev = smoothedMetroElevRef.current
           if (fleetElevSample && lineTrack) {
+            // Use the projected centerline distance (not directional track distMeters,
+            // which is reversed on RETURN trains) so elevation ramp pitch sign is exact.
             const trackBearing = sampleTrackPolyline(
               lineTrack.coords,
               lineTrack.cumDistMeters,
-              targetTrain.distMeters ?? 0,
+              fleetElevSample.distMeters,
             ).bearing
             const sameDir =
               Math.abs(shortestAngleDelta((targetTrain.bearing ?? trackBearing) - trackBearing)) <=
@@ -2170,6 +2181,16 @@ export function MapCanvas({
   useEffect(() => {
     const map = mapRef.current
     if (!ready || !map || loadedMapRef.current !== map || mode !== 'metro' || !metro) return
+    const hideMarkers = Boolean(metro.ride)
+    if (hideMarkers) {
+      if (lastFleetHiddenRef.current) return
+      lastFleetHiddenRef.current = true
+      updateMetroLayerData(map, {
+        fleetTrains: { type: 'FeatureCollection', features: [] },
+      })
+      return
+    }
+    lastFleetHiddenRef.current = false
     const linesById = new Map(metro.lines.map((item) => [item.id, item]))
     const stationsById = new Map(metro.stations.map((item) => [item.id, item]))
     const liveSampled = metroFleetMotionRef.current?.sampleAt(Date.now(), 0)
@@ -2182,7 +2203,7 @@ export function MapCanvas({
         records,
         linesById,
         metro.selectedTrainId ?? '',
-        Boolean(metro.ride),
+        false,
         stationsById,
       ),
     })
