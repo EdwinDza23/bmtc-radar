@@ -1,18 +1,25 @@
 import { decodePolyline } from '../../core/polyline.ts'
 import {
   buildLineDoubleTrackPair,
+  buildLineTerminalLayouts,
   cleanMetroGeoCenterline,
   METRO_TRACK_HALF_SPACING_METERS,
   offsetGeoPolyline,
   type MetroDoubleTrackPair,
+  type MetroLineTerminalLayouts,
+  type MetroTerminalTrackLayout,
 } from './metro-track-geometry.ts'
+import type { MetroInfrastructureSnapshot } from './metro-infrastructure.types.ts'
 import type {
   MetroFeedDiagnostic,
   MetroLiveTrainRecord,
+  MetroTrainConsistCarPose,
   MetroTrainFeedProvider,
   MetroTrainFeedResult,
+  MetroTrainReversalPhase,
+  MetroTrainTrackRole,
 } from './metro-live.ts'
-import { loadMetroNetwork, loadMetroSchedules, loadMetroShapes } from './metro-network.ts'
+import { loadMetroInfrastructure, loadMetroNetwork, loadMetroSchedules, loadMetroShapes } from './metro-network.ts'
 import { getActiveMetroServiceIds, getIstDateAndTimeSec } from './metro-routing.ts'
 import {
   buildCumulativeDistances,
@@ -34,6 +41,34 @@ export type MetroScheduleProviderData = {
   network: MetroNetworkSnapshot
   schedules: MetroScheduleSnapshot
   shapes: MetroShapesMap
+  infrastructure?: MetroInfrastructureSnapshot
+}
+
+export type MetroTerminalTimingConfig = {
+  platformDwellSec: number
+  crossoverOutSec: number
+  reversingPauseSec: number
+  crossoverInSec: number
+  returnDwellSec: number
+}
+
+export type MetroScheduleProviderOptions = {
+  /**
+   * When true, simulates persistent cycling trainsets across continuous
+   * GO -> terminal dwell -> crossover -> cab change -> RETURN -> ... cycles.
+   * Defaults to false in `createMetroScheduleProvider` for raw single-trip compatibility;
+   * enabled by default in `loadMetroScheduleProvider`.
+   */
+  enableTerminalReversal?: boolean
+  terminalTiming?: Partial<MetroTerminalTimingConfig>
+}
+
+export const DEFAULT_METRO_TERMINAL_TIMING: MetroTerminalTimingConfig = {
+  platformDwellSec: 25,
+  crossoverOutSec: 28,
+  reversingPauseSec: 8,
+  crossoverInSec: 28,
+  returnDwellSec: 25,
 }
 
 type CachedPatternTrack = {
@@ -42,6 +77,45 @@ type CachedPatternTrack = {
   cumDistMeters: number[]
   totalLengthMeters: number
   stationDistMeters: number[]
+}
+
+type CachedCrossoverTrack = {
+  layout: MetroTerminalTrackLayout
+  outCoords: [number, number][]
+  outCumDistMeters: number[]
+  outTotalLengthMeters: number
+  inCoords: [number, number][]
+  inCumDistMeters: number[]
+  inTotalLengthMeters: number
+  /** Incoming track tail prepended to outCoords so trailing cars stay on curved approach rails. */
+  outWithApproachCoords: [number, number][]
+  outWithApproachCumDist: number[]
+  outApproachOffsetMeters: number
+  /** Outgoing track head appended to inCoords so lead cars stay straight on departure rails. */
+  inWithPocketCoords: [number, number][]
+  inWithPocketCumDist: number[]
+  inPocketOffsetMeters: number
+  timing: MetroTerminalTimingConfig
+  totalDurationSec: number
+}
+
+type CyclicLineServiceConfig = {
+  lineId: string
+  serviceId: string
+  goTrack: CachedPatternTrack
+  retTrack: CachedPatternTrack
+  goStopTimes: ValidatedStopTimes
+  retStopTimes: ValidatedStopTimes
+  goTripId: string
+  retTripId: string
+  startCrossover: CachedCrossoverTrack
+  endCrossover: CachedCrossoverTrack
+  serviceStartSec: number
+  serviceEndSec: number
+  headwaySec: number
+  trainCount: number
+  spacingSec: number
+  cycleDurationSec: number
 }
 
 const SECONDS_PER_DAY = 86_400
@@ -351,9 +425,555 @@ function getActiveFrequencyDepartures(
   return departures
 }
 
+function totalTimingSec(t: MetroTerminalTimingConfig): number {
+  return (
+    t.platformDwellSec +
+    t.crossoverOutSec +
+    t.reversingPauseSec +
+    t.crossoverInSec +
+    t.returnDwellSec
+  )
+}
+
+function buildTailSliceBeforeEnd(
+  coords: readonly [number, number][],
+  cumDist: readonly number[],
+  lengthMeters: number,
+): [number, number][] {
+  const total = cumDist[cumDist.length - 1] ?? 0
+  const startDist = Math.max(0, total - lengthMeters)
+  const out: [number, number][] = []
+  const startSample = sampleTrackPolyline(coords, cumDist, startDist)
+  out.push([startSample.lon, startSample.lat])
+  for (let i = 0; i < coords.length - 1; i++) {
+    if ((cumDist[i] ?? 0) > startDist + 0.5) {
+      out.push(coords[i]!)
+    }
+  }
+  return out
+}
+
+function buildHeadSliceFromStart(
+  coords: readonly [number, number][],
+  cumDist: readonly number[],
+  lengthMeters: number,
+): [number, number][] {
+  const out: [number, number][] = []
+  for (let i = 1; i < coords.length; i++) {
+    const d = cumDist[i] ?? 0
+    if (d < lengthMeters) out.push(coords[i]!)
+    else break
+  }
+  const endSample = sampleTrackPolyline(coords, cumDist, lengthMeters)
+  out.push([endSample.lon, endSample.lat])
+  return out
+}
+
+function buildCachedCrossover(
+  layout: MetroTerminalTrackLayout,
+  incomingTrack: CachedPatternTrack,
+  outgoingTrack: CachedPatternTrack,
+  baseTiming: MetroTerminalTimingConfig,
+): CachedCrossoverTrack {
+  const outCoords = layout.primaryCrossover.outCoords
+  const outCumDistMeters = buildCumulativeDistances(outCoords)
+  const outTotalLengthMeters = outCumDistMeters[outCumDistMeters.length - 1] ?? 0
+
+  const inCoords = layout.primaryCrossover.inCoords
+  const inCumDistMeters = buildCumulativeDistances(inCoords)
+  const inTotalLengthMeters = inCumDistMeters[inCumDistMeters.length - 1] ?? 0
+
+  const approachLead = buildTailSliceBeforeEnd(
+    incomingTrack.coords,
+    incomingTrack.cumDistMeters,
+    45,
+  )
+  const outWithApproachCoords = [...approachLead, ...outCoords]
+  const outWithApproachCumDist = buildCumulativeDistances(outWithApproachCoords)
+  const outApproachOffsetMeters =
+    outWithApproachCumDist[approachLead.length] ?? 0
+
+  const outHeadTail = buildHeadSliceFromStart(
+    outgoingTrack.coords,
+    outgoingTrack.cumDistMeters,
+    45,
+  )
+  const inWithPocketCoords = [...inCoords, ...outHeadTail]
+  const inWithPocketCumDist = buildCumulativeDistances(inWithPocketCoords)
+  const inPocketOffsetMeters = 0
+
+  const timing: MetroTerminalTimingConfig = {
+    platformDwellSec: Math.max(0, layout.platformDwellSec ?? baseTiming.platformDwellSec),
+    crossoverOutSec: Math.max(6, baseTiming.crossoverOutSec),
+    reversingPauseSec: Math.max(0, layout.reversingPauseSec ?? baseTiming.reversingPauseSec),
+    crossoverInSec: Math.max(6, baseTiming.crossoverInSec),
+    returnDwellSec: Math.max(0, baseTiming.returnDwellSec),
+  }
+
+  return {
+    layout,
+    outCoords,
+    outCumDistMeters,
+    outTotalLengthMeters,
+    inCoords,
+    inCumDistMeters,
+    inTotalLengthMeters,
+    outWithApproachCoords,
+    outWithApproachCumDist,
+    outApproachOffsetMeters,
+    inWithPocketCoords,
+    inWithPocketCumDist,
+    inPocketOffsetMeters,
+    timing,
+    totalDurationSec: totalTimingSec(timing),
+  }
+}
+
+function sampleConsistOnPolyline(
+  coords: readonly [number, number][],
+  cumDist: readonly number[],
+  leadDistMeters: number,
+  lineId: string,
+  carCount = 3,
+  carSpacingMeters = 16.5,
+): MetroTrainConsistCarPose[] {
+  const cars: MetroTrainConsistCarPose[] = []
+  for (let i = 0; i < carCount; i++) {
+    const sampled = sampleTrackPolyline(coords, cumDist, leadDistMeters - i * carSpacingMeters, {
+      allowExtrapolation: true,
+    })
+    cars.push({
+      lat: sampled.lat,
+      lon: sampled.lon,
+      bearing: sampled.bearing,
+      lineId,
+    })
+  }
+  return cars
+}
+
+function lerpBearingSmooth(fromDeg: number, toDeg: number, u: number): number {
+  let delta = ((toDeg - fromDeg + 540) % 360) - 180
+  // Always rotate cleanly across 180° for cab changeovers without oscillation.
+  if (Math.abs(delta) < 1e-3 && Math.abs(toDeg - fromDeg) > 170) delta = 180
+  const eased = 0.5 * (1 - Math.cos(Math.PI * Math.max(0, Math.min(1, u))))
+  return (fromDeg + delta * eased + 360) % 360
+}
+
+function evaluateCrossoverPhase(params: {
+  id: string
+  lineId: string
+  serviceId: string
+  serviceDate: string
+  cycleIndex: number
+  elapsedInTurnSec: number
+  crossover: CachedCrossoverTrack
+  incomingTrack: CachedPatternTrack
+  outgoingTrack: CachedPatternTrack
+  incomingTripId: string
+  outgoingTripId: string
+  tripStartSec: number
+  tripEndSec: number
+  observedAtMs: number
+}): MetroLiveTrainRecord {
+  const {
+    id,
+    lineId,
+    serviceId,
+    serviceDate,
+    cycleIndex,
+    elapsedInTurnSec,
+    crossover,
+    incomingTrack,
+    outgoingTrack,
+    incomingTripId,
+    outgoingTripId,
+    tripStartSec,
+    tripEndSec,
+    observedAtMs,
+  } = params
+  const { timing, totalDurationSec, layout } = crossover
+  const tDwellEnd = timing.platformDwellSec
+  const tOutEnd = tDwellEnd + timing.crossoverOutSec
+  const tPauseEnd = tOutEnd + timing.reversingPauseSec
+  const tInEnd = tPauseEnd + timing.crossoverInSec
+
+  const reversalProgress =
+    totalDurationSec > 0
+      ? Number(Math.max(0, Math.min(1, elapsedInTurnSec / totalDurationSec)).toFixed(3))
+      : 1
+
+  const incomingDir = incomingTrack.pattern.direction
+  const outgoingDir = outgoingTrack.pattern.direction
+  const incomingRole: MetroTrainTrackRole = incomingDir === '1' ? 'return' : 'go'
+  const outgoingRole: MetroTrainTrackRole = outgoingDir === '1' ? 'return' : 'go'
+  const terminalId = layout.stationId
+  const prevStationBeforeTerminal = incomingTrack.pattern.stationIds.at(-2)
+  const firstNextAfterTerminal = outgoingTrack.pattern.stationIds[1]
+
+  let reversalPhase: MetroTrainReversalPhase
+  let direction = incomingDir
+  let trackRole: MetroTrainTrackRole = incomingRole
+  let headsign = incomingTrack.pattern.headsign
+  let patternId = incomingTrack.pattern.id
+  let shapeId = incomingTrack.pattern.shapeId
+  let tripId = incomingTripId
+  let status: MetroLiveTrainRecord['status'] = 'AT_STATION'
+  let speedKmh = 0
+  let lat = 0
+  let lon = 0
+  let bearing = 0
+  let consistCars: MetroTrainConsistCarPose[] = []
+  let progressPercentage = 100
+  let nextStationId: string | undefined
+  let nextStopDistanceMeters: number | undefined
+
+  if (elapsedInTurnSec < tDwellEnd) {
+    // 1. Arrival dwell at terminal platform on incoming track
+    reversalPhase = 'platform_dwell'
+    const sample = sampleTrackPolyline(
+      incomingTrack.coords,
+      incomingTrack.cumDistMeters,
+      incomingTrack.totalLengthMeters,
+    )
+    lat = sample.lat
+    lon = sample.lon
+    bearing = sample.bearing
+    consistCars = sampleConsistOnPolyline(
+      incomingTrack.coords,
+      incomingTrack.cumDistMeters,
+      incomingTrack.totalLengthMeters,
+      lineId,
+    )
+    progressPercentage = 100
+    nextStationId = undefined
+    nextStopDistanceMeters = 0
+  } else if (elapsedInTurnSec < tOutEnd) {
+    // 2. Smooth S-curve crossover forward from incoming track into reversing pocket on opposite track
+    reversalPhase = 'crossover_out'
+    trackRole = 'crossover'
+    status = 'IN_PROGRESS'
+    const motion = interpolateSegmentMotion(
+      elapsedInTurnSec - tDwellEnd,
+      timing.crossoverOutSec,
+      crossover.outTotalLengthMeters,
+    )
+    const sample = sampleTrackPolyline(
+      crossover.outWithApproachCoords,
+      crossover.outWithApproachCumDist,
+      crossover.outApproachOffsetMeters + motion.distMeters,
+    )
+    lat = sample.lat
+    lon = sample.lon
+    bearing = sample.bearing
+    speedKmh = Math.min(30, motion.speedKmh)
+    consistCars = sampleConsistOnPolyline(
+      crossover.outWithApproachCoords,
+      crossover.outWithApproachCumDist,
+      crossover.outApproachOffsetMeters + motion.distMeters,
+      lineId,
+    )
+    progressPercentage = 100
+    nextStationId = terminalId
+    nextStopDistanceMeters = Math.max(0, crossover.outTotalLengthMeters - motion.distMeters)
+  } else if (elapsedInTurnSec < tPauseEnd) {
+    // 3. Reversing pocket stop & active cab changeover (zero positional jump of 3-car body!)
+    reversalPhase = 'reversing_pause'
+    trackRole = 'crossover'
+    status = 'AT_STATION'
+    const u =
+      timing.reversingPauseSec > 0
+        ? Math.max(0, Math.min(1, (elapsedInTurnSec - tOutEnd) / timing.reversingPauseSec))
+        : 1
+
+    const apexSampleOut = sampleTrackPolyline(
+      crossover.outCoords,
+      crossover.outCumDistMeters,
+      crossover.outTotalLengthMeters,
+    )
+    const apexSampleIn = sampleTrackPolyline(
+      crossover.inCoords,
+      crossover.inCumDistMeters,
+      0,
+    )
+    const physicalCarsOut = sampleConsistOnPolyline(
+      crossover.outWithApproachCoords,
+      crossover.outWithApproachCumDist,
+      crossover.outApproachOffsetMeters + crossover.outTotalLengthMeters,
+      lineId,
+    )
+    const newCabCars = [...physicalCarsOut].reverse().map((car) => ({
+      ...car,
+      bearing: apexSampleIn.bearing,
+    }))
+
+    if (u >= 0.5) {
+      // Cab switch completed: flip metadata & swap lead/tail car assignment in place.
+      direction = outgoingDir
+      headsign = outgoingTrack.pattern.headsign
+      patternId = outgoingTrack.pattern.id
+      shapeId = outgoingTrack.pattern.shapeId
+      tripId = outgoingTripId
+      progressPercentage = 0
+      nextStationId = terminalId
+      nextStopDistanceMeters = Math.max(0, crossover.inTotalLengthMeters - 33)
+      consistCars = newCabCars
+    } else {
+      progressPercentage = 100
+      nextStationId = terminalId
+      nextStopDistanceMeters = 0
+      consistCars = physicalCarsOut
+    }
+
+    // Smoothly glide camera/marker reference from old lead cab (s = tail) to new lead cab (s = tail - 33m)
+    // while all 3 physical carbody meshes remain stationary on the opposite rail.
+    const eased = 0.5 * (1 - Math.cos(Math.PI * u))
+    const oldCab = physicalCarsOut[0]!
+    const newCab = newCabCars[0]!
+    lat = oldCab.lat + (newCab.lat - oldCab.lat) * eased
+    lon = oldCab.lon + (newCab.lon - oldCab.lon) * eased
+    bearing = lerpBearingSmooth(apexSampleOut.bearing, apexSampleIn.bearing, u)
+  } else if (elapsedInTurnSec < tInEnd) {
+    // 4. Straight return approach from reversing pocket back into terminal platform on opposite track
+    // Start lead cab at the exact position of the old trailing car (33m from apex) for 0m discontinuity!
+    reversalPhase = 'crossover_in'
+    direction = outgoingDir
+    trackRole = 'crossover'
+    headsign = outgoingTrack.pattern.headsign
+    patternId = outgoingTrack.pattern.id
+    shapeId = outgoingTrack.pattern.shapeId
+    tripId = outgoingTripId
+    status = 'IN_PROGRESS'
+    const startLeadOffset = Math.min(33, Math.max(0, crossover.inTotalLengthMeters - 10))
+    const travelLen = Math.max(1, crossover.inTotalLengthMeters - startLeadOffset)
+    const motion = interpolateSegmentMotion(
+      elapsedInTurnSec - tPauseEnd,
+      timing.crossoverInSec,
+      travelLen,
+    )
+    const leadDist = startLeadOffset + motion.distMeters
+    const sample = sampleTrackPolyline(
+      crossover.inWithPocketCoords,
+      crossover.inWithPocketCumDist,
+      crossover.inPocketOffsetMeters + leadDist,
+    )
+    lat = sample.lat
+    lon = sample.lon
+    bearing = sample.bearing
+    speedKmh = Math.min(30, motion.speedKmh)
+    consistCars = sampleConsistOnPolyline(
+      crossover.inWithPocketCoords,
+      crossover.inWithPocketCumDist,
+      crossover.inPocketOffsetMeters + leadDist,
+      lineId,
+    )
+    progressPercentage = 0
+    nextStationId = terminalId
+    nextStopDistanceMeters = Math.max(0, crossover.inTotalLengthMeters - leadDist)
+  } else {
+    // 5. Boarding dwell on opposite directional platform before departing on full return trip
+    reversalPhase = 'return_dwell'
+    direction = outgoingDir
+    trackRole = outgoingRole
+    headsign = outgoingTrack.pattern.headsign
+    patternId = outgoingTrack.pattern.id
+    shapeId = outgoingTrack.pattern.shapeId
+    tripId = outgoingTripId
+    status = 'AT_STATION'
+    const sample = sampleTrackPolyline(outgoingTrack.coords, outgoingTrack.cumDistMeters, 0)
+    lat = sample.lat
+    lon = sample.lon
+    bearing = sample.bearing
+    consistCars = sampleConsistOnPolyline(
+      crossover.inWithPocketCoords,
+      crossover.inWithPocketCumDist,
+      crossover.inTotalLengthMeters,
+      lineId,
+    )
+    progressPercentage = 0
+    nextStationId = firstNextAfterTerminal
+    nextStopDistanceMeters = outgoingTrack.stationDistMeters[1] ?? 0
+  }
+
+  return {
+    id,
+    tripId,
+    patternId,
+    lineId,
+    direction,
+    headsign,
+    shapeId,
+    serviceId,
+    serviceDate,
+    lat,
+    lon,
+    bearing,
+    speedKmh: Number(speedKmh.toFixed(1)),
+    status,
+    currentStationId: terminalId,
+    previousStationId: prevStationBeforeTerminal,
+    nextStationId,
+    nextStopDistanceMeters:
+      nextStopDistanceMeters !== undefined ? Number(nextStopDistanceMeters.toFixed(1)) : undefined,
+    progressPercentage,
+    tripStartSec,
+    tripEndSec,
+    trackRole,
+    isReversing: true,
+    reversalPhase,
+    reversalTerminalId: terminalId,
+    reversalProgress,
+    cycleIndex,
+    consistCars,
+    observedAtMs,
+    isLiveSource: false,
+    quality: 'estimated',
+    trackingSource: 'ESTIMATED',
+    sourceLabel: 'Scheduled / Estimated',
+  }
+}
+
+function buildCyclicLineConfigs(params: {
+  data: MetroScheduleProviderData
+  patternCache: Map<string, CachedPatternTrack>
+  validatedTimesByTrip: Map<string, ValidatedStopTimes>
+  baseTiming: MetroTerminalTimingConfig
+}): CyclicLineServiceConfig[] {
+  const { data, patternCache, validatedTimesByTrip, baseTiming } = params
+  const configs: CyclicLineServiceConfig[] = []
+
+  const doubleTrackPairs = new Map<string, MetroDoubleTrackPair>()
+  const terminalLayoutsByLine = new Map<string, MetroLineTerminalLayouts>()
+  for (const line of data.network.lines) {
+    const pair = buildLineDoubleTrackPair(line, data.shapes, { filletCurves: true })
+    if (!pair) continue
+    doubleTrackPairs.set(line.id, pair)
+    const corridorProfile = data.infrastructure?.corridors.find((c) => c.lineId === line.id)
+    const layouts = buildLineTerminalLayouts(line, data.shapes, { pair, corridorProfile })
+    if (layouts) terminalLayoutsByLine.set(line.id, layouts)
+  }
+
+  const serviceIds = new Set(data.schedules.trips.map((t) => t.serviceId))
+  for (const line of data.network.lines) {
+    if (!line.isVisible || !line.isJourneyEnabled) continue
+    const layouts = terminalLayoutsByLine.get(line.id)
+    if (!layouts) continue
+
+    const goPattern = data.schedules.patterns.find(
+      (p) => p.lineId === line.id && p.direction === '0',
+    )
+    const retPattern = data.schedules.patterns.find(
+      (p) => p.lineId === line.id && p.direction === '1',
+    )
+    if (!goPattern || !retPattern) continue
+    const goTrack = patternCache.get(goPattern.id)
+    const retTrack = patternCache.get(retPattern.id)
+    if (!goTrack || !retTrack) continue
+
+    for (const serviceId of serviceIds) {
+      const goTrips = data.schedules.trips.filter(
+        (t) => t.patternId === goPattern.id && t.serviceId === serviceId && validatedTimesByTrip.has(t.id),
+      )
+      const retTrips = data.schedules.trips.filter(
+        (t) => t.patternId === retPattern.id && t.serviceId === serviceId && validatedTimesByTrip.has(t.id),
+      )
+      if (!goTrips.length || !retTrips.length) continue
+
+      const repGoTrip = goTrips.find((t) => t.frequencies?.length) ?? goTrips[0]!
+      const repRetTrip = retTrips.find((t) => t.frequencies?.length) ?? retTrips[0]!
+      const goStopTimes = validatedTimesByTrip.get(repGoTrip.id)!
+      const retStopTimes = validatedTimesByTrip.get(repRetTrip.id)!
+
+      let serviceStartSec = Infinity
+      let serviceEndSec = -Infinity
+      const explicitGoDeps: number[] = []
+      let freqHeadway: number | undefined
+
+      for (const trip of [...goTrips, ...retTrips]) {
+        const st = validatedTimesByTrip.get(trip.id)!
+        if (trip.frequencies?.length) {
+          for (const freq of trip.frequencies) {
+            if (!Number.isFinite(freq.startSec) || !Number.isFinite(freq.endSec)) continue
+            serviceStartSec = Math.min(serviceStartSec, freq.startSec)
+            serviceEndSec = Math.max(serviceEndSec, freq.endSec + st.durationSec)
+            if (trip.patternId === goPattern.id && freq.headwaySecs > 0 && !freqHeadway) {
+              freqHeadway = freq.headwaySecs
+            }
+          }
+        } else {
+          serviceStartSec = Math.min(serviceStartSec, st.startSec)
+          serviceEndSec = Math.max(serviceEndSec, st.endSec)
+          if (trip.patternId === goPattern.id) {
+            explicitGoDeps.push(st.startSec)
+          }
+        }
+      }
+      if (!Number.isFinite(serviceStartSec) || !Number.isFinite(serviceEndSec) || serviceEndSec <= serviceStartSec) {
+        continue
+      }
+
+      let headwaySec = freqHeadway ?? 600
+      if (!freqHeadway && explicitGoDeps.length >= 2) {
+        explicitGoDeps.sort((a, b) => a - b)
+        const gaps: number[] = []
+        for (let i = 1; i < explicitGoDeps.length; i++) {
+          const g = explicitGoDeps[i]! - explicitGoDeps[i - 1]!
+          if (g > 0) gaps.push(g)
+        }
+        if (gaps.length > 0) {
+          gaps.sort((a, b) => a - b)
+          headwaySec = Math.max(300, Math.min(1200, gaps[Math.floor(gaps.length / 2)]!))
+        }
+      }
+
+      const endCrossover = buildCachedCrossover(layouts.end, goTrack, retTrack, baseTiming)
+      const startCrossover = buildCachedCrossover(layouts.start, retTrack, goTrack, baseTiming)
+      const cycleDurationSec =
+        goStopTimes.durationSec +
+        endCrossover.totalDurationSec +
+        retStopTimes.durationSec +
+        startCrossover.totalDurationSec
+
+      // Guarantee minimum terminal block separation so two trains can never overlap at a terminal.
+      const minSafeSpacing = Math.max(endCrossover.totalDurationSec, startCrossover.totalDurationSec) + 30
+      const maxSafeTrains = Math.max(2, Math.floor(cycleDurationSec / minSafeSpacing))
+      const desiredTrains = Math.max(2, Math.round(cycleDurationSec / headwaySec))
+      const trainCount = Math.min(maxSafeTrains, desiredTrains)
+      const spacingSec = cycleDurationSec / trainCount
+
+      configs.push({
+        lineId: line.id,
+        serviceId,
+        goTrack,
+        retTrack,
+        goStopTimes,
+        retStopTimes,
+        goTripId: repGoTrip.id,
+        retTripId: repRetTrip.id,
+        startCrossover,
+        endCrossover,
+        serviceStartSec,
+        serviceEndSec,
+        headwaySec,
+        trainCount,
+        spacingSec,
+        cycleDurationSec,
+      })
+    }
+  }
+
+  return configs
+}
+
 export function createMetroScheduleProvider(
   data: MetroScheduleProviderData,
+  options?: MetroScheduleProviderOptions,
 ): MetroTrainFeedProvider {
+  const enableTerminalReversal = options?.enableTerminalReversal ?? false
+  const baseTiming: MetroTerminalTimingConfig = {
+    ...DEFAULT_METRO_TERMINAL_TIMING,
+    ...options?.terminalTiming,
+  }
   const staticDiagnostics: MetroFeedDiagnostic[] = []
   const patternCache = buildPatternTrackCache(data, staticDiagnostics)
   const tripsByServiceId = new Map<string, MetroTrip[]>()
@@ -411,6 +1031,187 @@ export function createMetroScheduleProvider(
     const list = tripsByServiceId.get(trip.serviceId) ?? []
     list.push(trip)
     tripsByServiceId.set(trip.serviceId, list)
+  }
+
+  const cyclicConfigs = enableTerminalReversal
+    ? buildCyclicLineConfigs({ data, patternCache, validatedTimesByTrip, baseTiming })
+    : []
+  const cyclicConfigsByServiceId = new Map<string, CyclicLineServiceConfig[]>()
+  for (const cfg of cyclicConfigs) {
+    const list = cyclicConfigsByServiceId.get(cfg.serviceId) ?? []
+    list.push(cfg)
+    cyclicConfigsByServiceId.set(cfg.serviceId, list)
+  }
+
+  const evaluateCyclicServiceWindow = (
+    serviceDate: string,
+    evalSec: number,
+    observedAtMs: number,
+    trains: MetroLiveTrainRecord[],
+    emittedIds: Set<string>,
+  ): { activeIds: string[]; skipped: number } => {
+    const activeServiceIds = getActiveMetroServiceIds(data.network, serviceDate)
+    const activeTerminalOccupancy = new Set<string>()
+    let skipped = 0
+
+    for (const serviceId of activeServiceIds) {
+      const configs = cyclicConfigsByServiceId.get(serviceId)
+      if (!configs) continue
+
+      for (const cfg of configs) {
+        if (evalSec < cfg.serviceStartSec || evalSec >= cfg.serviceEndSec) continue
+
+        const goDur = cfg.goStopTimes.durationSec
+        const endTurnStart = goDur
+        const retStart = endTurnStart + cfg.endCrossover.totalDurationSec
+        const startTurnStart = retStart + cfg.retStopTimes.durationSec
+
+        for (let k = 0; k < cfg.trainCount; k++) {
+          const trainId = `${cfg.lineId}-${cfg.serviceId}-T${String(k + 1).padStart(2, '0')}`
+          if (emittedIds.has(trainId)) {
+            skipped++
+            continue
+          }
+
+          const elapsed = evalSec - cfg.serviceStartSec + k * cfg.spacingSec
+          const cycleIndex = Math.max(0, Math.floor(elapsed / cfg.cycleDurationSec))
+          const tau = ((elapsed % cfg.cycleDurationSec) + cfg.cycleDurationSec) % cfg.cycleDurationSec
+          const cycleStartSec = cfg.serviceStartSec + cycleIndex * cfg.cycleDurationSec - k * cfg.spacingSec
+
+          let record: MetroLiveTrainRecord | null = null
+          if (tau < endTurnStart) {
+            const legStartSec = cycleStartSec
+            record = computeTrainPositionOnTrack({
+              id: trainId,
+              trip: {
+                id: cfg.goTripId,
+                patternId: cfg.goTrack.pattern.id,
+                lineId: cfg.lineId,
+                serviceId: cfg.serviceId,
+                times: [],
+              },
+              track: cfg.goTrack,
+              stopTimes: cfg.goStopTimes,
+              timeShiftSec: legStartSec - cfg.goStopTimes.startSec,
+              evalSec: legStartSec + tau,
+              serviceDate,
+              observedAtMs,
+            })
+            if (record) {
+              record.trackRole = 'go'
+              record.isReversing = false
+              record.cycleIndex = cycleIndex
+            }
+          } else if (tau < retStart) {
+            const termKey = `${cfg.lineId}:${cfg.endCrossover.layout.stationId}`
+            if (activeTerminalOccupancy.has(termKey)) {
+              // Hold safely at platform dwell if an unexpected custom spacing collided
+              record = evaluateCrossoverPhase({
+                id: trainId,
+                lineId: cfg.lineId,
+                serviceId: cfg.serviceId,
+                serviceDate,
+                cycleIndex,
+                elapsedInTurnSec: 0,
+                crossover: cfg.endCrossover,
+                incomingTrack: cfg.goTrack,
+                outgoingTrack: cfg.retTrack,
+                incomingTripId: cfg.goTripId,
+                outgoingTripId: cfg.retTripId,
+                tripStartSec: cycleStartSec,
+                tripEndSec: cycleStartSec + goDur,
+                observedAtMs,
+              })
+            } else {
+              activeTerminalOccupancy.add(termKey)
+              record = evaluateCrossoverPhase({
+                id: trainId,
+                lineId: cfg.lineId,
+                serviceId: cfg.serviceId,
+                serviceDate,
+                cycleIndex,
+                elapsedInTurnSec: tau - endTurnStart,
+                crossover: cfg.endCrossover,
+                incomingTrack: cfg.goTrack,
+                outgoingTrack: cfg.retTrack,
+                incomingTripId: cfg.goTripId,
+                outgoingTripId: cfg.retTripId,
+                tripStartSec: cycleStartSec,
+                tripEndSec: cycleStartSec + goDur,
+                observedAtMs,
+              })
+            }
+          } else if (tau < startTurnStart) {
+            const legStartSec = cycleStartSec + retStart
+            record = computeTrainPositionOnTrack({
+              id: trainId,
+              trip: {
+                id: cfg.retTripId,
+                patternId: cfg.retTrack.pattern.id,
+                lineId: cfg.lineId,
+                serviceId: cfg.serviceId,
+                times: [],
+              },
+              track: cfg.retTrack,
+              stopTimes: cfg.retStopTimes,
+              timeShiftSec: legStartSec - cfg.retStopTimes.startSec,
+              evalSec: legStartSec + (tau - retStart),
+              serviceDate,
+              observedAtMs,
+            })
+            if (record) {
+              record.trackRole = 'return'
+              record.isReversing = false
+              record.cycleIndex = cycleIndex
+            }
+          } else {
+            const termKey = `${cfg.lineId}:${cfg.startCrossover.layout.stationId}`
+            if (activeTerminalOccupancy.has(termKey)) {
+              record = evaluateCrossoverPhase({
+                id: trainId,
+                lineId: cfg.lineId,
+                serviceId: cfg.serviceId,
+                serviceDate,
+                cycleIndex,
+                elapsedInTurnSec: 0,
+                crossover: cfg.startCrossover,
+                incomingTrack: cfg.retTrack,
+                outgoingTrack: cfg.goTrack,
+                incomingTripId: cfg.retTripId,
+                outgoingTripId: cfg.goTripId,
+                tripStartSec: cycleStartSec + retStart,
+                tripEndSec: cycleStartSec + startTurnStart,
+                observedAtMs,
+              })
+            } else {
+              activeTerminalOccupancy.add(termKey)
+              record = evaluateCrossoverPhase({
+                id: trainId,
+                lineId: cfg.lineId,
+                serviceId: cfg.serviceId,
+                serviceDate,
+                cycleIndex,
+                elapsedInTurnSec: tau - startTurnStart,
+                crossover: cfg.startCrossover,
+                incomingTrack: cfg.retTrack,
+                outgoingTrack: cfg.goTrack,
+                incomingTripId: cfg.retTripId,
+                outgoingTripId: cfg.goTripId,
+                tripStartSec: cycleStartSec + retStart,
+                tripEndSec: cycleStartSec + startTurnStart,
+                observedAtMs,
+              })
+            }
+          }
+
+          if (!record) continue
+          emittedIds.add(record.id)
+          trains.push(record)
+        }
+      }
+    }
+
+    return { activeIds: [...activeServiceIds], skipped }
   }
 
   const evaluateServiceWindow = (
@@ -560,24 +1361,34 @@ export function createMetroScheduleProvider(
     const explicitOccupiedKeys = new Set<string>()
     const diagnostics: MetroFeedDiagnostic[] = [...staticDiagnostics]
 
-    const todayResult = evaluateServiceWindow(
-      dateStr,
-      timeSec,
-      nowMs,
-      trains,
-      emittedIds,
-      explicitOccupiedKeys,
-      diagnostics,
-    )
-    const prevResult = evaluateServiceWindow(
-      prevDateStr,
-      timeSec + SECONDS_PER_DAY,
-      nowMs,
-      trains,
-      emittedIds,
-      explicitOccupiedKeys,
-      diagnostics,
-    )
+    const todayResult = enableTerminalReversal
+      ? evaluateCyclicServiceWindow(dateStr, timeSec, nowMs, trains, emittedIds)
+      : evaluateServiceWindow(
+          dateStr,
+          timeSec,
+          nowMs,
+          trains,
+          emittedIds,
+          explicitOccupiedKeys,
+          diagnostics,
+        )
+    const prevResult = enableTerminalReversal
+      ? evaluateCyclicServiceWindow(
+          prevDateStr,
+          timeSec + SECONDS_PER_DAY,
+          nowMs,
+          trains,
+          emittedIds,
+        )
+      : evaluateServiceWindow(
+          prevDateStr,
+          timeSec + SECONDS_PER_DAY,
+          nowMs,
+          trains,
+          emittedIds,
+          explicitOccupiedKeys,
+          diagnostics,
+        )
 
     const prevActiveFromTrains = new Set(
       trains.filter((train) => train.serviceDate === prevDateStr).map((train) => train.serviceId),
@@ -614,10 +1425,14 @@ export function createMetroScheduleProvider(
 export async function loadMetroScheduleProvider(
   signal?: AbortSignal,
 ): Promise<MetroTrainFeedProvider> {
-  const [network, schedules, shapes] = await Promise.all([
+  const [network, schedules, shapes, infrastructure] = await Promise.all([
     loadMetroNetwork(signal),
     loadMetroSchedules(signal),
     loadMetroShapes(signal),
+    loadMetroInfrastructure(signal),
   ])
-  return createMetroScheduleProvider({ network, schedules, shapes })
+  return createMetroScheduleProvider(
+    { network, schedules, shapes, infrastructure },
+    { enableTerminalReversal: true },
+  )
 }

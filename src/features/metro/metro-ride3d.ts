@@ -20,6 +20,9 @@ import {
   METRO_PLATFORM_INNER_OFFSET_METERS,
   METRO_PLATFORM_OUTER_OFFSET_METERS,
   METRO_RAIL_HALF_GAUGE_METERS,
+  METRO_TERMINAL_BUFFER_CLEARANCE_METERS,
+  METRO_TERMINAL_CROSSOVER_LENGTH_METERS,
+  METRO_TERMINAL_TAIL_LENGTH_METERS,
   METRO_THIRD_RAIL_OFFSET_METERS,
   METRO_TRACK_HALF_SPACING_METERS,
 } from './metro-track-geometry.ts'
@@ -328,6 +331,10 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
   const bracketMat = trackMat(
     new THREE.MeshStandardMaterial({ color: 0xe29b24, roughness: 0.55 }),
   )
+  const bufferStopMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xc92a2a, roughness: 0.55, metalness: 0.35 }),
+  )
+  const bufferStopGeo = trackGeo(new THREE.BoxGeometry(1.9, 0.55, 0.92))
   const viaductMat = trackMat(
     new THREE.MeshStandardMaterial({ color: preset0.viaduct, roughness: 0.85 }),
   )
@@ -530,15 +537,32 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     const rawLocalPoints = corridorCoords.map(([lon, lat]) => toLegLocal(lon, lat))
     const smoothedCore = smoothMetroTrackPoints(rawLocalPoints)
 
-    // Extend smoothed track bed 48m behind start & 24m past end along entry/exit tangents
+    // Extend smoothed track bed along entry/exit tangents. Operational terminal ends receive the
+    // full reversing pocket + buffer clearance so trains stay on elevated viaduct rails throughout reversal.
+    const lineMeta = linesById.get(track.lineId)
+    const dir0First = lineMeta?.directions[0]?.stationIds[0] ?? lineMeta?.stationIds[0]
+    const dir0Last = lineMeta?.directions[0]?.stationIds.at(-1) ?? lineMeta?.stationIds.at(-1)
+    const firstStId = track.stationCoords[0]?.stationId
+    const lastStId = track.stationCoords.at(-1)?.stationId
+    const isStartTerminal = Boolean(
+      firstStId && dir0First && dir0Last && (firstStId === dir0First || firstStId === dir0Last),
+    )
+    const isEndTerminal = Boolean(
+      lastStId && dir0First && dir0Last && (lastStId === dir0First || lastStId === dir0Last),
+    )
+    const fullTailExt =
+      METRO_TERMINAL_TAIL_LENGTH_METERS + METRO_TERMINAL_BUFFER_CLEARANCE_METERS
+    const startExtMeters = isStartTerminal ? fullTailExt : 48
+    const endExtMeters = isEndTerminal ? fullTailExt : 24
+
     const startPt = smoothedCore[0]!
     const startNext = smoothedCore[Math.min(smoothedCore.length - 1, 1)]!
     const startDx = startNext.x - startPt.x
     const startDy = startNext.y - startPt.y
     const startLen = Math.hypot(startDx, startDy) || 1
     const entryLeadPt: LocalPoint = {
-      x: startPt.x - (startDx / startLen) * 48,
-      y: startPt.y - (startDy / startLen) * 48,
+      x: startPt.x - (startDx / startLen) * startExtMeters,
+      y: startPt.y - (startDy / startLen) * startExtMeters,
     }
     const endPt = smoothedCore[smoothedCore.length - 1]!
     const endPrev = smoothedCore[Math.max(0, smoothedCore.length - 2)]!
@@ -546,8 +570,8 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     const endDy = endPt.y - endPrev.y
     const endLen = Math.hypot(endDx, endDy) || 1
     const exitTailPt: LocalPoint = {
-      x: endPt.x + (endDx / endLen) * 24,
-      y: endPt.y + (endDy / endLen) * 24,
+      x: endPt.x + (endDx / endLen) * endExtMeters,
+      y: endPt.y + (endDy / endLen) * endExtMeters,
     }
 
     const localPoints = [entryLeadPt, ...smoothedCore, exitTailPt]
@@ -566,16 +590,19 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       })
 
     // Map smoothed distance proportionally onto rawElevSampler so rails & platforms match track elevation
-    const coreSmoothedLen = Math.max(1, totalLen - 72)
+    const coreSmoothedLen = Math.max(1, totalLen - startExtMeters - endExtMeters)
     const distScale =
       rawElevSampler.totalLengthMeters > 1 ? rawElevSampler.totalLengthMeters / coreSmoothedLen : 1
     const legElevSampler: TrackElevationSampler = {
       lineId: rawElevSampler.lineId,
       totalLengthMeters: totalLen,
-      knots: rawElevSampler.knots.map((k) => ({ ...k, distMeters: k.distMeters / distScale + 48 })),
+      knots: rawElevSampler.knots.map((k) => ({
+        ...k,
+        distMeters: k.distMeters / distScale + startExtMeters,
+      })),
       hasDoubleDecker: rawElevSampler.hasDoubleDecker,
       hasElevated: rawElevSampler.hasElevated,
-      sampleAt: (d: number) => rawElevSampler.sampleAt((d - 48) * distScale),
+      sampleAt: (d: number) => rawElevSampler.sampleAt((d - startExtMeters) * distScale),
     }
 
     const midElev = legElevSampler.sampleAt(totalLen * 0.5).metroZ + 0.18
@@ -688,6 +715,75 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       bracketInst.instanceMatrix.needsUpdate = true
       bracketInst.computeBoundingSphere()
       legGroup.add(bracketInst)
+    }
+
+    // 3D Double-track scissors crossover steel rails & end-of-track buffer stops at operational terminals
+    const buildTerminalScissorsCrossover = (
+      platformDist: number,
+      outwardSign: 1 | -1,
+    ) => {
+      const xoverLen = Math.min(
+        METRO_TERMINAL_CROSSOVER_LENGTH_METERS,
+        METRO_TERMINAL_TAIL_LENGTH_METERS - 12,
+      )
+      const tailLen = METRO_TERMINAL_TAIL_LENGTH_METERS
+      const steps = 16
+
+      for (const fromSign of [-1, 1] as const) {
+        const fromOff = fromSign * METRO_TRACK_HALF_SPACING_METERS
+        const toOff = -fromOff
+        const xoverSamples: { frame: TrackFrameSample; z: number }[] = []
+        for (let sIdx = 0; sIdx <= steps; sIdx++) {
+          const u = sIdx / steps
+          const d = Math.max(0, Math.min(totalLen, platformDist + outwardSign * u * xoverLen))
+          const blend = 0.5 * (1 - Math.cos(Math.PI * u))
+          const lat = fromOff + (toOff - fromOff) * blend
+          const base = sampler.sampleAt(d)
+          const z = legElevSampler.sampleAt(d).metroZ + 0.19
+          xoverSamples.push({
+            frame: {
+              ...base,
+              x: base.x + base.nx * lat,
+              y: base.y + base.ny * lat,
+            },
+            z,
+          })
+        }
+        const leftRail = buildVariableZRibbon(
+          xoverSamples,
+          -METRO_RAIL_HALF_GAUGE_METERS - 0.08,
+          -METRO_RAIL_HALF_GAUGE_METERS + 0.08,
+        )
+        if (leftRail) legGroup.add(new THREE.Mesh(trackGeo(leftRail), railMat))
+        const rightRail = buildVariableZRibbon(
+          xoverSamples,
+          METRO_RAIL_HALF_GAUGE_METERS - 0.08,
+          METRO_RAIL_HALF_GAUGE_METERS + 0.08,
+        )
+        if (rightRail) legGroup.add(new THREE.Mesh(trackGeo(rightRail), railMat))
+      }
+
+      // Red end-of-track buffer stops on both tracks just beyond the reversing pocket apex
+      const bufDist = Math.max(1, Math.min(totalLen - 1, platformDist + outwardSign * (tailLen + 10)))
+      const bufFrame = sampler.sampleAt(bufDist)
+      const bufZ = legElevSampler.sampleAt(bufDist).metroZ + 0.62
+      for (const side of [-1, 1] as const) {
+        const stopMesh = new THREE.Mesh(bufferStopGeo, bufferStopMat)
+        stopMesh.position.set(
+          bufFrame.x + bufFrame.nx * side * METRO_TRACK_HALF_SPACING_METERS,
+          bufFrame.y + bufFrame.ny * side * METRO_TRACK_HALF_SPACING_METERS,
+          bufZ,
+        )
+        stopMesh.rotation.z = bufFrame.angle
+        legGroup.add(stopMesh)
+      }
+    }
+
+    if (isStartTerminal) {
+      buildTerminalScissorsCrossover(startExtMeters, -1)
+    }
+    if (isEndTerminal) {
+      buildTerminalScissorsCrossover(totalLen - endExtMeters, 1)
     }
 
     // Project stations onto smoothed corridor centerline (dual side platforms flank both tracks)

@@ -239,7 +239,8 @@ export function createMetroFleetMotionEngine(options?: {
       if (nowMs - record.observedAtMs > staleAfterMs) continue
 
       seenIds.add(record.id)
-      const track = getTrack(record.shapeId, shapes)
+      const isReversing = Boolean(record.isReversing)
+      const track = isReversing ? undefined : getTrack(record.shapeId, shapes)
       const proj = track
         ? projectPointOntoTrack(track.coords, track.cumDistMeters, record.lon, record.lat)
         : undefined
@@ -250,8 +251,11 @@ export function createMetroFleetMotionEngine(options?: {
           : undefined
       const targetLat = sampledTarget?.lat ?? record.lat
       const targetLon = sampledTarget?.lon ?? record.lon
-      const targetBearing =
-        sampledTarget?.bearing ?? (Number.isFinite(record.bearing) ? record.bearing : 0)
+      const targetBearing = isReversing
+        ? Number.isFinite(record.bearing)
+          ? record.bearing
+          : 0
+        : (sampledTarget?.bearing ?? (Number.isFinite(record.bearing) ? record.bearing : 0))
 
       const existing = trainsById.get(record.id)
       if (!existing) {
@@ -276,6 +280,7 @@ export function createMetroFleetMotionEngine(options?: {
         { lat: targetLat, lon: targetLon },
       )
       const shapeChanged = existing.shapeId !== record.shapeId
+      const switchingReversalMode = Boolean(existing.record.isReversing) !== isReversing
       existing.record = record
       existing.shapeId = record.shapeId
       existing.targetDistMeters = targetDistMeters
@@ -284,11 +289,15 @@ export function createMetroFleetMotionEngine(options?: {
       existing.targetBearing = targetBearing
       existing.lastUpdatedAtMs = nowMs
 
-      if (shapeChanged || jumpMeters > DISCONTINUITY_SNAP_METERS) {
+      if (jumpMeters > DISCONTINUITY_SNAP_METERS || (shapeChanged && !isReversing && !switchingReversalMode)) {
         existing.currentDistMeters = targetDistMeters
         existing.currentLat = targetLat
         existing.currentLon = targetLon
         existing.currentBearing = targetBearing
+      } else if (switchingReversalMode || shapeChanged) {
+        // When entering/exiting a terminal crossover or flipping GO <-> RETURN, sync track distance
+        // softly without resetting the smoothed world-space lat/lon/bearing pose.
+        existing.currentDistMeters = targetDistMeters
       }
     }
 
@@ -309,7 +318,8 @@ export function createMetroFleetMotionEngine(options?: {
       return null
     }
 
-    const track = state.shapeId ? shapeCache.get(state.shapeId) : undefined
+    const isReversing = Boolean(state.record.isReversing)
+    const track = !isReversing && state.shapeId ? shapeCache.get(state.shapeId) : undefined
     const elapsedSinceObsSec =
       state.record.status === 'IN_PROGRESS' && state.record.speedKmh > 0.5
         ? Math.max(0, Math.min(MAX_EXTRAPOLATION_SEC, (nowMs - state.record.observedAtMs) / 1000))
@@ -320,6 +330,43 @@ export function createMetroFleetMotionEngine(options?: {
         ? Math.max(0, state.record.nextStopDistanceMeters)
         : rawAdvance
     const advanceMeters = Math.min(rawAdvance, maxAdvance)
+
+    if (isReversing && state.record.consistCars && state.record.consistCars.length > 0) {
+      const predictedPos =
+        advanceMeters > 0 && state.record.reversalPhase !== 'reversing_pause'
+          ? advanceGeoPosition(state.targetLat, state.targetLon, state.targetBearing, advanceMeters)
+          : { lat: state.targetLat, lon: state.targetLon }
+      if (dtSec > 0) {
+        state.currentLat = dampScalar(state.currentLat, predictedPos.lat, 5.5, dtSec)
+        state.currentLon = dampScalar(state.currentLon, predictedPos.lon, 5.5, dtSec)
+        state.currentBearing = dampAngle(state.currentBearing, state.targetBearing, 4.2, dtSec)
+      } else {
+        state.currentLat = predictedPos.lat
+        state.currentLon = predictedPos.lon
+        state.currentBearing = state.targetBearing
+      }
+
+      // Preserve exact canonical rail-locked carbody poses during crossover/cab-change pause
+      // so the 3-car consist never twists sideways off the steel rails.
+      const dLat = state.currentLat - state.targetLat
+      const dLon = state.currentLon - state.targetLon
+      const shiftActive =
+        state.record.reversalPhase !== 'reversing_pause' &&
+        Math.hypot(dLat, dLon) < 0.0005
+      const cars = state.record.consistCars.map((car) => ({
+        ...car,
+        lat: shiftActive ? car.lat + dLat : car.lat,
+        lon: shiftActive ? car.lon + dLon : car.lon,
+      }))
+
+      return {
+        record: state.record,
+        lat: state.currentLat,
+        lon: state.currentLon,
+        bearing: state.currentBearing,
+        cars,
+      }
+    }
 
     if (
       track &&

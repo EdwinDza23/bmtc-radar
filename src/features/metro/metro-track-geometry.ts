@@ -1,4 +1,5 @@
 import { decodePolyline } from '../../core/polyline.ts'
+import type { MetroCorridorProfile, MetroTerminalInfraSpec } from './metro-infrastructure.types.ts'
 import type { MetroLine, MetroShapesMap } from './metro.types.ts'
 
 export type LocalTrackPoint = { x: number; y: number }
@@ -31,6 +32,68 @@ export type MetroDoubleTrackPair = {
   /** True when GO and RETURN GTFS shapes represent the same physical centerline. */
   usesSharedCenterline: boolean
 }
+
+export type MetroTerminalEnd = 'start' | 'end'
+
+export type MetroTerminalLayoutType = 'scissors_crossover_tail' | 'explicit_crossover'
+
+export type MetroDirectionalCrossover = {
+  id: string
+  fromDirection: MetroTrackDirection
+  toDirection: MetroTrackDirection
+  /** Ordered [lon, lat] coordinates from station platform end -> S-curve -> straight reversing pocket apex. */
+  outCoords: [number, number][]
+  /** Ordered [lon, lat] coordinates straight along opposite track from reversing pocket apex -> terminal station platform. */
+  inCoords: [number, number][]
+}
+
+export type MetroTerminalTrackLayout = {
+  lineId: string
+  end: MetroTerminalEnd
+  stationId: string
+  layoutType: MetroTerminalLayoutType
+  /** 'infrastructure' when driven by explicit spec; 'fallback_tangent' when derived from canonical centerline tangent. */
+  geometrySource: 'infrastructure' | 'fallback_tangent'
+  /** Incoming track direction entering this terminal (end: '0' GO, start: '1' RETURN). */
+  incomingDirection: MetroTrackDirection
+  /** Outgoing track direction leaving this terminal after reversal (end: '1' RETURN, start: '0' GO). */
+  outgoingDirection: MetroTrackDirection
+  incomingTrackId: string
+  outgoingTrackId: string
+  incomingOffsetMeters: number
+  outgoingOffsetMeters: number
+  /** Total reversing tail length beyond terminal station (fits full 3-car consist + S-curve). */
+  tailLengthMeters: number
+  /** Length of the cosine-eased S-curve crossover between GO and RETURN tracks. */
+  crossoverLengthMeters: number
+  /** Buffer stop clearance past the reversing apex for viaduct/rail termination. */
+  bufferClearanceMeters: number
+  /** Centerline extension beyond the terminal station along outward corridor tangent. */
+  centerlineTailCoords: [number, number][]
+  /** Primary operational reversal crossover matching this terminal's natural arrival -> departure transition. */
+  primaryCrossover: MetroDirectionalCrossover
+  /** Opposing diagonal of the double-track scissors crossover (for complete 3D trackwork rendering). */
+  opposingCrossover: MetroDirectionalCrossover
+  /** Optional platform arrival dwell override in seconds. */
+  platformDwellSec?: number
+  /** Optional reversing pocket cab-changeover pause override in seconds. */
+  reversingPauseSec?: number
+}
+
+export type MetroLineTerminalLayouts = {
+  lineId: string
+  start: MetroTerminalTrackLayout
+  end: MetroTerminalTrackLayout
+}
+
+/** Default reversing tail length beyond a terminal platform (m) — fits 3-car consist (~50m) + smooth crossover. */
+export const METRO_TERMINAL_TAIL_LENGTH_METERS = 104
+
+/** Default cosine S-curve crossover transition length (m) — max turnout angle ~5.9 deg across 4.2m spacing. */
+export const METRO_TERMINAL_CROSSOVER_LENGTH_METERS = 58
+
+/** Extra rail/viaduct deck margin beyond the reversing apex to the end-of-track buffer stop (m). */
+export const METRO_TERMINAL_BUFFER_CLEARANCE_METERS = 16
 
 /** Standard gauge rail offset from a track's centerline (1.435m / 2). */
 export const METRO_RAIL_HALF_GAUGE_METERS = 0.72
@@ -548,5 +611,259 @@ export function buildLineDoubleTrackPair(
     },
     spacingMeters: halfSpacing * 2,
     usesSharedCenterline: false,
+  }
+}
+
+function buildCosineCrossoverLocal(params: {
+  origin: LocalTrackPoint
+  tangent: LocalTrackPoint
+  rightNormal: LocalTrackPoint
+  fromOffset: number
+  toOffset: number
+  crossoverLength: number
+  tailLength: number
+  curveSteps?: number
+}): { outLocal: LocalTrackPoint[]; inLocal: LocalTrackPoint[] } {
+  const {
+    origin,
+    tangent,
+    rightNormal,
+    fromOffset,
+    toOffset,
+    crossoverLength,
+    tailLength,
+    curveSteps = 16,
+  } = params
+  const crossLen = Math.max(12, Math.min(tailLength, crossoverLength))
+  const outLocal: LocalTrackPoint[] = []
+
+  // Cosine S-curve: zero slope at both ends ensures C1 tangent continuity with both main tracks.
+  for (let i = 0; i <= curveSteps; i++) {
+    const u = i / curveSteps
+    const s = u * crossLen
+    const blend = 0.5 * (1 - Math.cos(Math.PI * u))
+    const lat = fromOffset + (toOffset - fromOffset) * blend
+    outLocal.push({
+      x: origin.x + tangent.x * s + rightNormal.x * lat,
+      y: origin.y + tangent.y * s + rightNormal.y * lat,
+    })
+  }
+  if (tailLength > crossLen + 0.5) {
+    outLocal.push({
+      x: origin.x + tangent.x * tailLength + rightNormal.x * toOffset,
+      y: origin.y + tangent.y * tailLength + rightNormal.y * toOffset,
+    })
+  }
+
+  const inLocal: LocalTrackPoint[] = [
+    {
+      x: origin.x + tangent.x * tailLength + rightNormal.x * toOffset,
+      y: origin.y + tangent.y * tailLength + rightNormal.y * toOffset,
+    },
+    {
+      x: origin.x + rightNormal.x * toOffset,
+      y: origin.y + rightNormal.y * toOffset,
+    },
+  ]
+  return { outLocal, inLocal }
+}
+
+function buildSingleTerminalLayout(params: {
+  lineId: string
+  end: MetroTerminalEnd
+  stationId: string
+  pair: MetroDoubleTrackPair
+  spec?: MetroTerminalInfraSpec
+  halfSpacing: number
+}): MetroTerminalTrackLayout {
+  const { lineId, end, stationId, pair, spec, halfSpacing } = params
+  const center = pair.centerlineCoords
+  const ref = center[0]!
+  const localCenter = geoToLocalPoints(center, ref)
+  const n = localCenter.length
+
+  const tailLengthMeters = Math.max(
+    72,
+    spec?.tailLengthMeters ?? METRO_TERMINAL_TAIL_LENGTH_METERS,
+  )
+  const crossoverLengthMeters = Math.max(
+    28,
+    Math.min(
+      tailLengthMeters - 12,
+      spec?.crossoverLengthMeters ?? METRO_TERMINAL_CROSSOVER_LENGTH_METERS,
+    ),
+  )
+  const bufferClearanceMeters = METRO_TERMINAL_BUFFER_CLEARANCE_METERS
+
+  // Outward unit tangent pointing beyond the terminal station into the reversing tail.
+  let p0: LocalTrackPoint
+  let pNeighbor: LocalTrackPoint
+  if (end === 'end') {
+    p0 = localCenter[n - 1]!
+    pNeighbor = localCenter[Math.max(0, n - 2)]!
+  } else {
+    p0 = localCenter[0]!
+    pNeighbor = localCenter[Math.min(n - 1, 1)]!
+  }
+  const dx = p0.x - pNeighbor.x
+  const dy = p0.y - pNeighbor.y
+  const len = Math.hypot(dx, dy) || 1
+  const tx = dx / len
+  const ty = dy / len
+  // Right-hand normal relative to outward tangent (matches offsetLocalPolyline convention: ny=-dx, nx=dy).
+  const nx = ty
+  const ny = -tx
+
+  // Relative to outward tangent:
+  // - At 'end' terminal (outward = +GO): GO track is left (-halfSpacing), RETURN track is right (+halfSpacing).
+  // - At 'start' terminal (outward = -GO): RETURN track is left (-halfSpacing), GO track is right (+halfSpacing).
+  const incomingDirection: MetroTrackDirection = end === 'end' ? '0' : '1'
+  const outgoingDirection: MetroTrackDirection = end === 'end' ? '1' : '0'
+  const incomingOffsetMeters = end === 'end' ? -halfSpacing : +halfSpacing
+  const outgoingOffsetMeters = end === 'end' ? +halfSpacing : -halfSpacing
+
+  const tailTotal = tailLengthMeters + bufferClearanceMeters
+  const centerlineTailLocal: LocalTrackPoint[] = [
+    { x: p0.x, y: p0.y },
+    { x: p0.x + tx * tailTotal, y: p0.y + ty * tailTotal },
+  ]
+  const centerlineTailCoords = localPointsToGeo(centerlineTailLocal, ref)
+
+  const primaryLocal = buildCosineCrossoverLocal({
+    origin: p0,
+    tangent: { x: tx, y: ty },
+    rightNormal: { x: nx, y: ny },
+    fromOffset: -halfSpacing,
+    toOffset: +halfSpacing,
+    crossoverLength: crossoverLengthMeters,
+    tailLength: tailLengthMeters,
+  })
+  const opposingLocal = buildCosineCrossoverLocal({
+    origin: p0,
+    tangent: { x: tx, y: ty },
+    rightNormal: { x: nx, y: ny },
+    fromOffset: +halfSpacing,
+    toOffset: -halfSpacing,
+    crossoverLength: crossoverLengthMeters,
+    tailLength: tailLengthMeters,
+  })
+
+  const explicitOut =
+    end === 'end' ? spec?.goToReturnCrossoverCoords : spec?.returnToGoCrossoverCoords
+  const hasExplicit = Boolean(explicitOut && explicitOut.length >= 2)
+
+  // Snap primary endpoints directly to the exact canonical directional track vertices
+  // so there is zero gap or misalignment at the rail switch junction.
+  const incomingTrackEnd: [number, number] =
+    end === 'end'
+      ? pair.goTrack.coords[pair.goTrack.coords.length - 1]!
+      : pair.returnTrack.coords[pair.returnTrack.coords.length - 1]!
+  const outgoingTrackStart: [number, number] =
+    end === 'end' ? pair.returnTrack.coords[0]! : pair.goTrack.coords[0]!
+
+  let primaryOutCoords = hasExplicit
+    ? explicitOut!.map((c) => [c[0], c[1]] as [number, number])
+    : localPointsToGeo(primaryLocal.outLocal, ref)
+  let primaryInCoords = localPointsToGeo(primaryLocal.inLocal, ref)
+  if (!hasExplicit && pair.usesSharedCenterline) {
+    primaryOutCoords[0] = [incomingTrackEnd[0], incomingTrackEnd[1]]
+    primaryInCoords[primaryInCoords.length - 1] = [outgoingTrackStart[0], outgoingTrackStart[1]]
+  } else if (hasExplicit && primaryOutCoords.length >= 2) {
+    const apex = primaryOutCoords[primaryOutCoords.length - 1]!
+    primaryInCoords = [
+      [apex[0], apex[1]],
+      [outgoingTrackStart[0], outgoingTrackStart[1]],
+    ]
+  }
+
+  return {
+    lineId,
+    end,
+    stationId,
+    layoutType: hasExplicit
+      ? (spec?.layoutType ?? 'explicit_crossover')
+      : (spec?.layoutType ?? 'scissors_crossover_tail'),
+    geometrySource: hasExplicit ? 'infrastructure' : 'fallback_tangent',
+    incomingDirection,
+    outgoingDirection,
+    incomingTrackId: incomingDirection === '0' ? pair.goTrack.id : pair.returnTrack.id,
+    outgoingTrackId: outgoingDirection === '0' ? pair.goTrack.id : pair.returnTrack.id,
+    incomingOffsetMeters,
+    outgoingOffsetMeters,
+    tailLengthMeters,
+    crossoverLengthMeters,
+    bufferClearanceMeters,
+    centerlineTailCoords,
+    primaryCrossover: {
+      id: `${lineId}-${end}-primary-xover`,
+      fromDirection: incomingDirection,
+      toDirection: outgoingDirection,
+      outCoords: primaryOutCoords,
+      inCoords: primaryInCoords,
+    },
+    opposingCrossover: {
+      id: `${lineId}-${end}-opposing-xover`,
+      fromDirection: outgoingDirection,
+      toDirection: incomingDirection,
+      outCoords: localPointsToGeo(opposingLocal.outLocal, ref),
+      inCoords: localPointsToGeo(opposingLocal.inLocal, ref),
+    },
+    platformDwellSec: spec?.platformDwellSec,
+    reversingPauseSec: spec?.reversingPauseSec,
+  }
+}
+
+/**
+ * Builds canonical terminal reversal layouts (scissors crossover + reversing tail pocket)
+ * for both operational terminals ('start' and 'end') of a Metro line, reusing
+ * `buildLineDoubleTrackPair` directly. Uses explicit specs from `corridorProfile.terminals`
+ * when available and falls back to tangent-extended cosine S-curve geometry otherwise.
+ */
+export function buildLineTerminalLayouts(
+  line: Pick<MetroLine, 'id' | 'directions' | 'shapeIds' | 'stationIds'>,
+  shapes: MetroShapesMap,
+  options?: {
+    pair?: MetroDoubleTrackPair
+    corridorProfile?: MetroCorridorProfile
+    filletCurves?: boolean
+    halfSpacingMeters?: number
+  },
+): MetroLineTerminalLayouts | null {
+  const halfSpacing = options?.halfSpacingMeters ?? METRO_TRACK_HALF_SPACING_METERS
+  const pair =
+    options?.pair ??
+    buildLineDoubleTrackPair(line, shapes, {
+      filletCurves: options?.filletCurves ?? true,
+      halfSpacingMeters: halfSpacing,
+    })
+  if (!pair || pair.centerlineCoords.length < 2) return null
+
+  const dir0Stations =
+    line.directions.find((d) => d.direction === '0')?.stationIds ?? line.stationIds
+  const startStationId = dir0Stations[0] ?? line.stationIds[0] ?? `${line.id}-start`
+  const endStationId =
+    dir0Stations[dir0Stations.length - 1] ?? line.stationIds.at(-1) ?? `${line.id}-end`
+
+  const startSpec = options?.corridorProfile?.terminals?.find((t) => t.stationId === startStationId)
+  const endSpec = options?.corridorProfile?.terminals?.find((t) => t.stationId === endStationId)
+
+  return {
+    lineId: line.id,
+    start: buildSingleTerminalLayout({
+      lineId: line.id,
+      end: 'start',
+      stationId: startStationId,
+      pair,
+      spec: startSpec,
+      halfSpacing,
+    }),
+    end: buildSingleTerminalLayout({
+      lineId: line.id,
+      end: 'end',
+      stationId: endStationId,
+      pair,
+      spec: endSpec,
+      halfSpacing,
+    }),
   }
 }

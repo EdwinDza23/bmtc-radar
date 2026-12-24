@@ -517,7 +517,9 @@ export function buildMetroFleetGeoJson(
       // Always enforce Scheduled / Estimated label for non-live simulated trains.
       const sourceLabel = train.isLiveSource ? 'Live' : 'Scheduled / Estimated'
       const label = isSelected
-        ? `${shortName} → ${train.headsign || nextStationName || 'In service'}`
+        ? train.isReversing
+          ? `${shortName} ⇄ Turnaround${train.headsign ? ` → ${train.headsign}` : ''}`
+          : `${shortName} → ${train.headsign || nextStationName || 'In service'}`
         : shortName
 
       return {
@@ -536,6 +538,11 @@ export function buildMetroFleetGeoJson(
           color: line?.color ?? '#168567',
           textColor: line?.textColor ?? '#ffffff',
           direction: train.direction,
+          trackRole: train.trackRole ?? (train.direction === '1' ? 'return' : 'go'),
+          isReversing: Boolean(train.isReversing),
+          reversalPhase: train.reversalPhase ?? '',
+          reversalTerminalId: train.reversalTerminalId ?? '',
+          cycleIndex: train.cycleIndex ?? 0,
           headsign: train.headsign,
           bearing: Number.isFinite(train.bearing) ? train.bearing : 0,
           speedKmh: train.speedKmh,
