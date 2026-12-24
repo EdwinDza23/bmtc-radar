@@ -377,6 +377,7 @@ type TrackSegmentEntry = {
   dx: number
   dy: number
   invLenSq: number
+  minClear: number
 }
 
 const CELL_DEG = 0.0019 // ~205m cell grid at Bengaluru latitude
@@ -628,6 +629,7 @@ type CellEntry = {
   geometries: THREE.BufferGeometry[]
   dedupKeys: string[]
   treeKeys: string[]
+  roadKeys: string[]
   centerX: number
   centerY: number
 }
@@ -671,43 +673,65 @@ export function createMetroUrbanEnvironment(params: {
   const gridKey = (gx: number, gy: number) => gx * 65536 + gy
 
   for (const track of tracks) {
-    const rawPts = smoothMetroTrackPoints(track.coords.map(([lon, lat]) => toCityXY(lon, lat)))
-    if (rawPts.length < 2) continue
-    // Include entry/exit track extensions in corridor clearance so trailing cars at departure stay clear
-    const pStart = rawPts[0]!
-    const pNext = rawPts[1]!
-    const sDx = pNext.x - pStart.x
-    const sDy = pNext.y - pStart.y
-    const sLen = Math.hypot(sDx, sDy) || 1
-    const pEnd = rawPts[rawPts.length - 1]!
-    const pPrev = rawPts[rawPts.length - 2]!
-    const eDx = pEnd.x - pPrev.x
-    const eDy = pEnd.y - pPrev.y
-    const eLen = Math.hypot(eDx, eDy) || 1
-    const pts = [
-      { x: pStart.x - (sDx / sLen) * 52, y: pStart.y - (sDy / sLen) * 52 },
-      ...rawPts,
-      { x: pEnd.x + (eDx / eLen) * 28, y: pEnd.y + (eDy / eLen) * 28 },
-    ]
-    for (let i = 0; i < pts.length - 1; i++) {
-      const a = pts[i]!
-      const b = pts[i + 1]!
-      const dx = b.x - a.x
-      const dy = b.y - a.y
-      const lenSq = dx * dx + dy * dy
-      if (lenSq < 0.01) continue
-      const entry: TrackSegmentEntry = { ax: a.x, ay: a.y, dx, dy, invLenSq: 1 / lenSq }
-      const minGx = Math.floor((Math.min(a.x, b.x) - 55) / CORRIDOR_GRID_M)
-      const maxGx = Math.floor((Math.max(a.x, b.x) + 55) / CORRIDOR_GRID_M)
-      const minGy = Math.floor((Math.min(a.y, b.y) - 55) / CORRIDOR_GRID_M)
-      const maxGy = Math.floor((Math.max(a.y, b.y) + 55) / CORRIDOR_GRID_M)
-      for (let gx = minGx; gx <= maxGx; gx++) {
-        for (let gy = minGy; gy <= maxGy; gy++) {
-          const k = gridKey(gx, gy)
-          let list = corridorCells.get(k)
-          if (!list) corridorCells.set(k, (list = []))
-          list.push(entry)
+    const minClear = track.elevationSampler?.hasDoubleDecker ? 20.5 : 17
+    const indexCorridorPoints = (pts: readonly LocalPoint[], padMeters: number) => {
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i]!
+        const b = pts[i + 1]!
+        const dx = b.x - a.x
+        const dy = b.y - a.y
+        const lenSq = dx * dx + dy * dy
+        if (lenSq < 0.01) continue
+        const entry: TrackSegmentEntry = {
+          ax: a.x,
+          ay: a.y,
+          dx,
+          dy,
+          invLenSq: 1 / lenSq,
+          minClear: padMeters,
         }
+        const minGx = Math.floor((Math.min(a.x, b.x) - 55) / CORRIDOR_GRID_M)
+        const maxGx = Math.floor((Math.max(a.x, b.x) + 55) / CORRIDOR_GRID_M)
+        const minGy = Math.floor((Math.min(a.y, b.y) - 55) / CORRIDOR_GRID_M)
+        const maxGy = Math.floor((Math.max(a.y, b.y) + 55) / CORRIDOR_GRID_M)
+        for (let gx = minGx; gx <= maxGx; gx++) {
+          for (let gy = minGy; gy <= maxGy; gy++) {
+            const k = gridKey(gx, gy)
+            let list = corridorCells.get(k)
+            if (!list) corridorCells.set(k, (list = []))
+            list.push(entry)
+          }
+        }
+      }
+    }
+
+    const rawPts = smoothMetroTrackPoints(track.coords.map(([lon, lat]) => toCityXY(lon, lat)))
+    if (rawPts.length >= 2) {
+      const pStart = rawPts[0]!
+      const pNext = rawPts[1]!
+      const sDx = pNext.x - pStart.x
+      const sDy = pNext.y - pStart.y
+      const sLen = Math.hypot(sDx, sDy) || 1
+      const pEnd = rawPts[rawPts.length - 1]!
+      const pPrev = rawPts[rawPts.length - 2]!
+      const eDx = pEnd.x - pPrev.x
+      const eDy = pEnd.y - pPrev.y
+      const eLen = Math.hypot(eDx, eDy) || 1
+      indexCorridorPoints(
+        [
+          { x: pStart.x - (sDx / sLen) * 52, y: pStart.y - (sDy / sLen) * 52 },
+          ...rawPts,
+          { x: pEnd.x + (eDx / eLen) * 28, y: pEnd.y + (eDy / eLen) * 28 },
+        ],
+        minClear,
+      )
+    }
+    for (const rd of track.corridorProfile?.roadDecks ?? []) {
+      if (rd.coords.length >= 2) {
+        indexCorridorPoints(
+          rd.coords.map(([lon, lat]) => toCityXY(lon, lat)),
+          Math.max(12, rd.widthMeters * 0.5 + 3.5),
+        )
       }
     }
     for (const st of track.stationCoords) {
@@ -715,18 +739,25 @@ export function createMetroUrbanEnvironment(params: {
     }
   }
 
-  const clearanceToTrack = (x: number, y: number): { dist: number; nearStation: boolean } => {
+  const clearanceToTrack = (
+    x: number,
+    y: number,
+  ): { dist: number; nearStation: boolean; minClear: number } => {
     const segs = corridorCells.get(
       gridKey(Math.floor(x / CORRIDOR_GRID_M), Math.floor(y / CORRIDOR_GRID_M)),
     )
     let bestSq = 60 * 60
+    let minClear = 17
     if (segs) {
       for (const s of segs) {
         const t = Math.max(0, Math.min(1, ((x - s.ax) * s.dx + (y - s.ay) * s.dy) * s.invLenSq))
         const px = s.ax + s.dx * t
         const py = s.ay + s.dy * t
         const dSq = (x - px) ** 2 + (y - py) ** 2
-        if (dSq < bestSq) bestSq = dSq
+        if (dSq < bestSq) {
+          bestSq = dSq
+          minClear = s.minClear
+        }
       }
     }
     const dist = Math.sqrt(bestSq)
@@ -739,7 +770,7 @@ export function createMetroUrbanEnvironment(params: {
         }
       }
     }
-    return { dist, nearStation }
+    return { dist, nearStation, minClear }
   }
 
   const { material: facadeMat, uniforms: facadeUniforms } = createFacadeMaterial(isDark)
@@ -768,9 +799,18 @@ export function createMetroUrbanEnvironment(params: {
       polygonOffsetFactor: -1,
     }),
   )
+  const envRoadMat = tracker.trackMat(
+    new THREE.MeshStandardMaterial({
+      color: isDark ? 0x263442 : 0x56606b,
+      roughness: 0.94,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    }),
+  )
 
-  // Detect MapLibre vector tile source holding 'buildings'
+  // Detect MapLibre vector tile sources holding 'buildings' and 'roads'/'transportation'
   let vectorSourceId: string | undefined
+  let roadSourceLayer: string | undefined
   if (map) {
     try {
       const layers = map.getStyle()?.layers ?? []
@@ -780,14 +820,25 @@ export function createMetroUrbanEnvironment(params: {
       if (bLayer && 'source' in bLayer && typeof bLayer.source === 'string') {
         vectorSourceId = bLayer.source
       }
+      const rLayer = layers.find(
+        (l) =>
+          'source-layer' in l &&
+          (l['source-layer'] === 'roads' || l['source-layer'] === 'transportation') &&
+          'source' in l,
+      )
+      if (rLayer && 'source-layer' in rLayer && typeof rLayer['source-layer'] === 'string') {
+        roadSourceLayer = rLayer['source-layer']
+      }
     } catch {
       vectorSourceId = undefined
+      roadSourceLayer = undefined
     }
   }
 
   const activeCells = new Map<string, CellEntry>()
   const seenBuildings = new Set<string>()
   const seenTrees = new Set<string>()
+  const seenRoads = new Set<string>()
   const dummy = new THREE.Object3D()
   const tmpColor = new THREE.Color()
 
@@ -810,6 +861,7 @@ export function createMetroUrbanEnvironment(params: {
     gy: number
     buildings: { ring: GeoRing; props: Record<string, unknown>; cx: number; cy: number; dedupKey: string }[]
     parks: { ring: GeoRing; kind: string }[]
+    roads: { coords: [number, number][]; halfWidth: number; dedupKey: string }[]
     commercialZones: GeoRing[]
   }[] = []
 
@@ -817,6 +869,7 @@ export function createMetroUrbanEnvironment(params: {
     if (!map || !vectorSourceId) return
     let rawBuildings: GeoJSON.Feature[] = []
     let rawLanduse: GeoJSON.Feature[] = []
+    let rawRoads: GeoJSON.Feature[] = []
     try {
       rawBuildings = map.querySourceFeatures(vectorSourceId, {
         sourceLayer: 'buildings',
@@ -824,11 +877,16 @@ export function createMetroUrbanEnvironment(params: {
       rawLanduse = map.querySourceFeatures(vectorSourceId, {
         sourceLayer: 'landuse',
       }) as unknown as GeoJSON.Feature[]
+      if (roadSourceLayer) {
+        rawRoads = map.querySourceFeatures(vectorSourceId, {
+          sourceLayer: roadSourceLayer,
+        }) as unknown as GeoJSON.Feature[]
+      }
     } catch {
       return
     }
 
-    if (!rawBuildings.length && !rawLanduse.length) return
+    if (!rawBuildings.length && !rawLanduse.length && !rawRoads.length) return
 
     const commercialRings: GeoRing[] = []
     const parkBuckets = new Map<string, { ring: GeoRing; kind: string }[]>()
@@ -910,15 +968,75 @@ export function createMetroUrbanEnvironment(params: {
       }
     }
 
-    const allKeys = new Set<string>([...buildingBuckets.keys(), ...parkBuckets.keys()])
+    const roadBuckets = new Map<
+      string,
+      { coords: [number, number][]; halfWidth: number; dedupKey: string }[]
+    >()
+    for (const f of rawRoads) {
+      if (!f.geometry || (f.geometry.type !== 'LineString' && f.geometry.type !== 'MultiLineString')) {
+        continue
+      }
+      const props = (f.properties ?? {}) as Record<string, unknown>
+      if (props.is_tunnel || props.brunnel === 'tunnel') continue
+      const kind = String(props.kind ?? props.class ?? '').toLowerCase()
+      const kindDetail = String(props.kind_detail ?? props.subclass ?? '').toLowerCase()
+      if (
+        kind === 'path' ||
+        kind === 'footway' ||
+        kind === 'cycleway' ||
+        kind === 'steps' ||
+        kind === 'rail'
+      ) {
+        continue
+      }
+      const halfWidth =
+        kind === 'highway' || kindDetail === 'motorway' || kindDetail === 'trunk'
+          ? 6.2
+          : kind === 'major_road' || kindDetail === 'primary'
+            ? 5.2
+            : kind === 'medium_road' || kindDetail === 'secondary' || kindDetail === 'tertiary'
+              ? 4.0
+              : 2.8
+      const lines: [number, number][][] =
+        f.geometry.type === 'LineString'
+          ? [f.geometry.coordinates as [number, number][]]
+          : (f.geometry.coordinates as [number, number][][])
+      for (const line of lines) {
+        if (line.length < 2) continue
+        const mid = line[Math.floor(line.length / 2)]!
+        const dedupKey = `${Math.round(mid[0] * 60_000)}:${Math.round(mid[1] * 60_000)}:${line.length}`
+        if (seenRoads.has(dedupKey)) continue
+        seenRoads.add(dedupKey)
+        const gx = Math.floor(mid[0] / CELL_DEG)
+        const gy = Math.floor(mid[1] / CELL_DEG)
+        const key = `${gx}:${gy}`
+        let list = roadBuckets.get(key)
+        if (!list) roadBuckets.set(key, (list = []))
+        list.push({ coords: line, halfWidth, dedupKey })
+      }
+    }
+
+    const allKeys = new Set<string>([
+      ...buildingBuckets.keys(),
+      ...parkBuckets.keys(),
+      ...roadBuckets.keys(),
+    ])
     for (const cellKey of allKeys) {
       const b = buildingBuckets.get(cellKey)
       const p = parkBuckets.get(cellKey) ?? []
-      if ((!b || b.buildings.length === 0) && (activeCells.has(cellKey) || p.length === 0)) continue
+      const r = roadBuckets.get(cellKey) ?? []
+      if (
+        (!b || b.buildings.length === 0) &&
+        r.length === 0 &&
+        (activeCells.has(cellKey) || p.length === 0)
+      ) {
+        continue
+      }
       const existingPending = pendingBuckets.find((item) => item.key === cellKey)
       if (existingPending) {
         if (b?.buildings.length) existingPending.buildings.push(...b.buildings)
         if (p.length && !activeCells.has(cellKey)) existingPending.parks.push(...p)
+        if (r.length) existingPending.roads.push(...r)
         continue
       }
       const [gxStr, gyStr] = cellKey.split(':')
@@ -930,6 +1048,7 @@ export function createMetroUrbanEnvironment(params: {
         gy,
         buildings: b?.buildings ?? [],
         parks: activeCells.has(cellKey) ? [] : p,
+        roads: r,
         commercialZones: commercialRings,
       })
     }
@@ -953,6 +1072,7 @@ export function createMetroUrbanEnvironment(params: {
     const cellGeometries: THREE.BufferGeometry[] = []
     const cellDedupKeys: string[] = []
     const cellTreeKeys: string[] = []
+    const cellRoadKeys: string[] = []
 
     const pushFace = (
       colHex: number,
@@ -1034,7 +1154,7 @@ export function createMetroUrbanEnvironment(params: {
       // so no building or OSM station-footprint polygon ever overlaps tracks/stations or blocks Chase/Orbit.
       const cityCentroid = toCityXY(b.cx, b.cy)
       const clearCenter = clearanceToTrack(cityCentroid.x, cityCentroid.y)
-      if (clearCenter.dist < (clearCenter.nearStation ? 26 : 17)) continue
+      if (clearCenter.dist < (clearCenter.nearStation ? 26 : clearCenter.minClear)) continue
 
       let minClearDist = clearCenter.dist
       let nearStation = clearCenter.nearStation
@@ -1050,7 +1170,7 @@ export function createMetroUrbanEnvironment(params: {
           const c = clearanceToTrack(p0.x + (p1.x - p0.x) * t, p0.y + (p1.y - p0.y) * t)
           if (c.dist < minClearDist) minClearDist = c.dist
           if (c.nearStation) nearStation = true
-          if (c.dist < (c.nearStation ? 26 : 17)) {
+          if (c.dist < (c.nearStation ? 26 : c.minClear)) {
             overlapsCorridor = true
             break
           }
@@ -1232,11 +1352,60 @@ export function createMetroUrbanEnvironment(params: {
       }
     }
 
-    if (indices.length === 0 && treePlacements.length === 0 && parkIdx.length === 0) {
+    // Extrude surrounding ground-level OSM roads in 3D at z = 0.018m
+    const roadPos: number[] = []
+    const roadNorm: number[] = []
+    const roadIdx: number[] = []
+    for (const rd of bucket.roads) {
+      cellRoadKeys.push(rd.dedupKey)
+      const localPts = rd.coords.map(([lon, lat]) => toCellLocal(lon, lat))
+      if (localPts.length < 2) continue
+      const baseVertex = roadPos.length / 3
+      for (let i = 0; i < localPts.length; i++) {
+        const prev = localPts[Math.max(0, i - 1)]!
+        const next = localPts[Math.min(localPts.length - 1, i + 1)]!
+        const dx = next.x - prev.x
+        const dy = next.y - prev.y
+        const len = Math.hypot(dx, dy) || 1
+        const nx = dy / len
+        const ny = -dx / len
+        const p = localPts[i]!
+        roadPos.push(
+          p.x - nx * rd.halfWidth,
+          p.y - ny * rd.halfWidth,
+          0.018,
+          p.x + nx * rd.halfWidth,
+          p.y + ny * rd.halfWidth,
+          0.018,
+        )
+        roadNorm.push(0, 0, 1, 0, 0, 1)
+        if (i > 0) {
+          const b = baseVertex + (i - 1) * 2
+          roadIdx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2)
+        }
+      }
+    }
+
+    if (
+      indices.length === 0 &&
+      treePlacements.length === 0 &&
+      parkIdx.length === 0 &&
+      roadIdx.length === 0
+    ) {
       return null
     }
 
     const cellGroup = new THREE.Group()
+
+    if (roadIdx.length > 0) {
+      const roadGeo = new THREE.BufferGeometry()
+      roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(roadPos, 3))
+      roadGeo.setAttribute('normal', new THREE.Float32BufferAttribute(roadNorm, 3))
+      roadGeo.setIndex(roadIdx)
+      roadGeo.computeBoundingSphere()
+      cellGeometries.push(roadGeo)
+      cellGroup.add(new THREE.Mesh(roadGeo, envRoadMat))
+    }
 
     if (indices.length > 0) {
       const geo = new THREE.BufferGeometry()
@@ -1294,6 +1463,7 @@ export function createMetroUrbanEnvironment(params: {
       geometries: cellGeometries,
       dedupKeys: cellDedupKeys,
       treeKeys: cellTreeKeys,
+      roadKeys: cellRoadKeys,
       centerX: cityCenter.x,
       centerY: cityCenter.y,
     }
@@ -1306,18 +1476,21 @@ export function createMetroUrbanEnvironment(params: {
       treeCanopyMat.color.setHex(0x457d47)
       treeTrunkMat.color.setHex(0x5c4a3a)
       parkPadMat.color.setHex(0xcbe0c2)
+      envRoadMat.color.setHex(0x56606b)
     } else if (mode === 'sunset') {
       facadeUniforms.afterDark.value = 0.48
       facadeUniforms.ambientLift.value = 0.08
       treeCanopyMat.color.setHex(0x375f39)
       treeTrunkMat.color.setHex(0x493b30)
       parkPadMat.color.setHex(0x8ea07f)
+      envRoadMat.color.setHex(0x454d58)
     } else {
       facadeUniforms.afterDark.value = 1.0
       facadeUniforms.ambientLift.value = 0.14
       treeCanopyMat.color.setHex(0x1e3829)
       treeTrunkMat.color.setHex(0x2d2620)
       parkPadMat.color.setHex(0x152721)
+      envRoadMat.color.setHex(0x263442)
     }
   }
   applyLighting(lastLighting)
@@ -1362,6 +1535,7 @@ export function createMetroUrbanEnvironment(params: {
               existing.geometries.push(...chunk.geometries)
               existing.dedupKeys.push(...chunk.dedupKeys)
               existing.treeKeys.push(...chunk.treeKeys)
+              existing.roadKeys.push(...chunk.roadKeys)
             } else {
               activeCells.set(next.key, chunk)
             }
@@ -1383,6 +1557,7 @@ export function createMetroUrbanEnvironment(params: {
           for (const g of cell.geometries) g.dispose()
           for (const dk of cell.dedupKeys) seenBuildings.delete(dk)
           for (const tk of cell.treeKeys) seenTrees.delete(tk)
+          for (const rk of cell.roadKeys) seenRoads.delete(rk)
           activeCells.delete(key)
           continue
         }
@@ -1409,6 +1584,7 @@ export function createMetroUrbanEnvironment(params: {
       pendingBuckets = []
       seenBuildings.clear()
       seenTrees.clear()
+      seenRoads.clear()
       envGroup.clear()
     },
   }

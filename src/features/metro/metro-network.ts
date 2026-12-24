@@ -1,3 +1,4 @@
+import type { MetroInfrastructureSnapshot } from './metro-infrastructure.types.ts'
 import type {
   MetroLine,
   MetroLineRenderStyle,
@@ -65,6 +66,8 @@ let cachedSchedules: MetroScheduleSnapshot | undefined
 let pendingSchedules: Promise<MetroScheduleSnapshot> | undefined
 let cachedPlannedNetwork: MetroPlannedNetworkSnapshot | undefined
 let pendingPlannedNetwork: Promise<MetroPlannedNetworkSnapshot> | undefined
+let cachedInfrastructure: MetroInfrastructureSnapshot | undefined
+let pendingInfrastructure: Promise<MetroInfrastructureSnapshot> | undefined
 
 export function clearMetroNetworkCache(): void {
   cachedNetwork = undefined
@@ -75,6 +78,8 @@ export function clearMetroNetworkCache(): void {
   pendingSchedules = undefined
   cachedPlannedNetwork = undefined
   pendingPlannedNetwork = undefined
+  cachedInfrastructure = undefined
+  pendingInfrastructure = undefined
 }
 
 export function getLineStatusMessage(status: MetroLineStatus): string {
@@ -561,4 +566,49 @@ export async function loadMetroSchedules(signal?: AbortSignal): Promise<MetroSch
     return request
   }
   return pendingSchedules
+}
+
+export function validateMetroInfrastructureSnapshot(data: unknown): MetroInfrastructureSnapshot {
+  if (!data || typeof data !== 'object') {
+    throw new Error('Metro infrastructure payload must be an object')
+  }
+  const candidate = data as Partial<MetroInfrastructureSnapshot>
+  if (candidate.schema !== 1 || !Array.isArray(candidate.corridors)) {
+    throw new Error('Unsupported Metro infrastructure snapshot schema')
+  }
+  return {
+    schema: 1,
+    source: typeof candidate.source === 'string' ? candidate.source : 'BMRCL Official',
+    lastVerifiedAt: typeof candidate.lastVerifiedAt === 'string' ? candidate.lastVerifiedAt : '',
+    corridors: candidate.corridors,
+  }
+}
+
+export async function loadMetroInfrastructure(
+  signal?: AbortSignal,
+): Promise<MetroInfrastructureSnapshot> {
+  if (cachedInfrastructure) return cachedInfrastructure
+  if (!pendingInfrastructure || signal) {
+    const request = fetchJson('/data/metro/infrastructure.json', signal)
+      .then((raw) => {
+        const validated = validateMetroInfrastructureSnapshot(raw)
+        cachedInfrastructure = validated
+        return validated
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'AbortError') throw error
+        return {
+          schema: 1,
+          source: 'BMRCL Official',
+          lastVerifiedAt: '',
+          corridors: [],
+        } satisfies MetroInfrastructureSnapshot
+      })
+      .finally(() => {
+        if (pendingInfrastructure === request) pendingInfrastructure = undefined
+      })
+    if (!signal) pendingInfrastructure = request
+    return request
+  }
+  return pendingInfrastructure
 }

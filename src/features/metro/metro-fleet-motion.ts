@@ -7,6 +7,8 @@ import {
   geoDistanceMeters,
 } from '../../core/tracking.ts'
 import type { MetroLiveTrainRecord } from './metro-live.ts'
+import { buildTrackElevationSampler } from './metro-elevation.ts'
+import type { MetroInfrastructureSnapshot } from './metro-infrastructure.types.ts'
 import { smoothMetroTrackPoints } from './metro-environment3d.ts'
 import { isLineVisible } from './metro-network.ts'
 import {
@@ -439,6 +441,7 @@ function resolveLineGrade(line: MetroLine, network: MetroNetworkSnapshot): Metro
 export function buildMetroNetworkTrackGeometries(
   network: MetroNetworkSnapshot,
   shapes: MetroShapesMap,
+  infrastructure?: MetroInfrastructureSnapshot,
 ): MetroLegTrackGeometry[] {
   const stationsById = new Map<string, MetroStation>(
     network.stations.map((station) => [station.id, station]),
@@ -523,6 +526,27 @@ export function buildMetroNetworkTrackGeometries(
       }
     })
 
+    const baseGrade = resolveLineGrade(line, network)
+    const corridorProfile = infrastructure?.corridors.find((c) => c.lineId === line.id)
+    const elevationSampler = corridorProfile
+      ? buildTrackElevationSampler({
+          lineId: line.id,
+          coords,
+          cumDistMeters,
+          stationsById,
+          profile: corridorProfile,
+          fallbackGrade: baseGrade,
+        })
+      : undefined
+    const grade: MetroInfrastructureGrade = elevationSampler
+      ? elevationSampler.hasElevated
+        ? 'elevated'
+        : baseGrade === 'neutral' &&
+            elevationSampler.knots.some((k) => k.structure === 'underground')
+          ? 'underground'
+          : baseGrade
+      : baseGrade
+
     tracks.push({
       legIndex: tracks.length,
       lineId: line.id,
@@ -534,7 +558,9 @@ export function buildMetroNetworkTrackGeometries(
       stationDistMeters,
       stationCoords,
       geometrySource,
-      grade: resolveLineGrade(line, network),
+      grade,
+      elevationSampler,
+      corridorProfile,
     })
   }
 

@@ -46,6 +46,7 @@ import {
   type MetroFleetMotionEngine,
 } from './features/metro/metro-fleet-motion'
 import type { MetroLiveTrainRecord } from './features/metro/metro-live'
+import { sampleTrackElevationAtGeo } from './features/metro/metro-elevation'
 import type { MetroJourneyOption } from './features/metro/metro-routing'
 import type { MetroLegTrackGeometry, MetroTrackingState } from './features/metro/metro-tracking'
 import { vehicleMarker } from './vehicleMarkers'
@@ -75,7 +76,14 @@ type MetroMapProps = {
   getLiveTracking?: () =>
     | {
         state: MetroTrackingState
-        cars: { lat: number; lon: number; bearing: number; lineId: string }[]
+        cars: {
+          lat: number
+          lon: number
+          bearing: number
+          lineId: string
+          zMeters?: number
+          pitchRad?: number
+        }[]
       }
     | undefined
   onTrackingTelemetry?: (state: MetroTrackingState) => void
@@ -1379,6 +1387,7 @@ export function MapCanvas({
           map.addLayer(
             createRideMetroLayer({
               tracks: activeTracks,
+              contextTracks: isFleetRide ? undefined : metro.networkTracks,
               linesById,
               stationsById,
               map,
@@ -1722,8 +1731,17 @@ export function MapCanvas({
 
           if (live.state.trackingSource === 'UNAVAILABLE' || !live.state.position) return
           point = live.state.position
+          const activeLegTrack = journeyTracks[live.state.activeLegIndex]
+          const legElevSample = activeLegTrack?.elevationSampler?.sampleAt(
+            live.state.activeLegDistanceMeters,
+          )
           const targetElev =
-            journeyTracks[live.state.activeLegIndex]?.grade === 'elevated' ? 4.68 : 0.36
+            live.cars[0]?.zMeters ??
+            (legElevSample
+              ? legElevSample.metroZ + 0.18
+              : activeLegTrack?.grade === 'elevated'
+                ? 10.18
+                : 0.36)
           smoothedMetroElevRef.current = dampScalar(smoothedMetroElevRef.current, targetElev, 6, dtSec)
           baseElev = smoothedMetroElevRef.current
           consistMidOffset = -16.5
@@ -1745,7 +1763,20 @@ export function MapCanvas({
             bearing: targetTrain.bearing,
           }
           const lineTrack = networkTracks.find((t) => t.lineId === targetTrain.record.lineId)
-          const targetElev = lineTrack?.grade === 'elevated' ? 4.68 : 0.36
+          const fleetElevSample = lineTrack
+            ? sampleTrackElevationAtGeo(
+                lineTrack.coords,
+                lineTrack.cumDistMeters,
+                lineTrack.elevationSampler,
+                targetTrain.lon,
+                targetTrain.lat,
+              )
+            : undefined
+          const targetElev = fleetElevSample
+            ? fleetElevSample.metroZ + 0.18
+            : lineTrack?.grade === 'elevated'
+              ? 10.18
+              : 0.36
           smoothedMetroElevRef.current = dampScalar(smoothedMetroElevRef.current, targetElev, 6, dtSec)
           baseElev = smoothedMetroElevRef.current
           consistMidOffset = -16.5

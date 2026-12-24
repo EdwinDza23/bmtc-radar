@@ -14,7 +14,17 @@ import {
   smoothMetroTrackPoints,
   type LocalPoint,
   type TrackFrameSample,
+  type TrackFrameSampler,
 } from './metro-environment3d.ts'
+import { buildTrackElevationSampler, type TrackElevationSampler } from './metro-elevation.ts'
+import {
+  buildCorridorInfrastructure,
+  buildStandaloneRoadDeck,
+  buildVariableZRibbon,
+  createInfrastructureMaterials,
+  createSharedPierGeometries,
+  sampleInfrastructureFrames,
+} from './metro-infrastructure3d.ts'
 import type { MetroLegTrackGeometry } from './metro-tracking.ts'
 import {
   createContactShadowTexture,
@@ -31,6 +41,8 @@ export type MetroRideRenderCar = {
   lon: number
   bearing: number
   lineId: string
+  zMeters?: number
+  pitchRad?: number
 }
 
 export type MetroRideTrainInstance = {
@@ -54,6 +66,7 @@ export type MetroRideRenderState = {
 
 export type CreateRideMetroLayerOptions = {
   tracks: MetroLegTrackGeometry[]
+  contextTracks?: MetroLegTrackGeometry[]
   linesById: Map<string, MetroLine>
   stationsById?: Map<string, MetroStation>
   map?: MapInstance
@@ -81,122 +94,6 @@ function resolveLineColor(
     if (canonical) return canonical
   }
   return fallback ?? '#168567'
-}
-
-function buildRibbonGeometry(
-  points: readonly LocalPoint[],
-  halfWidth: number,
-  lateralOffset: number,
-  z: number,
-): THREE.BufferGeometry | null {
-  if (points.length < 2) return null
-
-  const positions: number[] = []
-  const normals: number[] = []
-  const indices: number[] = []
-
-  for (let i = 0; i < points.length; i++) {
-    const prev = points[Math.max(0, i - 1)]!
-    const next = points[Math.min(points.length - 1, i + 1)]!
-    const dx = next.x - prev.x
-    const dy = next.y - prev.y
-    const len = Math.hypot(dx, dy) || 1
-    const nx = dy / len
-    const ny = -dx / len
-
-    const cx = points[i]!.x + nx * lateralOffset
-    const cy = points[i]!.y + ny * lateralOffset
-
-    positions.push(cx - nx * halfWidth, cy - ny * halfWidth, z)
-    positions.push(cx + nx * halfWidth, cy + ny * halfWidth, z)
-    normals.push(0, 0, 1, 0, 0, 1)
-
-    if (i > 0) {
-      const base = (i - 1) * 2
-      indices.push(base, base + 1, base + 2)
-      indices.push(base + 1, base + 3, base + 2)
-    }
-  }
-
-  const geometry = new THREE.BufferGeometry()
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
-  geometry.setIndex(indices)
-  geometry.computeBoundingSphere()
-  return geometry
-}
-
-/**
- * Builds a tapered concrete box-girder spine underneath an elevated viaduct deck.
- */
-function buildBoxGirderSpine(
-  points: readonly LocalPoint[],
-  topHalfW: number,
-  botHalfW: number,
-  zTop: number,
-  zBot: number,
-): THREE.BufferGeometry | null {
-  if (points.length < 2) return null
-  const positions: number[] = []
-  const normals: number[] = []
-  const indices: number[] = []
-
-  const pushQuad = (
-    a: [number, number, number],
-    b: [number, number, number],
-    c: [number, number, number],
-    d: [number, number, number],
-    nx: number,
-    ny: number,
-    nz: number,
-  ) => {
-    const base = positions.length / 3
-    positions.push(...a, ...b, ...c, ...d)
-    normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz)
-    indices.push(base, base + 1, base + 2, base, base + 2, base + 3)
-  }
-
-  for (let i = 0; i < points.length - 1; i++) {
-    const p0 = points[i]!
-    const p1 = points[i + 1]!
-    const prev = points[Math.max(0, i - 1)]!
-    const next = points[Math.min(points.length - 1, i + 2)]!
-    const dx0 = p1.x - prev.x
-    const dy0 = p1.y - prev.y
-    const len0 = Math.hypot(dx0, dy0) || 1
-    const nx0 = dy0 / len0
-    const ny0 = -dx0 / len0
-
-    const dx1 = next.x - p0.x
-    const dy1 = next.y - p0.y
-    const len1 = Math.hypot(dx1, dy1) || 1
-    const nx1 = dy1 / len1
-    const ny1 = -dx1 / len1
-
-    const t0L: [number, number, number] = [p0.x - nx0 * topHalfW, p0.y - ny0 * topHalfW, zTop]
-    const t0R: [number, number, number] = [p0.x + nx0 * topHalfW, p0.y + ny0 * topHalfW, zTop]
-    const t1L: [number, number, number] = [p1.x - nx1 * topHalfW, p1.y - ny1 * topHalfW, zTop]
-    const t1R: [number, number, number] = [p1.x + nx1 * topHalfW, p1.y + ny1 * topHalfW, zTop]
-
-    const b0L: [number, number, number] = [p0.x - nx0 * botHalfW, p0.y - ny0 * botHalfW, zBot]
-    const b0R: [number, number, number] = [p0.x + nx0 * botHalfW, p0.y + ny0 * botHalfW, zBot]
-    const b1L: [number, number, number] = [p1.x - nx1 * botHalfW, p1.y - ny1 * botHalfW, zBot]
-    const b1R: [number, number, number] = [p1.x + nx1 * botHalfW, p1.y + ny1 * botHalfW, zBot]
-
-    // Left sloped girder wall
-    pushQuad(b0L, t0L, t1L, b1L, -nx0 * 0.85, -ny0 * 0.85, -0.52)
-    // Right sloped girder wall
-    pushQuad(t0R, b0R, b1R, t1R, nx0 * 0.85, ny0 * 0.85, -0.52)
-    // Bottom soffit
-    pushQuad(b0R, b0L, b1L, b1R, 0, 0, -1)
-  }
-
-  const geo = new THREE.BufferGeometry()
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
-  geo.setIndex(indices)
-  geo.computeBoundingSphere()
-  return geo
 }
 
 const LIGHTING_PRESETS: Record<
@@ -340,10 +237,22 @@ type LegSceneEntry = {
   group: THREE.Group
   anchor: MercatorCoordinate
   metres: number
+  lineId: string
+  frameSampler?: TrackFrameSampler
+  elevSampler?: TrackElevationSampler
 }
 
 export function createRideMetroLayer(options: CreateRideMetroLayerOptions): CustomLayerInterface {
-  const { tracks, linesById, stationsById, map, isDark, getRideState, onInitError } = options
+  const {
+    tracks,
+    contextTracks = [],
+    linesById,
+    stationsById,
+    map,
+    isDark,
+    getRideState,
+    onInitError,
+  } = options
   const scene = new THREE.Scene()
   const worldGroup = new THREE.Group()
   const trainRoot = new THREE.Group()
@@ -358,6 +267,12 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
   const compact =
     typeof window !== 'undefined' &&
     (window.innerWidth <= 720 || (navigator.hardwareConcurrency ?? 4) <= 2)
+
+  const { materials: infraMats, applyLighting: applyInfraLighting } = createInfrastructureMaterials(
+    tracker,
+    initialMode,
+  )
+  const pierGeos = createSharedPierGeometries(tracker)
 
   const ballastMat = trackMat(
     new THREE.MeshStandardMaterial({ color: preset0.ballast, roughness: 0.92 }),
@@ -437,12 +352,9 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
 
   const sleeperGeo = trackGeo(new THREE.BoxGeometry(2.15, 0.26, 0.1))
   const bracketGeo = trackGeo(new THREE.BoxGeometry(0.24, 0.16, 0.14))
-  const pierColGeo = trackGeo(new THREE.CylinderGeometry(0.88, 1.02, 3.4, 12))
-  pierColGeo.rotateX(Math.PI / 2)
-  const pierCapGeo = trackGeo(new THREE.BoxGeometry(4.55, 1.35, 0.72))
-  const pierPlinthGeo = trackGeo(new THREE.BoxGeometry(2.55, 2.2, 0.42))
   const canopyPostGeo = trackGeo(new THREE.BoxGeometry(0.26, 0.26, 3.1))
-  const stationPortalPierGeo = trackGeo(new THREE.BoxGeometry(0.95, 1.15, 4.3))
+  const stationPortalPierGeo = trackGeo(new THREE.BoxGeometry(0.95, 1.15, 1.0))
+  const stationCrossbeamGeo = trackGeo(new THREE.BoxGeometry(1.0, 1.25, 0.92))
   const poleMastGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.13, 4.8, 8))
   poleMastGeo.rotateX(Math.PI / 2)
   const poleArmGeo = trackGeo(new THREE.BoxGeometry(1.1, 0.1, 0.1))
@@ -461,10 +373,16 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
   const legEntries: LegSceneEntry[] = []
   const gradeByLineId = new Map<string, number>()
   const dummy = new THREE.Object3D()
+  const builtRoadDecks = new Set<string>()
+  const activeLineIds = new Set(tracks.map((t) => t.lineId))
+  const allRenderTracks: MetroLegTrackGeometry[] = [
+    ...tracks,
+    ...contextTracks.filter((ct) => !activeLineIds.has(ct.lineId)),
+  ]
 
   // Build each corridor leg in its own leg-local Mercator anchor to avoid coordinate drift
   // and float32 precision loss across long Metro lines.
-  for (const track of tracks) {
+  for (const track of allRenderTracks) {
     if (track.coords.length < 2) continue
     const midCoord = track.coords[Math.floor(track.coords.length / 2)] ?? track.coords[0]!
     const legAnchor = MercatorCoordinate.fromLngLat(midCoord)
@@ -505,35 +423,74 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     const sampler = buildTrackFrameSampler(localPoints)
     const totalLen = sampler.totalLength
 
-    const isElevated = track.grade === 'elevated'
-    const baseZ = isElevated ? 4.5 : 0.18
-    if (!gradeByLineId.has(track.lineId) || isElevated) {
-      gradeByLineId.set(track.lineId, isElevated ? 4.68 : 0.36)
+    const rawElevSampler =
+      track.elevationSampler ??
+      buildTrackElevationSampler({
+        lineId: track.lineId,
+        coords: track.coords,
+        cumDistMeters: track.cumDistMeters,
+        stationsById: stationsById ?? new Map<string, MetroStation>(),
+        profile: track.corridorProfile,
+        fallbackGrade: track.grade,
+      })
+
+    // Shift distance by -48m so entryLeadPt maps seamlessly before track distance 0
+    const legElevSampler: TrackElevationSampler = {
+      lineId: rawElevSampler.lineId,
+      totalLengthMeters: totalLen,
+      knots: rawElevSampler.knots.map((k) => ({ ...k, distMeters: k.distMeters + 48 })),
+      hasDoubleDecker: rawElevSampler.hasDoubleDecker,
+      hasElevated: rawElevSampler.hasElevated,
+      sampleAt: (d: number) => rawElevSampler.sampleAt(d - 48),
     }
 
-    const bedGeo = buildRibbonGeometry(localPoints, 1.68, 0, baseZ + 0.04)
+    const midElev = legElevSampler.sampleAt(totalLen * 0.5).metroZ + 0.18
+    if (!gradeByLineId.has(track.lineId) || rawElevSampler.hasElevated) {
+      gradeByLineId.set(track.lineId, midElev)
+    }
+
+    const trackSamples = sampleInfrastructureFrames(sampler, legElevSampler, compact ? 12 : 9)
+    const bedGeo = buildVariableZRibbon(
+      trackSamples.map((s) => ({ frame: s.frame, z: s.elev.metroZ + 0.04 })),
+      -1.68,
+      1.68,
+    )
     if (bedGeo) legGroup.add(new THREE.Mesh(trackGeo(bedGeo), ballastMat))
 
-    const leftRail = buildRibbonGeometry(localPoints, 0.085, -0.72, baseZ + 0.18)
+    const leftRail = buildVariableZRibbon(
+      trackSamples.map((s) => ({ frame: s.frame, z: s.elev.metroZ + 0.18 })),
+      -0.805,
+      -0.635,
+    )
     if (leftRail) legGroup.add(new THREE.Mesh(trackGeo(leftRail), railMat))
 
-    const rightRail = buildRibbonGeometry(localPoints, 0.085, 0.72, baseZ + 0.18)
+    const rightRail = buildVariableZRibbon(
+      trackSamples.map((s) => ({ frame: s.frame, z: s.elev.metroZ + 0.18 })),
+      0.635,
+      0.805,
+    )
     if (rightRail) legGroup.add(new THREE.Mesh(trackGeo(rightRail), railMat))
 
     // 750V DC third-rail power conductor along the track side
-    const powerRail = buildRibbonGeometry(localPoints, 0.075, -1.16, baseZ + 0.25)
+    const powerRail = buildVariableZRibbon(
+      trackSamples.map((s) => ({ frame: s.frame, z: s.elev.metroZ + 0.25 })),
+      -1.235,
+      -1.085,
+    )
     if (powerRail) legGroup.add(new THREE.Mesh(trackGeo(powerRail), thirdRailMat))
 
-    const sleeperSamples: TrackFrameSample[] = []
+    const sleeperSamples: { frame: TrackFrameSample; z: number; pitch: number }[] = []
     for (let d = 1.0; d < totalLen; d += 1.9) {
-      sleeperSamples.push(sampler.sampleAt(d))
+      const e = legElevSampler.sampleAt(d)
+      sleeperSamples.push({ frame: sampler.sampleAt(d), z: e.metroZ + 0.09, pitch: e.pitchRad })
     }
     if (sleeperSamples.length > 0) {
       const sleeperInst = new THREE.InstancedMesh(sleeperGeo, sleeperMat, sleeperSamples.length)
       for (let i = 0; i < sleeperSamples.length; i++) {
         const s = sleeperSamples[i]!
-        dummy.position.set(s.x, s.y, baseZ + 0.09)
-        dummy.rotation.set(0, 0, s.angle)
+        dummy.position.set(s.frame.x, s.frame.y, s.z)
+        dummy.rotation.order = 'ZXY'
+        dummy.rotation.set(s.pitch, 0, s.frame.angle)
         dummy.scale.setScalar(1)
         dummy.updateMatrix()
         sleeperInst.setMatrixAt(i, dummy.matrix)
@@ -544,16 +501,18 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     }
 
     // Third-rail insulator brackets every 6m
-    const bracketSamples: TrackFrameSample[] = []
+    const bracketSamples: { frame: TrackFrameSample; z: number; pitch: number }[] = []
     for (let d = 3; d < totalLen; d += 6) {
-      bracketSamples.push(sampler.sampleAt(d))
+      const e = legElevSampler.sampleAt(d)
+      bracketSamples.push({ frame: sampler.sampleAt(d), z: e.metroZ + 0.17, pitch: e.pitchRad })
     }
     if (bracketSamples.length > 0) {
       const bracketInst = new THREE.InstancedMesh(bracketGeo, bracketMat, bracketSamples.length)
       for (let i = 0; i < bracketSamples.length; i++) {
         const s = bracketSamples[i]!
-        dummy.position.set(s.x - s.nx * 1.16, s.y - s.ny * 1.16, baseZ + 0.17)
-        dummy.rotation.set(0, 0, s.angle)
+        dummy.position.set(s.frame.x - s.frame.nx * 1.16, s.frame.y - s.frame.ny * 1.16, s.z)
+        dummy.rotation.order = 'ZXY'
+        dummy.rotation.set(s.pitch, 0, s.frame.angle)
         dummy.scale.setScalar(1)
         dummy.updateMatrix()
         bracketInst.setMatrixAt(i, dummy.matrix)
@@ -587,73 +546,58 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     const nearAnyStation = (d: number, pad: number): boolean =>
       stationInfos.some((st) => Math.abs(d - st.centerDist) < pad)
 
-    if (isElevated) {
-      const deckGeo = buildRibbonGeometry(localPoints, 2.35, 0, baseZ - 0.14)
-      if (deckGeo) legGroup.add(new THREE.Mesh(trackGeo(deckGeo), viaductMat))
+    // Multi-level civil infrastructure: ground arterial road, 8m road flyover, 16m metro viaduct & piers
+    buildCorridorInfrastructure({
+      group: legGroup,
+      tracker,
+      materials: infraMats,
+      pierGeos,
+      sampler,
+      elevSampler: legElevSampler,
+      nearAnyStation,
+      compact,
+    })
 
-      const girderGeo = buildBoxGirderSpine(localPoints, 2.15, 1.12, baseZ - 0.15, baseZ - 1.38)
-      if (girderGeo) legGroup.add(new THREE.Mesh(trackGeo(girderGeo), girderMat))
-
-      const leftParapet = buildRibbonGeometry(localPoints, 0.18, -2.22, baseZ + 0.42)
-      if (leftParapet) legGroup.add(new THREE.Mesh(trackGeo(leftParapet), parapetMat))
-
-      const rightParapet = buildRibbonGeometry(localPoints, 0.18, 2.22, baseZ + 0.42)
-      if (rightParapet) legGroup.add(new THREE.Mesh(trackGeo(rightParapet), parapetMat))
-
-      const leftRailBar = buildRibbonGeometry(localPoints, 0.06, -2.22, baseZ + 0.78)
-      if (leftRailBar) legGroup.add(new THREE.Mesh(trackGeo(leftRailBar), railMat))
-
-      const rightRailBar = buildRibbonGeometry(localPoints, 0.06, 2.22, baseZ + 0.78)
-      if (rightRailBar) legGroup.add(new THREE.Mesh(trackGeo(rightRailBar), railMat))
-
-      // Uniformly spaced concrete piers + hammerhead pier caps + plinths every ~28m (skipping station boxes)
-      const pierSamples: TrackFrameSample[] = []
-      for (let d = 16; d < totalLen - 12; d += 28) {
-        if (nearAnyStation(d, 29)) continue
-        pierSamples.push(sampler.sampleAt(d))
+    // Standalone junction ramps & cross-arterials (e.g. Silk Board Ramps, Jayadeva Bannerghatta Rd)
+    for (const rd of track.corridorProfile?.roadDecks ?? []) {
+      if (builtRoadDecks.has(rd.id) || rd.coords.length < 2) continue
+      builtRoadDecks.add(rd.id)
+      const rdLocal = smoothMetroTrackPoints(rd.coords.map(([lon, lat]) => toLegLocal(lon, lat)))
+      if (rdLocal.length < 2) continue
+      const rdSampler = buildTrackFrameSampler(rdLocal)
+      const zVals = rd.zProfileMeters
+      const zAtDist = (dist: number) => {
+        if (zVals.length === 0) return 0.04
+        if (zVals.length === 1) return zVals[0]!
+        const u = Math.max(0, Math.min(1, dist / Math.max(1, rdSampler.totalLength)))
+        const scaled = u * (zVals.length - 1)
+        const idx = Math.min(zVals.length - 2, Math.floor(scaled))
+        const frac = scaled - idx
+        const s = frac * frac * (3 - 2 * frac)
+        return zVals[idx]! + (zVals[idx + 1]! - zVals[idx]!) * s
       }
-      if (pierSamples.length > 0) {
-        const colInst = new THREE.InstancedMesh(pierColGeo, viaductMat, pierSamples.length)
-        const capInst = new THREE.InstancedMesh(pierCapGeo, girderMat, pierSamples.length)
-        const plinthInst = new THREE.InstancedMesh(pierPlinthGeo, girderMat, pierSamples.length)
-        for (let i = 0; i < pierSamples.length; i++) {
-          const s = pierSamples[i]!
-          dummy.rotation.set(0, 0, s.angle)
-          dummy.scale.setScalar(1)
-
-          dummy.position.set(s.x, s.y, 1.7)
-          dummy.updateMatrix()
-          colInst.setMatrixAt(i, dummy.matrix)
-
-          dummy.position.set(s.x, s.y, baseZ - 1.56)
-          dummy.updateMatrix()
-          capInst.setMatrixAt(i, dummy.matrix)
-
-          dummy.position.set(s.x, s.y, 0.21)
-          dummy.updateMatrix()
-          plinthInst.setMatrixAt(i, dummy.matrix)
-        }
-        colInst.instanceMatrix.needsUpdate = true
-        capInst.instanceMatrix.needsUpdate = true
-        plinthInst.instanceMatrix.needsUpdate = true
-        colInst.computeBoundingSphere()
-        capInst.computeBoundingSphere()
-        plinthInst.computeBoundingSphere()
-        legGroup.add(plinthInst, colInst, capInst)
-      }
-    } else {
-      // Neutral corridor: clean concrete cable-trough trackside shoulders
-      const leftShoulder = buildRibbonGeometry(localPoints, 0.22, -1.9, baseZ + 0.08)
-      if (leftShoulder) legGroup.add(new THREE.Mesh(trackGeo(leftShoulder), parapetMat))
-      const rightShoulder = buildRibbonGeometry(localPoints, 0.22, 1.9, baseZ + 0.08)
-      if (rightShoulder) legGroup.add(new THREE.Mesh(trackGeo(rightShoulder), parapetMat))
+      buildStandaloneRoadDeck({
+        group: legGroup,
+        tracker,
+        materials: infraMats,
+        pierGeos,
+        sampler: rdSampler,
+        zAtDist,
+        widthMeters: rd.widthMeters,
+        role: rd.role,
+        hasCrashBarrier: rd.hasCrashBarrier,
+        hasPiers: rd.hasPiers,
+        pillarSpacingMeters: rd.pillarSpacingMeters,
+        compact,
+      })
     }
 
-    // Track-aware subdivided stations + English/Kannada signage + concourse portal transitions
+    // Track-aware subdivided stations + English/Kannada signage + straddle/portal transitions
     const lineColor = resolveLineColor(track.lineId, linesById, track.color)
     const edgeMat = trackMat(new THREE.MeshStandardMaterial({ color: lineColor, roughness: 0.5 }))
     const canopyPosts: { x: number; y: number; z: number; angle: number }[] = []
-    const stationPortalPiers: { x: number; y: number; z: number; angle: number }[] = []
+    const stationPortalPiers: { x: number; y: number; z: number; h: number; angle: number }[] = []
+    const stationCrossbeams: { x: number; y: number; z: number; w: number; angle: number }[] = []
     const signalSites: { x: number; y: number; z: number; angle: number }[] = []
 
     for (const st of stationInfos) {
@@ -662,6 +606,12 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       const dEnd = Math.min(totalLen - 2, st.centerDist + halfLen)
       if (dEnd - dStart < 12) continue
 
+      const stElev = legElevSampler.sampleAt(st.centerDist)
+      const stationZ = stElev.metroZ
+      const stationRoadZ = stElev.roadFlyoverZ
+      const stationIsElevated = stationZ >= 2.2
+      const stationIsDoubleDecker = stationRoadZ !== undefined && stationRoadZ >= 2.4
+
       const stepCount = Math.max(6, Math.round((dEnd - dStart) / 4))
       const samples: TrackFrameSample[] = []
       for (let i = 0; i <= stepCount; i++) {
@@ -669,15 +619,15 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         samples.push(sampler.sampleAt(d))
       }
 
-      const platGeo = buildCurvedBandGeometry(samples, 2.08, 6.55, baseZ, baseZ + 1.06, st.side)
+      const platGeo = buildCurvedBandGeometry(samples, 2.08, 6.55, stationZ, stationZ + 1.06, st.side)
       if (platGeo) legGroup.add(new THREE.Mesh(trackGeo(platGeo), platformMat))
 
       const edgeGeo = buildCurvedBandGeometry(
         samples,
         2.05,
         2.32,
-        baseZ + 1.04,
-        baseZ + 1.1,
+        stationZ + 1.04,
+        stationZ + 1.1,
         st.side,
       )
       if (edgeGeo) legGroup.add(new THREE.Mesh(trackGeo(edgeGeo), edgeMat))
@@ -686,8 +636,8 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         samples,
         2.36,
         2.64,
-        baseZ + 1.05,
-        baseZ + 1.09,
+        stationZ + 1.05,
+        stationZ + 1.09,
         st.side,
       )
       if (tactileGeo) legGroup.add(new THREE.Mesh(trackGeo(tactileGeo), tactileMat))
@@ -696,8 +646,8 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         samples,
         2.22,
         6.78,
-        baseZ + 4.18,
-        baseZ + 4.44,
+        stationZ + 4.18,
+        stationZ + 4.44,
         st.side,
       )
       if (canopyGeo) legGroup.add(new THREE.Mesh(trackGeo(canopyGeo), canopyMat))
@@ -706,8 +656,8 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         samples,
         6.58,
         6.78,
-        baseZ + 4.12,
-        baseZ + 4.46,
+        stationZ + 4.12,
+        stationZ + 4.46,
         st.side,
       )
       if (fasciaGeo) legGroup.add(new THREE.Mesh(trackGeo(fasciaGeo), edgeMat))
@@ -716,20 +666,20 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         samples.slice(1, -1),
         3.4,
         3.68,
-        baseZ + 4.11,
-        baseZ + 4.17,
+        stationZ + 4.11,
+        stationZ + 4.17,
         st.side,
       )
       if (lampStripGeo) legGroup.add(new THREE.Mesh(trackGeo(lampStripGeo), platformLampMat))
 
-      // Station-to-viaduct transition: widened concourse deck & ground portal piers
-      if (isElevated) {
+      // Station-to-viaduct transition: widened concourse deck & clear-span portal bents
+      if (stationIsElevated) {
         const concourseGeo = buildCurvedBandGeometry(
           samples,
-          -2.35,
+          -2.45,
           6.55,
-          baseZ - 0.36,
-          baseZ,
+          stationZ - 0.38,
+          stationZ,
           st.side,
         )
         if (concourseGeo) legGroup.add(new THREE.Mesh(trackGeo(concourseGeo), girderMat))
@@ -740,22 +690,52 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         canopyPosts.push({
           x: s.x + s.nx * st.side * 5.25,
           y: s.y + s.ny * st.side * 5.25,
-          z: baseZ + 2.6,
+          z: stationZ + 2.6,
           angle: s.angle,
         })
-        if (isElevated) {
-          stationPortalPiers.push({
-            x: s.x + s.nx * st.side * 4.2,
-            y: s.y + s.ny * st.side * 4.2,
-            z: baseZ * 0.5 - 0.15,
-            angle: s.angle,
-          })
-          stationPortalPiers.push({
-            x: s.x - s.nx * st.side * 1.4,
-            y: s.y - s.ny * st.side * 1.4,
-            z: baseZ * 0.5 - 0.15,
-            angle: s.angle,
-          })
+        if (stationIsElevated) {
+          if (stationIsDoubleDecker) {
+            // Straddle portal columns placed outside the 18m flyover so lanes stay 100% unobstructed
+            const outerLat = stElev.roadWidthMeters * 0.5 + 1.15
+            const colH = Math.max(2.0, stationZ - 0.25)
+            stationPortalPiers.push({
+              x: s.x + s.nx * outerLat,
+              y: s.y + s.ny * outerLat,
+              z: colH * 0.5,
+              h: colH,
+              angle: s.angle,
+            })
+            stationPortalPiers.push({
+              x: s.x - s.nx * outerLat,
+              y: s.y - s.ny * outerLat,
+              z: colH * 0.5,
+              h: colH,
+              angle: s.angle,
+            })
+            stationCrossbeams.push({
+              x: s.x,
+              y: s.y,
+              z: stationZ - 0.62,
+              w: outerLat * 2 + 1.0,
+              angle: s.angle,
+            })
+          } else {
+            const colH = Math.max(1.5, stationZ - 0.2)
+            stationPortalPiers.push({
+              x: s.x + s.nx * st.side * 4.2,
+              y: s.y + s.ny * st.side * 4.2,
+              z: colH * 0.5,
+              h: colH,
+              angle: s.angle,
+            })
+            stationPortalPiers.push({
+              x: s.x - s.nx * st.side * 1.4,
+              y: s.y - s.ny * st.side * 1.4,
+              z: colH * 0.5,
+              h: colH,
+              angle: s.angle,
+            })
+          }
         }
       }
 
@@ -775,7 +755,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         const sy = s.y + s.ny * st.side * 2.65
         // Facing toward the track/train
         const boardIn = new THREE.Mesh(signPlaneGeo, signMatFront)
-        boardIn.position.set(sx - s.nx * st.side * 0.03, sy - s.ny * st.side * 0.03, baseZ + 2.65)
+        boardIn.position.set(sx - s.nx * st.side * 0.03, sy - s.ny * st.side * 0.03, stationZ + 2.65)
         boardIn.rotation.order = 'ZXY'
         boardIn.rotation.z = s.angle + (st.side > 0 ? -Math.PI / 2 : Math.PI / 2)
         boardIn.rotation.x = Math.PI / 2
@@ -783,14 +763,14 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
 
         // Facing toward the platform concourse
         const boardOut = new THREE.Mesh(signPlaneGeo, signMatFront)
-        boardOut.position.set(sx + s.nx * st.side * 0.03, sy + s.ny * st.side * 0.03, baseZ + 2.65)
+        boardOut.position.set(sx + s.nx * st.side * 0.03, sy + s.ny * st.side * 0.03, stationZ + 2.65)
         boardOut.rotation.order = 'ZXY'
         boardOut.rotation.z = s.angle + (st.side > 0 ? Math.PI / 2 : -Math.PI / 2)
         boardOut.rotation.x = Math.PI / 2
         legGroup.add(boardOut)
 
         const mount = new THREE.Mesh(signMountGeo, pillarMat)
-        mount.position.set(sx, sy, baseZ + 3.55)
+        mount.position.set(sx, sy, stationZ + 3.55)
         mount.rotation.z = s.angle
         legGroup.add(mount)
       }
@@ -802,7 +782,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       roofSignOut.position.set(
         rx + midSample.nx * st.side * 0.04,
         ry + midSample.ny * st.side * 0.04,
-        baseZ + 5.15,
+        stationZ + 5.15,
       )
       roofSignOut.rotation.order = 'ZXY'
       roofSignOut.rotation.z = midSample.angle + (st.side > 0 ? Math.PI / 2 : -Math.PI / 2)
@@ -813,7 +793,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       roofSignIn.position.set(
         rx - midSample.nx * st.side * 0.04,
         ry - midSample.ny * st.side * 0.04,
-        baseZ + 5.15,
+        stationZ + 5.15,
       )
       roofSignIn.rotation.order = 'ZXY'
       roofSignIn.rotation.z = midSample.angle + (st.side > 0 ? -Math.PI / 2 : Math.PI / 2)
@@ -821,17 +801,18 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       legGroup.add(roofSignIn)
 
       const roofSignCore = new THREE.Mesh(roofSignCoreGeo, signBackMat)
-      roofSignCore.position.set(rx, ry, baseZ + 5.15)
+      roofSignCore.position.set(rx, ry, stationZ + 5.15)
       roofSignCore.rotation.z = midSample.angle
       legGroup.add(roofSignCore)
 
       // Approach trackside signal ~36m ahead of station entry
       if (st.centerDist > 42) {
         const sigSample = sampler.sampleAt(st.centerDist - 36)
+        const sigElev = legElevSampler.sampleAt(st.centerDist - 36)
         signalSites.push({
           x: sigSample.x + sigSample.nx * 1.92,
           y: sigSample.y + sigSample.ny * 1.92,
-          z: baseZ,
+          z: sigElev.metroZ,
           angle: sigSample.angle,
         })
       }
@@ -862,7 +843,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         const p = stationPortalPiers[i]!
         dummy.position.set(p.x, p.y, p.z)
         dummy.rotation.set(0, 0, p.angle)
-        dummy.scale.setScalar(1)
+        dummy.scale.set(1, 1, p.h)
         dummy.updateMatrix()
         portalInst.setMatrixAt(i, dummy.matrix)
       }
@@ -871,19 +852,41 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       legGroup.add(portalInst)
     }
 
+    if (stationCrossbeams.length > 0) {
+      const beamInst = new THREE.InstancedMesh(
+        stationCrossbeamGeo,
+        girderMat,
+        stationCrossbeams.length,
+      )
+      for (let i = 0; i < stationCrossbeams.length; i++) {
+        const b = stationCrossbeams[i]!
+        dummy.position.set(b.x, b.y, b.z)
+        dummy.rotation.set(0, 0, b.angle)
+        dummy.scale.set(b.w, 1, 1)
+        dummy.updateMatrix()
+        beamInst.setMatrixAt(i, dummy.matrix)
+      }
+      beamInst.instanceMatrix.needsUpdate = true
+      beamInst.computeBoundingSphere()
+      legGroup.add(beamInst)
+    }
+
     // Trackside lighting poles & infrastructure signboards (batched InstancedMesh)
-    const poleSites: { x: number; y: number; side: number; angle: number }[] = []
-    const signboardSites: { x: number; y: number; angle: number }[] = []
+    const poleSites: { x: number; y: number; z: number; side: number; angle: number }[] = []
+    const signboardSites: { x: number; y: number; z: number; angle: number }[] = []
 
     const poleStep = compact ? 64 : 46
     for (let d = 22; d < totalLen - 20; d += poleStep) {
       if (nearAnyStation(d, 34)) continue
+      const e = legElevSampler.sampleAt(d)
+      if (e.metroZ < 0.1) continue
       const s = sampler.sampleAt(d)
       const side = Math.round(d / poleStep) % 2 === 0 ? 1 : -1
-      const latOff = (isElevated ? 2.15 : 1.98) * side
+      const latOff = (e.metroZ > 1.2 ? e.viaductWidthMeters * 0.5 - 0.25 : 1.98) * side
       poleSites.push({
         x: s.x + s.nx * latOff,
         y: s.y + s.ny * latOff,
+        z: e.metroZ,
         side,
         angle: s.angle,
       })
@@ -891,10 +894,13 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
 
     for (let d = 90; d < totalLen - 60; d += 180) {
       if (nearAnyStation(d, 38)) continue
+      const e = legElevSampler.sampleAt(d)
+      if (e.metroZ < 0.1) continue
       const s = sampler.sampleAt(d)
       signboardSites.push({
         x: s.x - s.nx * 1.92,
         y: s.y - s.ny * 1.92,
+        z: e.metroZ,
         angle: s.angle,
       })
     }
@@ -908,7 +914,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         dummy.rotation.set(0, 0, p.angle)
         dummy.scale.setScalar(1)
 
-        dummy.position.set(p.x, p.y, baseZ + 2.4)
+        dummy.position.set(p.x, p.y, p.z + 2.4)
         dummy.updateMatrix()
         mastInst.setMatrixAt(i, dummy.matrix)
 
@@ -916,7 +922,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         dummy.position.set(
           p.x - p.side * 0.45 * cosA,
           p.y - p.side * 0.45 * Math.sin(p.angle),
-          baseZ + 4.75,
+          p.z + 4.75,
         )
         dummy.updateMatrix()
         armInst.setMatrixAt(i, dummy.matrix)
@@ -924,7 +930,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         dummy.position.set(
           p.x - p.side * 0.85 * cosA,
           p.y - p.side * 0.85 * Math.sin(p.angle),
-          baseZ + 4.68,
+          p.z + 4.68,
         )
         dummy.updateMatrix()
         headInst.setMatrixAt(i, dummy.matrix)
@@ -978,11 +984,11 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         dummy.rotation.set(0, 0, sb.angle)
         dummy.scale.setScalar(1)
 
-        dummy.position.set(sb.x, sb.y, baseZ + 0.68)
+        dummy.position.set(sb.x, sb.y, sb.z + 0.68)
         dummy.updateMatrix()
         sbPostInst.setMatrixAt(i, dummy.matrix)
 
-        dummy.position.set(sb.x, sb.y, baseZ + 1.25)
+        dummy.position.set(sb.x, sb.y, sb.z + 1.25)
         dummy.updateMatrix()
         sbFaceInst.setMatrixAt(i, dummy.matrix)
       }
@@ -994,13 +1000,20 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     }
 
     worldGroup.add(legGroup)
-    legEntries.push({ group: legGroup, anchor: legAnchor, metres: legMetres })
+    legEntries.push({
+      group: legGroup,
+      anchor: legAnchor,
+      metres: legMetres,
+      lineId: track.lineId,
+      frameSampler: sampler,
+      elevSampler: legElevSampler,
+    })
   }
 
-  // Bengaluru Urban Environment (buildings with illuminated windows + park trees)
+  // Bengaluru Urban Environment (buildings with illuminated windows + ground roads + park trees)
   const urbanEnv = createMetroUrbanEnvironment({
     map,
-    tracks,
+    tracks: allRenderTracks,
     tracker,
     isDark,
     compact,
@@ -1244,6 +1257,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     beamConeMat.opacity = p.beamOpacity
     groundBeamMat.opacity = p.groundBeamOpacity
     haloMat.opacity = p.haloOpacity
+    applyInfraLighting(mode)
 
     for (let i = 0; i < consistPool.length; i++) {
       const c = consistPool[i]!
@@ -1263,7 +1277,43 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
   const scale = new THREE.Matrix4()
   let renderer: THREE.WebGLRenderer | undefined
   let lastLightingMode: RideLightingMode = initialMode
-  let smoothedBaseZ = tracks[0]?.grade === 'elevated' ? 4.68 : 0.36
+  const resolveCarElevation = (
+    carMerc: MercatorCoordinate,
+    lineId: string,
+    bearingDeg: number,
+  ): { zMeters: number; pitchRad: number } => {
+    let bestLeg: LegSceneEntry | undefined
+    let bestDistSq = Infinity
+    let bestTrackDist = 0
+    for (const entry of legEntries) {
+      if (entry.lineId !== lineId || !entry.frameSampler || !entry.elevSampler) continue
+      const lx = (carMerc.x - entry.anchor.x) / entry.metres
+      const ly = (entry.anchor.y - carMerc.y) / entry.metres
+      const proj = entry.frameSampler.projectPoint(lx, ly)
+      if (proj.distSq < bestDistSq) {
+        bestDistSq = proj.distSq
+        bestLeg = entry
+        bestTrackDist = proj.distMeters
+      }
+    }
+    if (bestLeg?.elevSampler && bestLeg.frameSampler && bestDistSq < 180 * 180) {
+      const e = bestLeg.elevSampler.sampleAt(bestTrackDist)
+      const f = bestLeg.frameSampler.sampleAt(bestTrackDist)
+      const rad = (bearingDeg * Math.PI) / 180
+      const dot = Math.sin(rad) * f.dx + Math.cos(rad) * f.dy
+      return {
+        zMeters: e.metroZ + 0.18,
+        pitchRad: dot >= 0 ? e.pitchRad : -e.pitchRad,
+      }
+    }
+    return { zMeters: gradeByLineId.get(lineId) ?? 0.36, pitchRad: 0 }
+  }
+
+  let smoothedBaseZ = tracks[0]?.elevationSampler
+    ? tracks[0].elevationSampler.sampleAt(0).metroZ + 0.18
+    : tracks[0]?.grade === 'elevated'
+      ? 10.18
+      : 0.36
 
   const fallbackTrainList: MetroRideTrainInstance[] = [
     { id: '__primary__', lineId: tracks[0]?.lineId ?? '', cars: [], isSelected: false },
@@ -1322,13 +1372,20 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
 
       const activeTrack = tracks[state.activeLegIndex]
       const focusLineId = selectedTrain?.lineId || state.activeLineId || state.cars[0]?.lineId
+      const leadCar0 = selectedTrain?.cars[0] ?? state.cars[0]
       const targetBaseZ =
-        activeTrack?.grade !== undefined && !hasTrainList
-          ? activeTrack.grade === 'elevated'
-            ? 4.68
-            : 0.36
-          : (gradeByLineId.get(focusLineId ?? '') ?? 0.36)
-      smoothedBaseZ += (targetBaseZ - smoothedBaseZ) * 0.14
+        leadCar0?.zMeters !== undefined
+          ? leadCar0.zMeters
+          : leadCar0 && focusLineId
+            ? resolveCarElevation(
+                MercatorCoordinate.fromLngLat([leadCar0.lon, leadCar0.lat]),
+                focusLineId,
+                leadCar0.bearing,
+              ).zMeters
+            : activeTrack?.grade === 'elevated'
+              ? 10.18
+              : (gradeByLineId.get(focusLineId ?? '') ?? 0.36)
+      smoothedBaseZ += (targetBaseZ - smoothedBaseZ) * 0.18
 
       // Use focused train as floating Mercator origin so train + camera stay near (0,0,0)
       // with full float32 precision and zero drift across long corridors.
@@ -1382,24 +1439,24 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
             consist.setHeadlightsVisible(false, false, preset.haloOpacity > 0)
           }
 
-          const trainBaseZ =
-            !hasTrainList && activeTrack
-              ? smoothedBaseZ
-              : (gradeByLineId.get(lineId) ?? 0.36)
-
           for (let i = 0; i < consist.carGroups.length; i++) {
             const carPose = train.cars[i] ?? train.cars[train.cars.length - 1]!
             const carMerc = MercatorCoordinate.fromLngLat([carPose.lon, carPose.lat])
             const carMetres = carMerc.meterInMercatorCoordinateUnits()
             const carScale = carMetres / frameMetres
             const carMesh = consist.carGroups[i]!
+            const poseElev =
+              carPose.zMeters !== undefined
+                ? { zMeters: carPose.zMeters, pitchRad: carPose.pitchRad ?? 0 }
+                : resolveCarElevation(carMerc, lineId, carPose.bearing)
             carMesh.position.set(
               (carMerc.x - frameOrigin.x) / frameMetres,
               (frameOrigin.y - carMerc.y) / frameMetres,
-              trainBaseZ * carScale,
+              poseElev.zMeters * carScale,
             )
             carMesh.scale.setScalar(carScale)
-            carMesh.rotation.z = -(carPose.bearing * Math.PI) / 180
+            carMesh.rotation.order = 'ZXY'
+            carMesh.rotation.set(poseElev.pitchRad, 0, -(carPose.bearing * Math.PI) / 180)
           }
         }
 

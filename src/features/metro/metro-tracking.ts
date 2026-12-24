@@ -8,6 +8,14 @@ import {
   type TrackingStatus,
 } from '../../core/tracking.ts'
 import {
+  buildTrackElevationSampler,
+  type TrackElevationSampler,
+} from './metro-elevation.ts'
+import type {
+  MetroCorridorProfile,
+  MetroInfrastructureSnapshot,
+} from './metro-infrastructure.types.ts'
+import {
   getActiveMetroServiceIds,
   type MetroInterchangeInfo,
   type MetroJourneyOption,
@@ -42,6 +50,8 @@ export type MetroLegTrackGeometry = {
   }[]
   geometrySource: 'shape' | 'stations' | 'none'
   grade: MetroInfrastructureGrade
+  elevationSampler?: TrackElevationSampler
+  corridorProfile?: MetroCorridorProfile
 }
 
 export type MetroTrackingState = JourneyTrackingState & {
@@ -98,7 +108,14 @@ export type MetroPositionEstimator = {
     journeyTimeSec: number,
     carCount?: number,
     carSpacingMeters?: number,
-  ) => { lat: number; lon: number; bearing: number; lineId: string }[]
+  ) => {
+    lat: number
+    lon: number
+    bearing: number
+    lineId: string
+    zMeters?: number
+    pitchRad?: number
+  }[]
 }
 
 const MAX_METRO_SPEED_KMH = 90
@@ -269,10 +286,12 @@ export function buildLegTrackGeometry(
   shapes: MetroShapesMap,
   stationsById: Map<string, MetroStation>,
   linesById: Map<string, MetroLine>,
+  infrastructure?: MetroInfrastructureSnapshot,
 ): MetroLegTrackGeometry {
   const line = linesById.get(leg.lineId)
   const color = line?.color ?? '#168567'
-  const grade = resolveVerifiedLegGrade(line, network, leg)
+  const baseGrade = resolveVerifiedLegGrade(line, network, leg)
+  const corridorProfile = infrastructure?.corridors.find((c) => c.lineId === leg.lineId)
 
   const board = stationsById.get(leg.boardStationId)
   const alight = stationsById.get(leg.alightStationId)
@@ -354,6 +373,36 @@ export function buildLegTrackGeometry(
     }
   })
 
+  const fullShapeId = line?.directions[0]?.shapeId ?? line?.shapeIds[0]
+  const fullEncoded = fullShapeId ? shapes[fullShapeId] : undefined
+  const fullLineCoords = fullEncoded ? decodePolyline(fullEncoded) : undefined
+  const fullLineCumDistMeters =
+    fullLineCoords && fullLineCoords.length >= 2
+      ? buildCumulativeDistances(fullLineCoords)
+      : undefined
+
+  const elevationSampler = corridorProfile
+    ? buildTrackElevationSampler({
+        lineId: leg.lineId,
+        coords,
+        cumDistMeters,
+        stationsById,
+        profile: corridorProfile,
+        fallbackGrade: baseGrade,
+        fullLineCoords,
+        fullLineCumDistMeters,
+      })
+    : undefined
+
+  const grade: MetroInfrastructureGrade = elevationSampler
+    ? elevationSampler.hasElevated
+      ? 'elevated'
+      : baseGrade === 'neutral' &&
+          elevationSampler.knots.some((k) => k.structure === 'underground')
+        ? 'underground'
+        : baseGrade
+    : baseGrade
+
   return {
     legIndex,
     lineId: leg.lineId,
@@ -366,6 +415,8 @@ export function buildLegTrackGeometry(
     stationCoords,
     geometrySource,
     grade,
+    elevationSampler,
+    corridorProfile,
   }
 }
 
@@ -551,9 +602,10 @@ export function createMetroPositionEstimator(params: {
   network: MetroNetworkSnapshot
   schedules?: MetroScheduleSnapshot
   shapes: MetroShapesMap
+  infrastructure?: MetroInfrastructureSnapshot
   dateStr?: string
 }): MetroPositionEstimator {
-  const { journey, network, schedules, shapes, dateStr } = params
+  const { journey, network, schedules, shapes, infrastructure, dateStr } = params
   const stationsById = new Map(network.stations.map((s) => [s.id, s]))
   const linesById = new Map(network.lines.map((l) => [l.id, l]))
 
@@ -581,7 +633,7 @@ export function createMetroPositionEstimator(params: {
   }
 
   const tracks = journey.legs.map((leg, idx) =>
-    buildLegTrackGeometry(leg, idx, network, shapes, stationsById, linesById),
+    buildLegTrackGeometry(leg, idx, network, shapes, stationsById, linesById, infrastructure),
   )
 
   if (
@@ -987,7 +1039,14 @@ export function createMetroPositionEstimator(params: {
     journeyTimeSec: number,
     carCount = 3,
     carSpacingMeters = 16.5,
-  ): { lat: number; lon: number; bearing: number; lineId: string }[] => {
+  ): {
+    lat: number
+    lon: number
+    bearing: number
+    lineId: string
+    zMeters?: number
+    pitchRad?: number
+  }[] => {
     const state = estimateAt(journeyTimeSec)
     if (state.trackingSource === 'UNAVAILABLE' || !state.position) return []
     const track = tracks[state.activeLegIndex]
@@ -998,20 +1057,32 @@ export function createMetroPositionEstimator(params: {
           lon: state.position.lon,
           bearing: state.position.bearing ?? 0,
           lineId: state.activeLineId ?? journey.legs[0]?.lineId ?? '',
+          zMeters: track?.elevationSampler ? track.elevationSampler.sampleAt(0).metroZ + 0.18 : undefined,
+          pitchRad: 0,
         },
       ]
     }
-    const cars: { lat: number; lon: number; bearing: number; lineId: string }[] = []
+    const cars: {
+      lat: number
+      lon: number
+      bearing: number
+      lineId: string
+      zMeters?: number
+      pitchRad?: number
+    }[] = []
     for (let i = 0; i < carCount; i++) {
       const dist = state.activeLegDistanceMeters - i * carSpacingMeters
       const sampled = sampleTrackPolyline(track.coords, track.cumDistMeters, dist, {
         allowExtrapolation: true,
       })
+      const elev = track.elevationSampler?.sampleAt(dist)
       cars.push({
         lat: sampled.lat,
         lon: sampled.lon,
         bearing: sampled.bearing,
         lineId: track.lineId,
+        zMeters: elev ? elev.metroZ + 0.18 : undefined,
+        pitchRad: elev?.pitchRad ?? 0,
       })
     }
     return cars
