@@ -9,7 +9,13 @@ import {
 import type { MetroLiveTrainRecord } from './metro-live.ts'
 import { buildTrackElevationSampler } from './metro-elevation.ts'
 import type { MetroInfrastructureSnapshot } from './metro-infrastructure.types.ts'
-import { smoothMetroTrackPoints } from './metro-environment3d.ts'
+import {
+  buildLineDoubleTrackPair,
+  cleanMetroGeoCenterline,
+  METRO_DOUBLE_TRACK_SPACING_METERS,
+  METRO_TRACK_HALF_SPACING_METERS,
+  offsetGeoPolyline,
+} from './metro-track-geometry.ts'
 import { isLineVisible } from './metro-network.ts'
 import {
   buildCumulativeDistances,
@@ -38,10 +44,28 @@ export type MetroFleetMotionEngine = {
   updateSnapshot: (params: {
     trains: readonly MetroLiveTrainRecord[]
     shapes: MetroShapesMap
+    lines?: readonly MetroLine[]
     evaluatedAtMs: number
     status: 'ok' | 'error'
     nowMs?: number
   }) => void
+  /**
+   * Optional synchronous deterministic evaluator (e.g. GTFS timetable simulation).
+   * When set, `sampleAt(nowMs)` computes exact track-aligned poses directly from
+   * simulation time — eliminating snapshot polling lag, straight-line crossover drift,
+   * and frame-rate-dependent interpolation error.
+   */
+  setDeterministicEvaluator: (
+    evaluator:
+      | ((nowMs: number) => {
+          status: 'ok' | 'error'
+          trains: readonly MetroLiveTrainRecord[]
+          evaluatedAtMs: number
+        })
+      | undefined,
+    shapes?: MetroShapesMap,
+    lines?: readonly MetroLine[],
+  ) => void
   sampleAt: (nowMs: number, dtSec: number) => InterpolatedFleetTrain[]
   getTrainById: (trainId: string, nowMs?: number) => InterpolatedFleetTrain | undefined
   isStale: (nowMs?: number) => boolean
@@ -127,35 +151,79 @@ export function createMetroFleetMotionEngine(options?: {
 }): MetroFleetMotionEngine {
   const staleAfterMs = options?.staleAfterMs ?? DEFAULT_STALE_AFTER_MS
   const shapeCache = new Map<string, DecodedShapeTrack>()
+  const canonicalTracksByShapeId = new Map<string, DecodedShapeTrack>()
   const trainsById = new Map<string, TrainMotionState>()
   let lastSnapshotMs = 0
   let lastStatus: 'ok' | 'error' = 'ok'
+  let registeredShapes: MetroShapesMap | undefined
+  let registeredLines: readonly MetroLine[] | undefined
+  let deterministicEvaluator:
+    | ((nowMs: number) => {
+        status: 'ok' | 'error'
+        trains: readonly MetroLiveTrainRecord[]
+        evaluatedAtMs: number
+      })
+    | undefined
+  let lastEvalMs = -Infinity
+  let cachedEvalTrains: InterpolatedFleetTrain[] = []
+
+  const registerCanonicalTracks = (
+    shapes: MetroShapesMap,
+    lines: readonly MetroLine[] | undefined,
+  ) => {
+    registeredShapes = shapes
+    if (!lines || lines.length === 0) return
+    if (lines === registeredLines && canonicalTracksByShapeId.size > 0) return
+    registeredLines = lines
+    canonicalTracksByShapeId.clear()
+    shapeCache.clear()
+    for (const line of lines) {
+      const pair = buildLineDoubleTrackPair(line, shapes, { filletCurves: true })
+      if (!pair) continue
+      const goCoords = pair.goTrack.coords
+      const goCum = buildCumulativeDistances(goCoords)
+      const goEntry: DecodedShapeTrack = {
+        coords: goCoords,
+        cumDistMeters: goCum,
+        totalLengthMeters: goCum[goCum.length - 1] ?? 0,
+      }
+      const retCoords = pair.returnTrack.coords
+      const retCum = buildCumulativeDistances(retCoords)
+      const retEntry: DecodedShapeTrack = {
+        coords: retCoords,
+        cumDistMeters: retCum,
+        totalLengthMeters: retCum[retCum.length - 1] ?? 0,
+      }
+      for (const dir of line.directions) {
+        if (!dir.shapeId) continue
+        canonicalTracksByShapeId.set(dir.shapeId, dir.direction === '1' ? retEntry : goEntry)
+      }
+      if (line.shapeIds[0] && !canonicalTracksByShapeId.has(line.shapeIds[0])) {
+        canonicalTracksByShapeId.set(line.shapeIds[0], goEntry)
+      }
+      if (line.shapeIds[1] && !canonicalTracksByShapeId.has(line.shapeIds[1])) {
+        canonicalTracksByShapeId.set(line.shapeIds[1], retEntry)
+      }
+    }
+  }
 
   const getTrack = (shapeId: string, shapes: MetroShapesMap): DecodedShapeTrack | undefined => {
     if (!shapeId) return undefined
+    const canonical = canonicalTracksByShapeId.get(shapeId)
+    if (canonical) return canonical
     const cached = shapeCache.get(shapeId)
     if (cached) return cached
     const encoded = shapes[shapeId]
     if (!encoded) return undefined
-    const rawCoords = decodePolyline(encoded)
-    if (rawCoords.length < 2) return undefined
+    const decoded = decodePolyline(encoded)
+    if (decoded.length < 2) return undefined
 
-    const originLon = rawCoords[0]![0]
-    const originLat = rawCoords[0]![1]
-    const metersPerDegLat = 111_320
-    const metersPerDegLon = metersPerDegLat * Math.cos((originLat * Math.PI) / 180)
-    const rawLocal = rawCoords.map(([lon, lat]) => ({
-      x: (lon - originLon) * metersPerDegLon,
-      y: (lat - originLat) * metersPerDegLat,
-    }))
-    const smoothedLocal = smoothMetroTrackPoints(rawLocal)
+    // Fallback when lines metadata is omitted: clean Z-shapes and shift to left-hand track (-2.1m).
+    const cleaned = cleanMetroGeoCenterline(decoded, { filletCurves: true })
     const coords: [number, number][] =
-      smoothedLocal.length >= 2
-        ? smoothedLocal.map((p) => [
-            originLon + p.x / metersPerDegLon,
-            originLat + p.y / metersPerDegLat,
-          ])
-        : rawCoords
+      cleaned.length >= 2
+        ? offsetGeoPolyline(cleaned, -METRO_TRACK_HALF_SPACING_METERS)
+        : decoded
 
     const cumDistMeters = buildCumulativeDistances(coords)
     const totalLengthMeters = cumDistMeters[cumDistMeters.length - 1] ?? 0
@@ -171,7 +239,9 @@ export function createMetroFleetMotionEngine(options?: {
     bearing: number,
     distMeters: number | undefined,
   ): { lat: number; lon: number; bearing: number; lineId: string }[] => {
-    const track = state.shapeId ? shapeCache.get(state.shapeId) : undefined
+    const track = state.shapeId
+      ? (canonicalTracksByShapeId.get(state.shapeId) ?? shapeCache.get(state.shapeId))
+      : undefined
     if (track && distMeters !== undefined) {
       const cars: { lat: number; lon: number; bearing: number; lineId: string }[] = []
       for (let i = 0; i < 3; i++) {
@@ -206,13 +276,101 @@ export function createMetroFleetMotionEngine(options?: {
     return cars
   }
 
+  const buildDeterministicSample = (nowMs: number): InterpolatedFleetTrain[] | undefined => {
+    if (!deterministicEvaluator || !registeredShapes) return undefined
+    if (nowMs === lastEvalMs) return cachedEvalTrains
+    const result = deterministicEvaluator(nowMs)
+    if (result.status !== 'ok') {
+      lastStatus = 'error'
+      return undefined
+    }
+    lastStatus = 'ok'
+    lastSnapshotMs = result.evaluatedAtMs || nowMs
+    lastEvalMs = nowMs
+
+    const out: InterpolatedFleetTrain[] = []
+    for (const record of result.trains) {
+      if (!record.id || !Number.isFinite(record.lat) || !Number.isFinite(record.lon)) continue
+      const isReversing = Boolean(record.isReversing)
+      if (isReversing && record.consistCars && record.consistCars.length > 0) {
+        out.push({
+          record,
+          lat: record.lat,
+          lon: record.lon,
+          bearing: record.bearing,
+          cars: record.consistCars.map((c) => ({ ...c })),
+        })
+        continue
+      }
+
+      const track = getTrack(record.shapeId, registeredShapes)
+      const directDist =
+        record.trackDistMeters !== undefined && Number.isFinite(record.trackDistMeters)
+          ? Math.max(0, Math.min(track?.totalLengthMeters ?? record.trackDistMeters, record.trackDistMeters))
+          : undefined
+      const resolvedDist =
+        directDist !== undefined
+          ? directDist
+          : track
+            ? projectPointOntoTrack(track.coords, track.cumDistMeters, record.lon, record.lat)?.distMeters
+            : undefined
+      if (track && resolvedDist !== undefined) {
+        const sampled = sampleTrackPolyline(track.coords, track.cumDistMeters, resolvedDist)
+        const cars: { lat: number; lon: number; bearing: number; lineId: string }[] = []
+        for (let i = 0; i < 3; i++) {
+          const carSample = sampleTrackPolyline(
+            track.coords,
+            track.cumDistMeters,
+            resolvedDist - i * 16.5,
+            { allowExtrapolation: true },
+          )
+          cars.push({
+            lat: carSample.lat,
+            lon: carSample.lon,
+            bearing: carSample.bearing,
+            lineId: record.lineId,
+          })
+        }
+        out.push({
+          record,
+          lat: sampled.lat,
+          lon: sampled.lon,
+          bearing: sampled.bearing,
+          distMeters: resolvedDist,
+          cars,
+        })
+      } else {
+        const backBearing = (record.bearing + 180) % 360
+        const cars = [0, 1, 2].map((i) => {
+          const pos =
+            i === 0
+              ? { lat: record.lat, lon: record.lon }
+              : advanceGeoPosition(record.lat, record.lon, backBearing, i * 16.5)
+          return { lat: pos.lat, lon: pos.lon, bearing: record.bearing, lineId: record.lineId }
+        })
+        out.push({
+          record,
+          lat: record.lat,
+          lon: record.lon,
+          bearing: record.bearing,
+          cars,
+        })
+      }
+    }
+    out.sort((a, b) => a.record.lineId.localeCompare(b.record.lineId) || a.record.id.localeCompare(b.record.id))
+    cachedEvalTrains = out
+    return out
+  }
+
   const updateSnapshot: MetroFleetMotionEngine['updateSnapshot'] = ({
     trains,
     shapes,
+    lines,
     evaluatedAtMs,
     status,
     nowMs = Date.now(),
   }) => {
+    registerCanonicalTracks(shapes, lines)
     lastStatus = status
     if (evaluatedAtMs > 0) {
       lastSnapshotMs = evaluatedAtMs
@@ -241,7 +399,8 @@ export function createMetroFleetMotionEngine(options?: {
       if (nowMs - record.observedAtMs > staleAfterMs) continue
 
       seenIds.add(record.id)
-      const track = getTrack(record.shapeId, shapes)
+      const isReversing = Boolean(record.isReversing)
+      const track = isReversing ? undefined : getTrack(record.shapeId, shapes)
       const proj = track
         ? projectPointOntoTrack(track.coords, track.cumDistMeters, record.lon, record.lat)
         : undefined
@@ -252,8 +411,11 @@ export function createMetroFleetMotionEngine(options?: {
           : undefined
       const targetLat = sampledTarget?.lat ?? record.lat
       const targetLon = sampledTarget?.lon ?? record.lon
-      const targetBearing =
-        sampledTarget?.bearing ?? (Number.isFinite(record.bearing) ? record.bearing : 0)
+      const targetBearing = isReversing
+        ? Number.isFinite(record.bearing)
+          ? record.bearing
+          : 0
+        : (sampledTarget?.bearing ?? (Number.isFinite(record.bearing) ? record.bearing : 0))
 
       const existing = trainsById.get(record.id)
       if (!existing) {
@@ -278,6 +440,7 @@ export function createMetroFleetMotionEngine(options?: {
         { lat: targetLat, lon: targetLon },
       )
       const shapeChanged = existing.shapeId !== record.shapeId
+      const switchingReversalMode = Boolean(existing.record.isReversing) !== isReversing
       existing.record = record
       existing.shapeId = record.shapeId
       existing.targetDistMeters = targetDistMeters
@@ -286,11 +449,15 @@ export function createMetroFleetMotionEngine(options?: {
       existing.targetBearing = targetBearing
       existing.lastUpdatedAtMs = nowMs
 
-      if (shapeChanged || jumpMeters > DISCONTINUITY_SNAP_METERS) {
+      if (jumpMeters > DISCONTINUITY_SNAP_METERS || (shapeChanged && !isReversing && !switchingReversalMode)) {
         existing.currentDistMeters = targetDistMeters
         existing.currentLat = targetLat
         existing.currentLon = targetLon
         existing.currentBearing = targetBearing
+      } else if (switchingReversalMode || shapeChanged) {
+        // When entering/exiting a terminal crossover or flipping GO <-> RETURN, sync track distance
+        // softly without resetting the smoothed world-space lat/lon/bearing pose.
+        existing.currentDistMeters = targetDistMeters
       }
     }
 
@@ -311,7 +478,11 @@ export function createMetroFleetMotionEngine(options?: {
       return null
     }
 
-    const track = state.shapeId ? shapeCache.get(state.shapeId) : undefined
+    const isReversing = Boolean(state.record.isReversing)
+    const track =
+      !isReversing && state.shapeId
+        ? (canonicalTracksByShapeId.get(state.shapeId) ?? shapeCache.get(state.shapeId))
+        : undefined
     const elapsedSinceObsSec =
       state.record.status === 'IN_PROGRESS' && state.record.speedKmh > 0.5
         ? Math.max(0, Math.min(MAX_EXTRAPOLATION_SEC, (nowMs - state.record.observedAtMs) / 1000))
@@ -322,6 +493,43 @@ export function createMetroFleetMotionEngine(options?: {
         ? Math.max(0, state.record.nextStopDistanceMeters)
         : rawAdvance
     const advanceMeters = Math.min(rawAdvance, maxAdvance)
+
+    if (isReversing && state.record.consistCars && state.record.consistCars.length > 0) {
+      const predictedPos =
+        advanceMeters > 0 && state.record.reversalPhase !== 'reversing_pause'
+          ? advanceGeoPosition(state.targetLat, state.targetLon, state.targetBearing, advanceMeters)
+          : { lat: state.targetLat, lon: state.targetLon }
+      if (dtSec > 0) {
+        state.currentLat = dampScalar(state.currentLat, predictedPos.lat, 5.5, dtSec)
+        state.currentLon = dampScalar(state.currentLon, predictedPos.lon, 5.5, dtSec)
+        state.currentBearing = dampAngle(state.currentBearing, state.targetBearing, 4.2, dtSec)
+      } else {
+        state.currentLat = predictedPos.lat
+        state.currentLon = predictedPos.lon
+        state.currentBearing = state.targetBearing
+      }
+
+      // Preserve exact canonical rail-locked carbody poses during crossover/cab-change pause
+      // so the 3-car consist never twists sideways off the steel rails.
+      const dLat = state.currentLat - state.targetLat
+      const dLon = state.currentLon - state.targetLon
+      const shiftActive =
+        state.record.reversalPhase !== 'reversing_pause' &&
+        Math.hypot(dLat, dLon) < 0.0005
+      const cars = state.record.consistCars.map((car) => ({
+        ...car,
+        lat: shiftActive ? car.lat + dLat : car.lat,
+        lon: shiftActive ? car.lon + dLon : car.lon,
+      }))
+
+      return {
+        record: state.record,
+        lat: state.currentLat,
+        lon: state.currentLon,
+        bearing: state.currentBearing,
+        cars,
+      }
+    }
 
     if (
       track &&
@@ -377,7 +585,25 @@ export function createMetroFleetMotionEngine(options?: {
     }
   }
 
+  const setDeterministicEvaluator: MetroFleetMotionEngine['setDeterministicEvaluator'] = (
+    evaluator,
+    shapes,
+    lines,
+  ) => {
+    const sameInputs =
+      evaluator === deterministicEvaluator &&
+      shapes === registeredShapes &&
+      lines === registeredLines
+    if (sameInputs) return
+    deterministicEvaluator = evaluator
+    lastEvalMs = -Infinity
+    cachedEvalTrains = []
+    if (shapes) registerCanonicalTracks(shapes, lines)
+  }
+
   const sampleAt: MetroFleetMotionEngine['sampleAt'] = (nowMs, dtSec) => {
+    const direct = buildDeterministicSample(nowMs)
+    if (direct) return direct
     const out: InterpolatedFleetTrain[] = []
     for (const state of trainsById.values()) {
       const sampled = sampleSingle(state, nowMs, dtSec)
@@ -391,6 +617,8 @@ export function createMetroFleetMotionEngine(options?: {
     trainId,
     nowMs = Date.now(),
   ) => {
+    const direct = buildDeterministicSample(nowMs)
+    if (direct) return direct.find((t) => t.record.id === trainId)
     const state = trainsById.get(trainId)
     if (!state) return undefined
     return sampleSingle(state, nowMs, 0) ?? undefined
@@ -405,12 +633,19 @@ export function createMetroFleetMotionEngine(options?: {
   const clear = () => {
     trainsById.clear()
     shapeCache.clear()
+    canonicalTracksByShapeId.clear()
+    registeredShapes = undefined
+    registeredLines = undefined
+    deterministicEvaluator = undefined
+    lastEvalMs = -Infinity
+    cachedEvalTrains = []
     lastSnapshotMs = 0
     lastStatus = 'ok'
   }
 
   return {
     updateSnapshot,
+    setDeterministicEvaluator,
     sampleAt,
     getTrainById,
     isStale,
@@ -452,34 +687,21 @@ export function buildMetroNetworkTrackGeometries(
     if (!isLineVisible(line) || !line.isJourneyEnabled) continue
 
     const primaryDir = line.directions[0]
-    const shapeId = primaryDir?.shapeId ?? line.shapeIds[0] ?? ''
     const stationIds =
       primaryDir && primaryDir.stationIds.length >= 2 ? primaryDir.stationIds : line.stationIds
     if (stationIds.length < 2) continue
 
-    const encoded = shapeId ? shapes[shapeId] : undefined
+    const doubleTrackPair = buildLineDoubleTrackPair(line, shapes, { filletCurves: true })
     let coords: [number, number][] = []
+    let goTrackCoords: [number, number][] | undefined
+    let returnTrackCoords: [number, number][] | undefined
     let geometrySource: 'shape' | 'stations' | 'none' = 'none'
 
-    if (encoded) {
-      const decoded = decodePolyline(encoded)
-      if (decoded.length >= 2) {
-        const originLon = decoded[0]![0]
-        const originLat = decoded[0]![1]
-        const mLat = 111_320
-        const mLon = mLat * Math.cos((originLat * Math.PI) / 180)
-        const smoothedLocal = smoothMetroTrackPoints(
-          decoded.map(([lon, lat]) => ({
-            x: (lon - originLon) * mLon,
-            y: (lat - originLat) * mLat,
-          })),
-        )
-        coords =
-          smoothedLocal.length >= 2
-            ? smoothedLocal.map((p) => [originLon + p.x / mLon, originLat + p.y / mLat])
-            : decoded
-        geometrySource = 'shape'
-      }
+    if (doubleTrackPair) {
+      coords = doubleTrackPair.centerlineCoords
+      goTrackCoords = doubleTrackPair.goTrack.coords
+      returnTrackCoords = doubleTrackPair.returnTrack.coords
+      geometrySource = 'shape'
     }
 
     if (coords.length < 2) {
@@ -488,7 +710,9 @@ export function buildMetroNetworkTrackGeometries(
         .filter((s): s is MetroStation => Boolean(s))
         .map((s) => [s.lon, s.lat] as [number, number])
       if (fallbackCoords.length >= 2) {
-        coords = fallbackCoords
+        coords = cleanMetroGeoCenterline(fallbackCoords, { filletCurves: true })
+        goTrackCoords = offsetGeoPolyline(coords, -METRO_TRACK_HALF_SPACING_METERS)
+        returnTrackCoords = offsetGeoPolyline(coords, METRO_TRACK_HALF_SPACING_METERS).reverse()
         geometrySource = 'stations'
       }
     }
@@ -574,6 +798,15 @@ export function buildMetroNetworkTrackGeometries(
       grade,
       elevationSampler,
       corridorProfile,
+      direction: '0',
+      trackRole: 'go',
+      trackId: `${line.id}-corridor`,
+      trackOffsetMeters: 0,
+      trackSpacingMeters: METRO_DOUBLE_TRACK_SPACING_METERS,
+      centerlineCoords: coords,
+      centerlineCumDistMeters: cumDistMeters,
+      goTrackCoords,
+      returnTrackCoords,
     })
   }
 

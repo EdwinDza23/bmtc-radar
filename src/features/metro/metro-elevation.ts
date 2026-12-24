@@ -389,7 +389,8 @@ export function buildTrackElevationSampler(params: {
 
 /**
  * Samples the continuous corridor elevation at an arbitrary (lon, lat) position
- * along a track polyline.
+ * along a track polyline, returning the projected centerline distance as well so
+ * callers can query directional tangent/bearing without re-projecting.
  */
 export function sampleTrackElevationAtGeo(
   coords: readonly [number, number][],
@@ -397,8 +398,8 @@ export function sampleTrackElevationAtGeo(
   elevSampler: TrackElevationSampler | undefined,
   lon: number,
   lat: number,
-): ElevationSample | undefined {
+): (ElevationSample & { distMeters: number }) | undefined {
   if (!elevSampler || coords.length < 2) return undefined
   const proj = projectPointToTrack(coords, cumDistMeters, lon, lat)
-  return elevSampler.sampleAt(proj.distMeters)
+  return { ...elevSampler.sampleAt(proj.distMeters), distMeters: proj.distMeters }
 }

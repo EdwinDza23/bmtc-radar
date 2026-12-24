@@ -87,26 +87,22 @@ export type MetroRouteSearchResult = {
 const DEFAULT_TRANSFER_SEC = 240
 const MAX_INTERCHANGES = 4
 
+const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000
+
 export function getIstDateAndTimeSec(timestampMs = Date.now()): {
   dateStr: string
   timeSec: number
 } {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  }).formatToParts(timestampMs)
-  const map = Object.fromEntries(parts.map((part) => [part.type, part.value]))
-  const hour = Number(map.hour) % 24
-  const minute = Number(map.minute)
-  const second = Number(map.second)
+  // India Standard Time is fixed at UTC+05:30 with no daylight saving time.
+  const ist = new Date(timestampMs + IST_OFFSET_MS)
+  const year = ist.getUTCFullYear()
+  const month = String(ist.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(ist.getUTCDate()).padStart(2, '0')
+  const hour = ist.getUTCHours()
+  const minute = ist.getUTCMinutes()
+  const second = ist.getUTCSeconds()
   return {
-    dateStr: `${map.year}${map.month}${map.day}`,
+    dateStr: `${year}${month}${day}`,
     timeSec: hour * 3600 + minute * 60 + second,
   }
 }

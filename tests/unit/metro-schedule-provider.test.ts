@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, it } from 'node:test'
-import { decodePolyline } from '../../src/core/polyline.ts'
+import { buildLineDoubleTrackPair } from '../../src/features/metro/metro-track-geometry.ts'
 import { geoDistanceMeters } from '../../src/core/tracking.ts'
 import {
   createMetroLiveFleet,
@@ -180,10 +180,12 @@ describe('createMetroScheduleProvider', () => {
     assert.equal(new Set(latePink.trains.map((t) => t.id)).size, latePink.trains.length)
   })
 
-  it('uses trapezoidal interpolation along decoded shape geometry and preserves direction/bearing', () => {
+  it('uses trapezoidal interpolation along directional track geometry and preserves direction/bearing', () => {
     const trip = realSchedules.trips.find((t) => t.lineId === 'purple' && t.serviceId === 'MF')!
     const pattern = realSchedules.patterns.find((p) => p.id === trip.patternId)!
-    const coords = decodePolyline(realShapes[pattern.shapeId]!)
+    const line = realNetwork.lines.find((l) => l.id === trip.lineId)!
+    const pair = buildLineDoubleTrackPair(line, realShapes, { filletCurves: true })!
+    const coords = pattern.direction === '1' ? pair.returnTrack.coords : pair.goTrack.coords
     const cumDist = buildCumulativeDistances(coords)
 
     const dep0 = trip.times[0]![1]!
@@ -196,9 +198,14 @@ describe('createMetroScheduleProvider', () => {
     const train = res.trains.find((t) => t.id === trip.id)
     assert.ok(train, `Expected trip ${trip.id} to be active at ${midHopSec}s`)
 
-    // Verify distance to actual track polyline is near 0 m
+    // Verify distance to assigned directional track is near 0 m and offset ~2.1 m from centerline
     const snapErr = distanceToPolylineMeters(train!.lat, train!.lon, coords)
-    assert.ok(snapErr < 2, `Expected train on track polyline (<2m), got ${snapErr.toFixed(2)}m`)
+    assert.ok(snapErr < 0.5, `Expected train on directional track (<0.5m), got ${snapErr.toFixed(2)}m`)
+    const centerErr = distanceToPolylineMeters(train!.lat, train!.lon, pair.centerlineCoords)
+    assert.ok(
+      centerErr >= 1.8 && centerErr <= 2.4,
+      `Expected train ~2.1m from centerline on left-hand track, got ${centerErr.toFixed(2)}m`,
+    )
 
     // Verify trapezoidal interpolation matches interpolateSegmentMotion directly
     const st1 = realNetwork.stations.find((s) => s.id === pattern.stationIds[1]!)!

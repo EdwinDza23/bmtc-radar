@@ -41,6 +41,25 @@ export type RoadDeckSpec = {
   pillarSpacingMeters?: number
 }
 
+export type MetroTerminalInfraSpec = {
+  /** Station ID of the terminal station. */
+  stationId: string
+  /** Optional explicit layout classification when surveyed infrastructure data exists. */
+  layoutType?: 'scissors_crossover_tail' | 'explicit_crossover'
+  /** Tail / reversing pocket length in meters beyond the terminal station platform. */
+  tailLengthMeters?: number
+  /** Crossover S-curve transition length in meters between GO and RETURN tracks. */
+  crossoverLengthMeters?: number
+  /** Terminal platform arrival dwell duration in seconds. */
+  platformDwellSec?: number
+  /** Reversing pocket cab-changeover pause duration in seconds. */
+  reversingPauseSec?: number
+  /** Optional explicit crossover polyline [lon, lat] coordinates for GO -> RETURN. */
+  goToReturnCrossoverCoords?: [number, number][]
+  /** Optional explicit crossover polyline [lon, lat] coordinates for RETURN -> GO. */
+  returnToGoCrossoverCoords?: [number, number][]
+}
+
 export type MetroCorridorProfile = {
   lineId: string
   defaultMetroZ: number
@@ -50,6 +69,8 @@ export type MetroCorridorProfile = {
   anchors: ElevationAnchor[]
   /** Additional ground arterials or independent flyover ramps at major junctions. */
   roadDecks?: RoadDeckSpec[]
+  /** Optional terminal crossover / turnaround infrastructure specifications. */
+  terminals?: MetroTerminalInfraSpec[]
 }
 
 export type MetroInfrastructureSnapshot = {

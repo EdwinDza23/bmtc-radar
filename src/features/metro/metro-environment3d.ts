@@ -3,6 +3,7 @@ import { MercatorCoordinate, type Map as MapInstance } from 'maplibre-gl'
 import type { ThreeResourceTracker } from '../../core/ride3d-utils.ts'
 import type { RideLightingMode } from '../../core/tracking.ts'
 import type { MetroLegTrackGeometry } from './metro-tracking.ts'
+import { smoothMetroCenterlinePoints } from './metro-track-geometry.ts'
 
 export type LocalPoint = { x: number; y: number }
 
@@ -42,93 +43,11 @@ export function buildLocalCumDist(points: readonly LocalPoint[]): number[] {
 }
 
 /**
- * Cleans out-and-back GTFS station pin spurs and rounds sharp polyline bends
- * strictly in local 3D rendering space without altering underlying GTFS files.
+ * Cleans out-and-back GTFS station pin spurs and Z-shaped jogs, and rounds sharp
+ * polyline bends strictly in rendering space without altering underlying GTFS files.
  */
 export function smoothMetroTrackPoints(rawPoints: readonly LocalPoint[]): LocalPoint[] {
-  if (rawPoints.length < 3) return rawPoints.map((p) => ({ x: p.x, y: p.y }))
-
-  // Pass 1: Collapse short out-and-back station pin spurs (e.g. 5–15m lateral jogs & 180° reversals)
-  const cleaned: LocalPoint[] = [rawPoints[0]!]
-  for (let i = 1; i < rawPoints.length - 1; i++) {
-    const prev = cleaned[cleaned.length - 1]!
-    const curr = rawPoints[i]!
-    const next = rawPoints[i + 1]!
-    const d1 = Math.hypot(curr.x - prev.x, curr.y - prev.y)
-    const d2 = Math.hypot(next.x - curr.x, next.y - curr.y)
-    const span = Math.hypot(next.x - prev.x, next.y - prev.y)
-
-    if (d1 < 0.25) continue
-
-    // Exact or near-exact hairpin return (e.g. Rajajinagar, Hopefarm, Baiyappanahalli)
-    if (span < 6.5 && d1 < 22 && d2 < 22) {
-      continue
-    }
-
-    if (Math.min(d1, d2) < 24) {
-      const ux1 = (curr.x - prev.x) / d1
-      const uy1 = (curr.y - prev.y) / d1
-      const ux2 = (next.x - curr.x) / (d2 || 1)
-      const uy2 = (next.y - curr.y) / (d2 || 1)
-      const dot = ux1 * ux2 + uy1 * uy2
-      // Sharp reversal within short spur distance (handles both symmetric and 1-sided GTFS station spurs)
-      if ((d1 < 22 && d2 < 22 && dot < -0.42) || dot < -0.65) continue
-    }
-
-    cleaned.push({ x: curr.x, y: curr.y })
-  }
-  const lastRaw = rawPoints[rawPoints.length - 1]!
-  if (Math.hypot(lastRaw.x - cleaned[cleaned.length - 1]!.x, lastRaw.y - cleaned[cleaned.length - 1]!.y) > 0.2) {
-    cleaned.push({ x: lastRaw.x, y: lastRaw.y })
-  }
-
-  if (cleaned.length < 3) return cleaned
-
-  // Pass 2: Corner-fillet sharp bends (e.g. Yeshwanthpur curve) so track, viaduct, and platforms curve smoothly
-  const smoothed: LocalPoint[] = [cleaned[0]!]
-  for (let i = 1; i < cleaned.length - 1; i++) {
-    const a = cleaned[i - 1]!
-    const b = cleaned[i]!
-    const c = cleaned[i + 1]!
-    const len1 = Math.hypot(b.x - a.x, b.y - a.y)
-    const len2 = Math.hypot(c.x - b.x, c.y - b.y)
-    if (len1 < 0.5 || len2 < 0.5) {
-      smoothed.push(b)
-      continue
-    }
-    const ux1 = (b.x - a.x) / len1
-    const uy1 = (b.y - a.y) / len1
-    const ux2 = (c.x - b.x) / len2
-    const uy2 = (c.y - b.y) / len2
-    const dot = Math.max(-1, Math.min(1, ux1 * ux2 + uy1 * uy2))
-
-    if (dot > 0.985) {
-      // Nearly straight (< 10 deg)
-      smoothed.push(b)
-      continue
-    }
-
-    const filletLimit = dot < 0.75 ? 42 : 26
-    const fillet = Math.min(filletLimit, len1 * 0.42, len2 * 0.42)
-    if (fillet < 2.2) {
-      smoothed.push(b)
-      continue
-    }
-
-    const pIn: LocalPoint = { x: b.x - ux1 * fillet, y: b.y - uy1 * fillet }
-    const pOut: LocalPoint = { x: b.x + ux2 * fillet, y: b.y + uy2 * fillet }
-    const subSteps = dot < 0.6 ? 6 : 4
-    for (let s = 0; s <= subSteps; s++) {
-      const t = s / subSteps
-      const mt = 1 - t
-      smoothed.push({
-        x: mt * mt * pIn.x + 2 * mt * t * b.x + t * t * pOut.x,
-        y: mt * mt * pIn.y + 2 * mt * t * b.y + t * t * pOut.y,
-      })
-    }
-  }
-  smoothed.push(cleaned[cleaned.length - 1]!)
-  return smoothed
+  return smoothMetroCenterlinePoints(rawPoints)
 }
 
 export function buildTrackFrameSampler(points: LocalPoint[]): TrackFrameSampler {
@@ -158,8 +77,8 @@ export function buildTrackFrameSampler(points: LocalPoint[]): TrackFrameSampler 
   const sampleAt = (distMeters: number): TrackFrameSample => {
     const clamped = Math.max(0, Math.min(totalLength, distMeters))
     const p = interpPos(clamped)
-    const back = interpPos(Math.max(0, clamped - 4.5))
-    const ahead = interpPos(Math.min(totalLength, clamped + 4.5))
+    const back = interpPos(Math.max(0, clamped - 8.0))
+    const ahead = interpPos(Math.min(totalLength, clamped + 8.0))
     let dx = ahead.x - back.x
     let dy = ahead.y - back.y
     const len = Math.hypot(dx, dy) || 1
@@ -384,6 +303,8 @@ const CELL_DEG = 0.0019 // ~205m cell grid at Bengaluru latitude
 const CORRIDOR_GRID_M = 48
 const MAX_VISIBLE_RADIUS_M = 740
 const EVICT_RADIUS_M = 1180
+const COMPACT_MAX_VISIBLE_RADIUS_M = 520
+const COMPACT_EVICT_RADIUS_M = 860
 
 const RESIDENTIAL_PALETTE = [
   0xede5d8, // warm off-white plaster
@@ -547,8 +468,16 @@ function createFacadeMaterial(isDark: boolean): {
   return { material, uniforms }
 }
 
+export function createAvenueTreeCanopyGeometry(): THREE.BufferGeometry {
+  // Lean 2-tier low-poly canopy (40 tris vs 108 tris for park trees) for roadside avenues
+  const g1 = new THREE.DodecahedronGeometry(2.55, 0)
+  g1.scale(1.18, 1.12, 0.72)
+  g1.translate(0, 0, 4.35)
+  return g1
+}
+
 export function createTreeCanopyGeometry(): THREE.BufferGeometry {
-  // Multi-tiered low-poly Bengaluru rain tree / neem canopy (84 triangles)
+  // Multi-tiered low-poly Bengaluru rain tree / neem canopy
   const g1 = new THREE.DodecahedronGeometry(2.6, 0)
   g1.scale(1.18, 1.12, 0.68)
   g1.translate(0, 0, 4.4)
@@ -673,7 +602,7 @@ export function createMetroUrbanEnvironment(params: {
   const gridKey = (gx: number, gy: number) => gx * 65536 + gy
 
   for (const track of tracks) {
-    const minClear = track.elevationSampler?.hasDoubleDecker ? 20.5 : 17
+    const minClear = track.elevationSampler?.hasDoubleDecker ? 21.5 : 19.0
     const indexCorridorPoints = (pts: readonly LocalPoint[], padMeters: number) => {
       for (let i = 0; i < pts.length - 1; i++) {
         const a = pts[i]!
@@ -705,7 +634,8 @@ export function createMetroUrbanEnvironment(params: {
       }
     }
 
-    const rawPts = smoothMetroTrackPoints(track.coords.map(([lon, lat]) => toCityXY(lon, lat)))
+    const corridorGeo = track.centerlineCoords ?? track.coords
+    const rawPts = smoothMetroTrackPoints(corridorGeo.map(([lon, lat]) => toCityXY(lon, lat)))
     if (rawPts.length >= 2) {
       const pStart = rawPts[0]!
       const pNext = rawPts[1]!
@@ -1567,7 +1497,8 @@ export function createMetroUrbanEnvironment(params: {
           return da - db
         })
         let built = 0
-        while (pendingBuckets.length > 0 && built < 10) {
+        const cellBudget = compact ? 3 : 6
+        while (pendingBuckets.length > 0 && built < cellBudget) {
           const next = pendingBuckets.shift()!
           const existing = activeCells.get(next.key)
           const chunk = buildCell(next)
@@ -1590,8 +1521,10 @@ export function createMetroUrbanEnvironment(params: {
       }
 
       const leadCity = toCityXY(leadLon, leadLat)
-      const maxVisSq = MAX_VISIBLE_RADIUS_M * MAX_VISIBLE_RADIUS_M
-      const evictSq = EVICT_RADIUS_M * EVICT_RADIUS_M
+      const visRadius = compact ? COMPACT_MAX_VISIBLE_RADIUS_M : MAX_VISIBLE_RADIUS_M
+      const evictRadius = compact ? COMPACT_EVICT_RADIUS_M : EVICT_RADIUS_M
+      const maxVisSq = visRadius * visRadius
+      const evictSq = evictRadius * evictRadius
 
       for (const [key, cell] of activeCells) {
         const dx = cell.centerX - leadCity.x
@@ -1600,6 +1533,9 @@ export function createMetroUrbanEnvironment(params: {
         if (distSq > evictSq) {
           envGroup.remove(cell.group)
           for (const g of cell.geometries) g.dispose()
+          cell.group.traverse((obj) => {
+            if (obj instanceof THREE.InstancedMesh) obj.dispose()
+          })
           for (const dk of cell.dedupKeys) seenBuildings.delete(dk)
           for (const tk of cell.treeKeys) seenTrees.delete(tk)
           for (const rk of cell.roadKeys) seenRoads.delete(rk)
@@ -1624,6 +1560,9 @@ export function createMetroUrbanEnvironment(params: {
       }
       for (const cell of activeCells.values()) {
         for (const g of cell.geometries) g.dispose()
+        cell.group.traverse((obj) => {
+          if (obj instanceof THREE.InstancedMesh) obj.dispose()
+        })
       }
       activeCells.clear()
       pendingBuckets = []

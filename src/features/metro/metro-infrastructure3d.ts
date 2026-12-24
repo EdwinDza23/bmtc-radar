@@ -2,12 +2,13 @@ import * as THREE from 'three'
 import type { ThreeResourceTracker } from '../../core/ride3d-utils.ts'
 import type { RideLightingMode } from '../../core/tracking.ts'
 import {
-  createTreeCanopyGeometry,
+  createAvenueTreeCanopyGeometry,
   createTreeTrunkGeometry,
   type TrackFrameSample,
   type TrackFrameSampler,
 } from './metro-environment3d.ts'
 import type { ElevationSample, TrackElevationSampler } from './metro-elevation.ts'
+import { METRO_DOUBLE_TRACK_DECK_HALF_WIDTH_METERS } from './metro-track-geometry.ts'
 
 export type InfrastructureMaterials = {
   roadGround: THREE.MeshStandardMaterial
@@ -145,10 +146,8 @@ export function createInfrastructureMaterials(
   applyLighting: (mode: RideLightingMode) => void
 } {
   const isDark = initialMode === 'night'
-  const groundTex = tracker.trackTex(
-    createRoadSurfaceTexture({ lanesPerSide: 2, isDark: false, hasCenterMedianMark: true }),
-  )
-  const flyoverTex = tracker.trackTex(
+  // Share one 256×256 road texture between ground arterial and elevated flyover materials
+  const roadTex = tracker.trackTex(
     createRoadSurfaceTexture({ lanesPerSide: 2, isDark: false, hasCenterMedianMark: true }),
   )
   const concreteTex = tracker.trackTex(createConcreteSurfaceTexture())
@@ -156,7 +155,7 @@ export function createInfrastructureMaterials(
   const materials: InfrastructureMaterials = {
     roadGround: tracker.trackMat(
       new THREE.MeshStandardMaterial({
-        map: groundTex,
+        map: roadTex,
         color: isDark ? 0x62707d : 0xd5dbe0,
         roughness: 0.92,
         metalness: 0.04,
@@ -166,7 +165,7 @@ export function createInfrastructureMaterials(
     ),
     roadFlyover: tracker.trackMat(
       new THREE.MeshStandardMaterial({
-        map: flyoverTex,
+        map: roadTex,
         color: isDark ? 0x707e8c : 0xe4e8ec,
         roughness: 0.88,
         metalness: 0.05,
@@ -335,8 +334,8 @@ export function createInfrastructureMaterials(
 }
 
 /**
- * Samples a track polyline at regular intervals plus all elevation transition points
- * so variable-Z viaducts, ramps, and road decks stay smooth on both curves and grades.
+ * Samples a track polyline adaptively — keeping dense spacing on curves, ramps, and
+ * elevation knots while coalescing collinear constant-grade points to reduce vertex memory.
  */
 export function sampleInfrastructureFrames(
   sampler: TrackFrameSampler,
@@ -354,10 +353,51 @@ export function sampleInfrastructureFrames(
     }
   }
   const sorted = [...distSet].sort((a, b) => a - b)
-  return sorted.map((d) => ({
+  const raw = sorted.map((d) => ({
     frame: sampler.sampleAt(d),
     elev: elevSampler.sampleAt(d),
   }))
+  if (raw.length <= 2) return raw
+
+  // Adaptive simplification: merge collinear constant-grade samples up to 4× stepMeters
+  const maxSpan = stepMeters * 4
+  const kept: typeof raw = [raw[0]!]
+  for (let i = 1; i < raw.length - 1; i++) {
+    const prev = kept[kept.length - 1]!
+    const curr = raw[i]!
+    const next = raw[i + 1]!
+    const span = next.frame.distMeters - prev.frame.distMeters
+    let dAngle = curr.frame.angle - prev.frame.angle
+    while (dAngle > Math.PI) dAngle -= Math.PI * 2
+    while (dAngle < -Math.PI) dAngle += Math.PI * 2
+    let dAngleNext = next.frame.angle - curr.frame.angle
+    while (dAngleNext > Math.PI) dAngleNext -= Math.PI * 2
+    while (dAngleNext < -Math.PI) dAngleNext += Math.PI * 2
+    const dzMetro = Math.abs(curr.elev.metroZ - prev.elev.metroZ) + Math.abs(next.elev.metroZ - curr.elev.metroZ)
+    const prevFly = prev.elev.roadFlyoverZ ?? -1
+    const currFly = curr.elev.roadFlyoverZ ?? -1
+    const nextFly = next.elev.roadFlyoverZ ?? -1
+    const dzFly = Math.abs(currFly - prevFly) + Math.abs(nextFly - currFly)
+    const structChanged =
+      curr.elev.structure !== prev.elev.structure ||
+      next.elev.structure !== curr.elev.structure ||
+      (prevFly > 0) !== (currFly > 0) ||
+      (currFly > 0) !== (nextFly > 0)
+
+    if (
+      span <= maxSpan &&
+      !structChanged &&
+      Math.abs(dAngle) < 0.025 &&
+      Math.abs(dAngleNext) < 0.025 &&
+      dzMetro < 0.06 &&
+      dzFly < 0.06
+    ) {
+      continue
+    }
+    kept.push(curr)
+  }
+  kept.push(raw[raw.length - 1]!)
+  return kept
 }
 
 /**
@@ -633,13 +673,13 @@ export function createSharedPierGeometries(tracker: ThreeResourceTracker): Share
     colStd: tracker.trackGeo(createChamferedColumnGeo(1.72, 1.38)),
     colLower: tracker.trackGeo(createChamferedColumnGeo(2.3, 1.78)),
     colUpper: tracker.trackGeo(createChamferedColumnGeo(1.72, 1.36)),
-    capMetro: tracker.trackGeo(createHammerheadCapGeo(4.95, 2.0, 1.48, 0.92)),
+    capMetro: tracker.trackGeo(createHammerheadCapGeo(8.4, 2.4, 1.56, 0.96)),
     capRoadWing: tracker.trackGeo(createHammerheadCapGeo(11.6, 2.5, 1.78, 1.18)),
-    capAccentCollar: tracker.trackGeo(new THREE.BoxGeometry(5.06, 1.54, 0.24)),
+    capAccentCollar: tracker.trackGeo(new THREE.BoxGeometry(8.52, 1.62, 0.24)),
     flyoverPoleMast,
     flyoverPoleArm: tracker.trackGeo(new THREE.BoxGeometry(1.15, 0.09, 0.09)),
     flyoverPoleHead: tracker.trackGeo(new THREE.BoxGeometry(0.42, 0.22, 0.09)),
-    avenueCanopy: tracker.trackGeo(createTreeCanopyGeometry()),
+    avenueCanopy: tracker.trackGeo(createAvenueTreeCanopyGeometry()),
     avenueTrunk: tracker.trackGeo(createTreeTrunkGeometry()),
     gantryPost,
     gantryBeam: tracker.trackGeo(new THREE.BoxGeometry(1.0, 0.26, 0.28)),
@@ -732,7 +772,7 @@ export function buildCorridorInfrastructure(params: {
     }
 
     // Soft under-deck shadow band cast onto ground arterial road
-    const groundShadowHalfW = hasFlyover ? Math.max(7.2, maxRoadW * 0.44) : 2.95
+    const groundShadowHalfW = hasFlyover ? Math.max(7.2, maxRoadW * 0.44) : 4.55
     const groundShadowRibbon = buildVariableZRibbon(
       span.map((s) => ({ frame: s.frame, z: 0.044 })),
       -groundShadowHalfW,
@@ -746,7 +786,7 @@ export function buildCorridorInfrastructure(params: {
 
   // Corridor boulevard avenue trees along elevated ground arterials
   const avenueTrees: { x: number; y: number; angle: number; scale: number }[] = []
-  const treeStep = compact ? 52 : 34
+  const treeStep = compact ? 64 : 44
   for (let d = 24; d < sampler.totalLength - 24; d += treeStep) {
     if (nearAnyStation(d, 38)) continue
     const e = elevSampler.sampleAt(d)
@@ -858,11 +898,11 @@ export function buildCorridorInfrastructure(params: {
       if (topRail) group.add(new THREE.Mesh(tracker.trackGeo(topRail), materials.railBar))
     }
 
-    // Soft shadow band cast by upper 16m metro viaduct onto the 8m flyover asphalt deck
+    // Soft shadow band cast by upper 16m double-track metro viaduct onto the 8m flyover asphalt deck
     const flyoverShadowRibbon = buildVariableZRibbon(
       span.map((s) => ({ frame: s.frame, z: (s.elev.roadFlyoverZ ?? 0.08) + 0.02 })),
-      -2.6,
-      2.6,
+      -4.35,
+      4.35,
       16,
     )
     if (flyoverShadowRibbon) {
@@ -999,11 +1039,12 @@ export function buildCorridorInfrastructure(params: {
     group.add(mastInst, armInst, headInst)
   }
 
-  // 3. Second elevated level: Metro viaduct deck + box girder + parapets + safety rails
+  // 3. Second elevated level: Double-track Metro viaduct deck + box girder + parapets + safety rails
   const elevatedMetroSpans = splitSpans(samples, (s) => s.elev.metroZ > 1.2)
   for (const span of elevatedMetroSpans) {
-    const halfW =
+    const profileHalfW =
       (span.reduce((sum, s) => sum + s.elev.viaductWidthMeters, 0) / span.length) * 0.5
+    const halfW = Math.max(METRO_DOUBLE_TRACK_DECK_HALF_WIDTH_METERS, profileHalfW)
 
     const deckRibbon = buildVariableZRibbon(
       span.map((s) => ({ frame: s.frame, z: s.elev.metroZ - 0.14 })),
@@ -1016,7 +1057,7 @@ export function buildCorridorInfrastructure(params: {
     const girderGeo = buildVariableZBoxGirder(
       span.map((s) => {
         const mz = s.elev.metroZ
-        const depth = mz > 3.0 ? 1.52 : Math.max(0.22, mz * 0.5)
+        const depth = mz > 3.0 ? 1.56 : Math.max(0.22, mz * 0.5)
         return {
           frame: s.frame,
           zTop: mz - 0.15,
@@ -1024,30 +1065,34 @@ export function buildCorridorInfrastructure(params: {
         }
       }),
       halfW * 0.92,
-      Math.max(1.05, halfW * 0.48),
+      Math.max(2.05, halfW * 0.48),
     )
     if (girderGeo) group.add(new THREE.Mesh(tracker.trackGeo(girderGeo), materials.concreteGirder))
 
-    for (const side of [-1, 1]) {
-      const parapet = buildVariableZWall(
-        span.map((s) => ({ frame: s.frame, zBase: s.elev.metroZ - 0.14 })),
-        side * (halfW - 0.14),
-        0.16,
-        0.72,
-      )
-      if (parapet) group.add(new THREE.Mesh(tracker.trackGeo(parapet), materials.parapet))
+    // Viaduct outer parapets & safety rails stop cleanly at station platform ends
+    const parapetSpans = splitSpans(span, (s) => !nearAnyStation(s.frame.distMeters, 27.5))
+    for (const pSpan of parapetSpans) {
+      for (const side of [-1, 1]) {
+        const parapet = buildVariableZWall(
+          pSpan.map((s) => ({ frame: s.frame, zBase: s.elev.metroZ - 0.14 })),
+          side * (halfW - 0.14),
+          0.16,
+          0.72,
+        )
+        if (parapet) group.add(new THREE.Mesh(tracker.trackGeo(parapet), materials.parapet))
 
-      const safetyRail = buildVariableZWall(
-        span.map((s) => ({ frame: s.frame, zBase: s.elev.metroZ + 0.58 })),
-        side * (halfW - 0.14),
-        0.045,
-        0.26,
-      )
-      if (safetyRail) group.add(new THREE.Mesh(tracker.trackGeo(safetyRail), materials.railBar))
+        const safetyRail = buildVariableZWall(
+          pSpan.map((s) => ({ frame: s.frame, zBase: s.elev.metroZ + 0.58 })),
+          side * (halfW - 0.14),
+          0.045,
+          0.26,
+        )
+        if (safetyRail) group.add(new THREE.Mesh(tracker.trackGeo(safetyRail), materials.railBar))
+      }
     }
   }
 
-  // 4. Underground portal troughs (-4.5m < metroZ <= 1.2m) & at-grade shoulders
+  // 4. Underground double-track portal troughs (-4.5m < metroZ <= 1.2m) & at-grade shoulders
   const portalSpans = splitSpans(
     samples,
     (s) => s.elev.structure === 'underground' && s.elev.metroZ > -4.8 && s.elev.metroZ <= 1.2,
@@ -1057,8 +1102,8 @@ export function buildCorridorInfrastructure(params: {
     for (const side of [-1, 1]) {
       const wall = buildVariableZWall(
         span.map((item) => ({ frame: item.frame, zBase: item.elev.metroZ - 0.2 })),
-        side * 2.35,
-        0.22,
+        side * (METRO_DOUBLE_TRACK_DECK_HALF_WIDTH_METERS + 0.1),
+        0.24,
         Math.max(0.9, 1.4 - Math.min(0, minMetroZ)),
       )
       if (wall) group.add(new THREE.Mesh(tracker.trackGeo(wall), materials.concreteGirder))
@@ -1073,8 +1118,8 @@ export function buildCorridorInfrastructure(params: {
     for (const side of [-1, 1]) {
       const shoulder = buildVariableZWall(
         span.map((s) => ({ frame: s.frame, zBase: s.elev.metroZ - 0.05 })),
-        side * 1.92,
-        0.22,
+        side * 4.02,
+        0.24,
         0.24,
       )
       if (shoulder) group.add(new THREE.Mesh(tracker.trackGeo(shoulder), materials.parapet))

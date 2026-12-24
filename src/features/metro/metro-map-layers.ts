@@ -1,6 +1,12 @@
 import type { Feature, FeatureCollection, LineString, Point } from 'geojson'
 import { decodePolyline } from '../../core/polyline.ts'
 import {
+  buildLineDoubleTrackPair,
+  cleanMetroGeoCenterline,
+  METRO_TRACK_HALF_SPACING_METERS,
+  offsetGeoPolyline,
+} from './metro-track-geometry.ts'
+import {
   getLineRenderStyle,
   isLineVisible,
   isStationJourneyEnabled,
@@ -94,16 +100,47 @@ export type MetroMapHost = {
 
 const EMPTY_COLLECTION: FeatureCollection = { type: 'FeatureCollection', features: [] }
 
-function getLineCoordinatePaths(line: MetroLine, shapes: MetroShapesMap): [number, number][][] {
-  const primaryShapeId = line.directions[0]?.shapeId ?? line.shapeIds[0]
-  if (primaryShapeId && shapes[primaryShapeId]) {
-    const decoded = decodePolyline(shapes[primaryShapeId]!)
-    if (decoded.length >= 2) return [decoded]
+type DirectionalTrackPath = {
+  coords: [number, number][]
+  direction?: '0' | '1'
+  trackRole?: 'go' | 'return'
+  trackId: string
+}
+
+function getLineDirectionalTrackPaths(
+  line: MetroLine,
+  shapes: MetroShapesMap,
+): DirectionalTrackPath[] {
+  const pair = buildLineDoubleTrackPair(line, shapes, { filletCurves: true })
+  if (pair) {
+    return [
+      {
+        coords: pair.goTrack.coords,
+        direction: '0',
+        trackRole: 'go',
+        trackId: pair.goTrack.id,
+      },
+      {
+        coords: pair.returnTrack.coords,
+        direction: '1',
+        trackRole: 'return',
+        trackId: pair.returnTrack.id,
+      },
+    ]
   }
   if (Array.isArray(line.coordinates)) {
-    return line.coordinates.filter((path) => Array.isArray(path) && path.length >= 2)
+    return line.coordinates
+      .filter((path) => Array.isArray(path) && path.length >= 2)
+      .map((path, idx) => ({
+        coords: cleanMetroGeoCenterline(path, { filletCurves: false }),
+        trackId: `${line.id}-${idx}`,
+      }))
   }
   return []
+}
+
+function getLineCoordinatePaths(line: MetroLine, shapes: MetroShapesMap): [number, number][][] {
+  return getLineDirectionalTrackPaths(line, shapes).map((p) => p.coords)
 }
 
 export function buildMetroLinesGeoJson(
@@ -121,14 +158,18 @@ export function buildMetroLinesGeoJson(
     if (matchesMetroNetworkFilter(line.status, activeFilters)) {
       const renderStyle = getLineRenderStyle(line.status)
       if (renderStyle !== 'hidden') {
-        const paths = getLineCoordinatePaths(line, shapes)
+        const paths = getLineDirectionalTrackPaths(line, shapes)
         for (let idx = 0; idx < paths.length; idx++) {
+          const track = paths[idx]!
           features.push({
             type: 'Feature',
-            id: `${line.id}-${idx}`,
-            geometry: { type: 'LineString', coordinates: paths[idx]! },
+            id: track.trackId,
+            geometry: { type: 'LineString', coordinates: track.coords },
             properties: {
               lineId: line.id,
+              trackId: track.trackId,
+              ...(track.direction ? { direction: track.direction } : {}),
+              ...(track.trackRole ? { trackRole: track.trackRole } : {}),
               name: line.name,
               shortName: line.shortName,
               color: line.color,
@@ -183,15 +224,18 @@ export function buildMetroSelectedLineGeoJson(
   const line = lines.find((candidate) => candidate.id === selectedLineId)
   if (!line || !isLineVisible(line)) return { type: 'FeatureCollection', features: [] }
 
-  const paths = getLineCoordinatePaths(line, shapes)
+  const paths = getLineDirectionalTrackPaths(line, shapes)
   return {
     type: 'FeatureCollection',
-    features: paths.map((coords, idx) => ({
+    features: paths.map((track) => ({
       type: 'Feature',
-      id: `selected-${line.id}-${idx}`,
-      geometry: { type: 'LineString', coordinates: coords },
+      id: `selected-${track.trackId}`,
+      geometry: { type: 'LineString', coordinates: track.coords },
       properties: {
         lineId: line.id,
+        trackId: track.trackId,
+        ...(track.direction ? { direction: track.direction } : {}),
+        ...(track.trackRole ? { trackRole: track.trackRole } : {}),
         color: line.color,
         renderStyle: getLineRenderStyle(line.status),
       },
@@ -296,20 +340,49 @@ function sliceLegCoordinates(
   shapeId: string,
   shapes: MetroShapesMap,
   stationsById: Map<string, MetroStation>,
+  line?: MetroLine,
+  direction?: string,
 ): [number, number][] {
   const board = stationsById.get(legStationIds[0] ?? '')
   const alight = stationsById.get(legStationIds.at(-1) ?? '')
+  if (line && board && alight) {
+    const pair = buildLineDoubleTrackPair(line, shapes, { filletCurves: true })
+    if (pair) {
+      const fullCenter = pair.centerlineCoords
+      const startIdx = nearestCoordIndex(fullCenter, [board.lon, board.lat])
+      const endIdx = nearestCoordIndex(fullCenter, [alight.lon, alight.lat])
+      const lo = Math.min(startIdx, endIdx)
+      const hi = Math.max(startIdx, endIdx)
+      if (hi > lo) {
+        if (pair.usesSharedCenterline) {
+          if (startIdx <= endIdx) {
+            return pair.goTrack.coords.slice(lo, hi + 1)
+          }
+          return [...pair.returnTrack.coords].reverse().slice(lo, hi + 1).reverse()
+        }
+        const target = direction === '1' ? pair.returnTrack.coords : pair.goTrack.coords
+        const ds = nearestCoordIndex(target, [board.lon, board.lat])
+        const de = nearestCoordIndex(target, [alight.lon, alight.lat])
+        if (ds < de) return target.slice(ds, de + 1)
+        if (ds > de) return target.slice(de, ds + 1).reverse()
+      }
+    }
+  }
   const encoded = shapeId ? shapes[shapeId] : undefined
   if (encoded && board && alight) {
     const decoded = decodePolyline(encoded)
     if (decoded.length >= 2) {
       const startIdx = nearestCoordIndex(decoded, [board.lon, board.lat])
       const endIdx = nearestCoordIndex(decoded, [alight.lon, alight.lat])
+      let sliced: [number, number][] = []
       if (startIdx < endIdx) {
-        return decoded.slice(startIdx, endIdx + 1)
+        sliced = decoded.slice(startIdx, endIdx + 1)
+      } else if (startIdx > endIdx) {
+        sliced = decoded.slice(endIdx, startIdx + 1).reverse()
       }
-      if (startIdx > endIdx) {
-        return decoded.slice(endIdx, startIdx + 1).reverse()
+      if (sliced.length >= 2) {
+        const cleaned = cleanMetroGeoCenterline(sliced, { filletCurves: true })
+        return offsetGeoPolyline(cleaned, -METRO_TRACK_HALF_SPACING_METERS)
       }
     }
   }
@@ -339,9 +412,16 @@ export function buildMetroJourneyGeoJson(
   const routeFeatures: Feature<LineString>[] = []
   for (let i = 0; i < journey.legs.length; i++) {
     const leg = journey.legs[i]!
-    const coords = sliceLegCoordinates(leg.stationIds, leg.shapeId, shapes, stationsById)
-    if (coords.length < 2) continue
     const line = linesById.get(leg.lineId)
+    const coords = sliceLegCoordinates(
+      leg.stationIds,
+      leg.shapeId,
+      shapes,
+      stationsById,
+      line,
+      leg.direction,
+    )
+    if (coords.length < 2) continue
     routeFeatures.push({
       type: 'Feature',
       id: `journey-leg-${i}-${leg.lineId}`,
@@ -349,6 +429,8 @@ export function buildMetroJourneyGeoJson(
       properties: {
         legIndex: i,
         lineId: leg.lineId,
+        direction: leg.direction,
+        trackRole: leg.direction === '1' ? 'return' : 'go',
         lineName: line?.name ?? leg.lineId,
         color: line?.color ?? '#168567',
       },
@@ -435,7 +517,9 @@ export function buildMetroFleetGeoJson(
       // Always enforce Scheduled / Estimated label for non-live simulated trains.
       const sourceLabel = train.isLiveSource ? 'Live' : 'Scheduled / Estimated'
       const label = isSelected
-        ? `${shortName} → ${train.headsign || nextStationName || 'In service'}`
+        ? train.isReversing
+          ? `${shortName} ⇄ Turnaround${train.headsign ? ` → ${train.headsign}` : ''}`
+          : `${shortName} → ${train.headsign || nextStationName || 'In service'}`
         : shortName
 
       return {
@@ -454,6 +538,11 @@ export function buildMetroFleetGeoJson(
           color: line?.color ?? '#168567',
           textColor: line?.textColor ?? '#ffffff',
           direction: train.direction,
+          trackRole: train.trackRole ?? (train.direction === '1' ? 'return' : 'go'),
+          isReversing: Boolean(train.isReversing),
+          reversalPhase: train.reversalPhase ?? '',
+          reversalTerminalId: train.reversalTerminalId ?? '',
+          cycleIndex: train.cycleIndex ?? 0,
           headsign: train.headsign,
           bearing: Number.isFinite(train.bearing) ? train.bearing : 0,
           speedKmh: train.speedKmh,
@@ -562,8 +651,8 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': casingColor,
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 5.5, 14, 8, 17, 10],
-        'line-opacity': ['case', ['get', 'dimmed'], 0.35, 0.85],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 4.6, 14, 5.2, 16, 4.8, 18, 4.6, 20, 6.2],
+        'line-opacity': ['case', ['get', 'dimmed'], 0.35, 0.88],
       },
     },
     {
@@ -626,7 +715,8 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.4, 14, 5, 17, 6.5],
+        // Thin cleanly at high zoom so real-world 4.2m GO/RETURN parallel tracks remain visually distinct
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.8, 14, 3.0, 16, 2.5, 18, 2.6, 20, 4.0],
         'line-opacity': ['case', ['get', 'dimmed'], 0.32, 0.96],
       },
     },

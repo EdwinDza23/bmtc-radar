@@ -666,6 +666,7 @@ export type BuiltMetroConsist = {
   setStripeMaterial: (stripeMat: THREE.MeshStandardMaterial) => void
   setSelected: (selected: boolean) => void
   setHeadlightsVisible: (beamVisible: boolean, groundVisible: boolean, haloVisible: boolean) => void
+  setLod: (level: 0 | 1) => void
   setVisible: (visible: boolean) => void
 }
 
@@ -746,6 +747,10 @@ export function createMetroConsistFactory(
   const leadGeo = tracker.trackGeo(buildLeadCarGeometry())
   const middleGeo = tracker.trackGeo(buildMiddleCarGeometry())
   const tailGeo = tracker.trackGeo(buildTailCarGeometry())
+  const lodBodyGeo = tracker.trackGeo(new THREE.BoxGeometry(2.86, 15.8, 3.12))
+  lodBodyGeo.translate(0, 0, 2.28)
+  const lodStripeGeo = tracker.trackGeo(new THREE.BoxGeometry(2.92, 15.85, 0.42))
+  lodStripeGeo.translate(0, 0, 1.46)
   const shadowGeo = tracker.trackGeo(new THREE.PlaneGeometry(4.1, 17.4))
   const beamGeo = tracker.trackGeo(new THREE.ConeGeometry(4.4, 24, 14, 1, true))
   const groundBeamGeo = tracker.trackGeo(new THREE.PlaneGeometry(11.5, 34))
@@ -775,6 +780,9 @@ export function createMetroConsistFactory(
     )
     const carGroups: THREE.Group[] = []
     const bodyMeshes: THREE.Mesh[] = []
+    const lodGroups: THREE.Group[] = []
+    const lodStripeMeshes: THREE.Mesh[] = []
+    const shadowMeshes: THREE.Mesh[] = []
 
     let headlightBeam!: THREE.Mesh
     let groundBeam!: THREE.Mesh
@@ -787,10 +795,21 @@ export function createMetroConsistFactory(
       shadow.position.set(0, 0, 0.03)
       shadow.renderOrder = 1
       group.add(shadow)
+      shadowMeshes.push(shadow)
 
       const bodyMesh = new THREE.Mesh(templates[i]!, materialArray)
       group.add(bodyMesh)
       bodyMeshes.push(bodyMesh)
+
+      // Distant LOD 1 shell (2 draw calls / 24 tris per car instead of 10 groups / ~3,200 tris)
+      const lodGroup = new THREE.Group()
+      lodGroup.visible = false
+      const lodBody = new THREE.Mesh(lodBodyGeo, mats.body)
+      const lodStripe = new THREE.Mesh(lodStripeGeo, initialStripe)
+      lodGroup.add(lodBody, lodStripe)
+      group.add(lodGroup)
+      lodGroups.push(lodGroup)
+      lodStripeMeshes.push(lodStripe)
 
       if (i === 0) {
         groundBeam = new THREE.Mesh(groundBeamGeo, mats.groundBeam)
@@ -856,6 +875,24 @@ export function createMetroConsistFactory(
       if (nextStripe === currentStripe) return
       currentStripe = nextStripe
       materialArray[stripeSlotIndex] = nextStripe
+      for (const sm of lodStripeMeshes) sm.material = nextStripe
+    }
+
+    let currentLod: 0 | 1 = 0
+    const setLod = (level: 0 | 1) => {
+      if (level === currentLod) return
+      currentLod = level
+      const showHigh = level === 0
+      for (let i = 0; i < bodyMeshes.length; i++) {
+        bodyMeshes[i]!.visible = showHigh
+        shadowMeshes[i]!.visible = showHigh
+        lodGroups[i]!.visible = !showHigh
+      }
+      if (!showHigh) {
+        headlightBeam.visible = false
+        groundBeam.visible = false
+        for (const halo of haloPlanes) halo.visible = false
+      }
     }
 
     const setSelected = (selected: boolean) => {
@@ -867,9 +904,10 @@ export function createMetroConsistFactory(
       groundVisible: boolean,
       haloVisible: boolean,
     ) => {
-      headlightBeam.visible = beamVisible
-      groundBeam.visible = groundVisible
-      for (const halo of haloPlanes) halo.visible = haloVisible
+      const high = currentLod === 0
+      headlightBeam.visible = high && beamVisible
+      groundBeam.visible = high && groundVisible
+      for (const halo of haloPlanes) halo.visible = high && haloVisible
     }
 
     const setVisible = (visible: boolean) => {
@@ -886,6 +924,7 @@ export function createMetroConsistFactory(
       setStripeMaterial,
       setSelected,
       setHeadlightsVisible,
+      setLod,
       setVisible,
     }
   }

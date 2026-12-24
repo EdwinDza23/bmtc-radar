@@ -131,7 +131,30 @@ export function MetroFleetTrainCard({
   const currentStation = train.currentStationId
     ? stationsById.get(train.currentStationId)
     : undefined
-  const statusLabel = train.status === 'AT_STATION' ? 'At station' : 'In progress'
+  const reversalStatusLabel = (() => {
+    switch (train.reversalPhase) {
+      case 'platform_dwell':
+        return 'Terminal dwell'
+      case 'crossover_out':
+        return 'Crossover to reverse'
+      case 'reversing_pause':
+        return 'Changing direction'
+      case 'crossover_in':
+        return 'Entering return track'
+      case 'return_dwell':
+        return 'Boarding (Return)'
+      default:
+        return undefined
+    }
+  })()
+  const statusLabel =
+    reversalStatusLabel ?? (train.status === 'AT_STATION' ? 'At station' : 'In progress')
+  const directionLabel =
+    train.trackRole === 'crossover'
+      ? 'Turnaround crossover'
+      : train.direction === '1'
+        ? 'RETURN · Direction 1'
+        : 'GO · Direction 0'
   const distanceLabel =
     train.nextStopDistanceMeters === undefined
       ? '—'
@@ -157,6 +180,9 @@ export function MetroFleetTrainCard({
         <div className="metro-fleet-card-title">
           <div className="metro-fleet-card-badges">
             <span className="metro-tracking-pill is-estimated">Scheduled / Estimated</span>
+            {train.isReversing && (
+              <span className="metro-tracking-pill is-scheduled">Reversing</span>
+            )}
             {stale && (
               <span className="metro-fleet-stale-pill">
                 <AlertTriangle size={11} aria-hidden="true" /> Updating…
@@ -165,7 +191,10 @@ export function MetroFleetTrainCard({
           </div>
           <strong>{line?.name ?? train.lineId}</strong>
           <small>
-            To {train.headsign || nextStation?.name || 'terminus'} · Direction {train.direction}
+            To {train.headsign || nextStation?.name || 'terminus'} · {directionLabel}
+            {train.cycleIndex !== undefined && train.cycleIndex > 0
+              ? ` · Cycle ${train.cycleIndex + 1}`
+              : ''}
           </small>
         </div>
         <button

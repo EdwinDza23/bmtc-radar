@@ -6,8 +6,24 @@ export type MetroFeedSourceLabel = 'Live' | 'Scheduled / Estimated'
 
 export type MetroTrainStatus = Exclude<TrackingStatus, 'UPCOMING' | 'COMPLETED'>
 
+export type MetroTrainTrackRole = 'go' | 'return' | 'crossover'
+
+export type MetroTrainReversalPhase =
+  | 'platform_dwell'
+  | 'crossover_out'
+  | 'reversing_pause'
+  | 'crossover_in'
+  | 'return_dwell'
+
+export type MetroTrainConsistCarPose = {
+  lat: number
+  lon: number
+  bearing: number
+  lineId: string
+}
+
 export type MetroLiveTrainRecord = {
-  /** Stable identifier across updates (e.g. trip ID or `${trip.id}@${departureSec}`). */
+  /** Stable identifier across updates (e.g. trip ID or cyclic trainset ID). */
   id: string
   tripId: string
   patternId: string
@@ -26,9 +42,25 @@ export type MetroLiveTrainRecord = {
   previousStationId?: string
   nextStationId?: string
   nextStopDistanceMeters?: number
+  /** Exact cumulative distance along this record's canonical directional track polyline (m). */
+  trackDistMeters?: number
   progressPercentage: number
   tripStartSec: number
   tripEndSec: number
+  /** Active directional track assignment or crossover during terminal reversal. */
+  trackRole?: MetroTrainTrackRole
+  /** True while the train is executing a terminal dwell, crossover, or cab-changeover sequence. */
+  isReversing?: boolean
+  /** Current phase of the terminal turnaround sequence when `isReversing` is true. */
+  reversalPhase?: MetroTrainReversalPhase
+  /** Terminal station ID where the train is currently reversing. */
+  reversalTerminalId?: string
+  /** Normalized progress [0..1] across the complete terminal turnaround sequence. */
+  reversalProgress?: number
+  /** Completed GO -> RETURN -> GO cycle count (0 on initial cycle). */
+  cycleIndex?: number
+  /** Optional explicit 3-car consist poses computed from canonical crossover/tail geometry. */
+  consistCars?: MetroTrainConsistCarPose[]
   /** Timestamp (epoch ms) at which this train position was evaluated or observed. */
   observedAtMs: number
   /** True only when sourced from an authorized live telemetry provider. */
