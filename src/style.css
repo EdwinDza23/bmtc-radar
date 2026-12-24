@@ -2375,6 +2375,24 @@ a:focus-visible {
 .map-status strong {
   color: #2f6a52;
 }
+.map-status strong,
+.map-status .status-detail {
+  animation: status-detail-in 340ms ease;
+}
+@keyframes status-detail-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .map-status strong,
+  .map-status .status-detail {
+    animation: none;
+  }
+}
 .status-pip.live {
   box-shadow: 0 0 0 3px rgba(40, 161, 116, 0.2);
 }
@@ -2439,6 +2457,7 @@ a:focus-visible {
 .app-shell.is-riding .map-top-controls,
 .app-shell.is-riding .service-filter,
 .app-shell.is-riding .metro-network-filters,
+.app-shell.is-riding .metro-filter-shell,
 .app-shell.is-riding .map-status,
 .app-shell.is-riding .map-time-trigger,
 .app-shell.is-riding .map-control-rail {
@@ -4868,6 +4887,12 @@ a:focus-visible {
   height: 100%;
   border-radius: 999px;
   transition: width 350ms ease;
+}
+@media (min-width: 641px) {
+  .metro-fleet-card {
+    right: 78px;
+    bottom: 74px;
+  }
 }
 @media (max-width: 640px) {
   .metro-fleet-card {

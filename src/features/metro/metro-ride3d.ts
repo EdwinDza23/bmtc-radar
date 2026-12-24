@@ -727,7 +727,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         const concourseGeo = buildCurvedBandGeometry(
           samples,
           -2.35,
-          6.55 * st.side > 0 ? 6.55 : -6.55,
+          6.55,
           baseZ - 0.36,
           baseZ,
           st.side,

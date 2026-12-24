@@ -126,6 +126,27 @@ const BMTC_LAYER_IDS = [
   'vehicle-fallback-dots',
 ] as const
 
+const METRO_2D_RIDE_HIDE_LAYERS = [
+  'metro-lines-casing',
+  'metro-lines-proposed',
+  'metro-lines-approved-planned',
+  'metro-lines-under-construction',
+  'metro-lines-suspended',
+  'metro-lines-operational',
+  'metro-selected-line-casing',
+  'metro-selected-line-core',
+  'metro-journey-casing',
+  'metro-journey-line',
+  'metro-station-selected-ring',
+  'metro-station-interchange-labels',
+  'metro-station-labels',
+  'metro-stations-circles',
+  'metro-station-interchange-halo',
+  'metro-journey-stops-halo',
+  'metro-journey-stops-circles',
+  'metro-journey-stops-labels',
+] as const
+
 const empty: FeatureCollection = { type: 'FeatureCollection', features: [] }
 
 function mapPadding(map: MapInstance, sidebarCollapsed: boolean) {
@@ -482,7 +503,8 @@ export function MapCanvas({
       }
     })
 
-    map.on('load', async () => {
+    map.on('style.load', () => {
+      if (mapRef.current !== map || loadedMapRef.current === map) return
       const isDark = mapTheme === 'dark'
       map.addSource('stops', {
         type: 'geojson',
@@ -600,58 +622,82 @@ export function MapCanvas({
         },
         paint: { 'text-color': isDark ? '#c6e5f7' : '#15506e' },
       })
-      let vehicleLayerId = 'vehicle-icons'
-      try {
-        const markerNames = ['bus-blue', 'bus-vajra', 'bus-purple', 'bus-ksrtc'] as const
-        const markers = await Promise.all(
-          markerNames.map(async (name) => [name, await loadVectorMarker(name)] as const),
-        )
-        if (mapRef.current !== map) return
-        for (const [name, image] of markers) {
-          if (!map.hasImage(name)) map.addImage(name, image, { pixelRatio: 2 })
-        }
-        map.addLayer({
-          id: vehicleLayerId,
-          type: 'symbol',
-          source: 'vehicles',
-          filter: ['!', ['has', 'point_count']],
-          layout: {
-            'icon-image': ['get', 'marker'],
-            'icon-size': [
-              'interpolate',
-              ['linear'],
-              ['zoom'],
-              9,
-              0.34,
-              12,
-              0.43,
-              15,
-              0.56,
-              18,
-              0.7,
-            ],
-            'icon-rotate': ['get', 'bearing'],
-            'icon-rotation-alignment': 'map',
-            'icon-allow-overlap': false,
-            'icon-ignore-placement': false,
-          },
+      const bindVehicleLayerEvents = (layerId: string) => {
+        map.on('click', layerId, (event) => {
+          if (modeRef.current !== 'bmtc') return
+          const vehicleId = String(event.features?.[0]?.properties?.vehicleId ?? '')
+          if (vehicleId) callbacks.current.onVehicle(vehicleId)
         })
-      } catch (error) {
-        console.error('Bus vector markers could not be loaded:', error)
-        vehicleLayerId = 'vehicle-fallback-dots'
-        map.addLayer({
-          id: vehicleLayerId,
-          type: 'circle',
-          source: 'vehicles',
-          filter: ['!', ['has', 'point_count']],
-          paint: {
-            'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 5, 13, 7, 17, 9],
-            'circle-color': '#1479c9',
-            'circle-stroke-color': '#fffdf9',
-            'circle-stroke-width': 2.5,
-          },
+        map.on('mouseenter', layerId, () => {
+          if (modeRef.current === 'bmtc') map.getCanvas().style.cursor = 'pointer'
+        })
+        map.on('mouseleave', layerId, () => {
+          if (modeRef.current === 'bmtc') map.getCanvas().style.cursor = ''
         })
       }
+
+      const markerNames = ['bus-blue', 'bus-vajra', 'bus-purple', 'bus-ksrtc'] as const
+      void Promise.all(
+        markerNames.map(async (name) => [name, await loadVectorMarker(name)] as const),
+      )
+        .then((markers) => {
+          if (mapRef.current !== map || !map.isStyleLoaded()) return
+          for (const [name, image] of markers) {
+            if (!map.hasImage(name)) map.addImage(name, image, { pixelRatio: 2 })
+          }
+          if (!map.getLayer('vehicle-icons')) {
+            map.addLayer({
+              id: 'vehicle-icons',
+              type: 'symbol',
+              source: 'vehicles',
+              filter: ['!', ['has', 'point_count']],
+              layout: {
+                'icon-image': ['get', 'marker'],
+                'icon-size': [
+                  'interpolate',
+                  ['linear'],
+                  ['zoom'],
+                  9,
+                  0.34,
+                  12,
+                  0.43,
+                  15,
+                  0.56,
+                  18,
+                  0.7,
+                ],
+                'icon-rotate': ['get', 'bearing'],
+                'icon-rotation-alignment': 'map',
+                'icon-allow-overlap': false,
+                'icon-ignore-placement': false,
+                visibility: modeRef.current === 'bmtc' ? 'visible' : 'none',
+              },
+            })
+            bindVehicleLayerEvents('vehicle-icons')
+          }
+        })
+        .catch((error) => {
+          console.error('Bus vector markers could not be loaded:', error)
+          if (mapRef.current !== map || !map.isStyleLoaded()) return
+          if (!map.getLayer('vehicle-fallback-dots')) {
+            map.addLayer({
+              id: 'vehicle-fallback-dots',
+              type: 'circle',
+              source: 'vehicles',
+              filter: ['!', ['has', 'point_count']],
+              layout: {
+                visibility: modeRef.current === 'bmtc' ? 'visible' : 'none',
+              },
+              paint: {
+                'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 5, 13, 7, 17, 9],
+                'circle-color': '#1479c9',
+                'circle-stroke-color': '#fffdf9',
+                'circle-stroke-width': 2.5,
+              },
+            })
+            bindVehicleLayerEvents('vehicle-fallback-dots')
+          }
+        })
       map.addLayer({
         id: 'user-ring',
         type: 'circle',
@@ -737,18 +783,12 @@ export function MapCanvas({
       }
       map.on('click', 'vehicle-clusters', expandVehicleCluster)
       map.on('click', 'vehicle-cluster-count', expandVehicleCluster)
-      map.on('click', vehicleLayerId, (event) => {
-        if (modeRef.current !== 'bmtc') return
-        const vehicleId = String(event.features?.[0]?.properties?.vehicleId ?? '')
-        if (vehicleId) callbacks.current.onVehicle(vehicleId)
-      })
       for (const layer of [
         'stop-clusters',
         'stop-dots',
         'stop-labels',
         'vehicle-clusters',
         'vehicle-cluster-count',
-        vehicleLayerId,
       ]) {
         map.on('mouseenter', layer, () => {
           if (modeRef.current === 'bmtc') map.getCanvas().style.cursor = 'pointer'
@@ -916,13 +956,20 @@ export function MapCanvas({
       .filter((layer): layer is { id: string; source: string; sourceLayer: string } =>
         Boolean(layer),
       )
-    const hiddenBuildingLayers: string[] = []
+    const hiddenBuildingLayers: { id: string; prevOpacity: unknown }[] = []
     const buildingSource = nativeBuildings[0]
     const before = map.getStyle().layers?.find((layer) => layer.type === 'symbol')?.id
 
     for (const layer of nativeBuildings) {
-      map.setLayoutProperty(layer.id, 'visibility', 'none')
-      hiddenBuildingLayers.push(layer.id)
+      if (mode === 'metro') {
+        // Keep CARTO building layers visible at opacity 0 so MapLibre keeps loading/retaining z15+ building tiles
+        const prevOpacity = map.getPaintProperty(layer.id, 'fill-opacity')
+        map.setPaintProperty(layer.id, 'fill-opacity', 0)
+        hiddenBuildingLayers.push({ id: layer.id, prevOpacity })
+      } else {
+        map.setLayoutProperty(layer.id, 'visibility', 'none')
+        hiddenBuildingLayers.push({ id: layer.id, prevOpacity: undefined })
+      }
     }
 
     if (!map.getLayer('ride-atmosphere-veil')) {
@@ -978,8 +1025,17 @@ export function MapCanvas({
         }
         if (map.getLayer('bmtc-ride-buildings')) map.removeLayer('bmtc-ride-buildings')
         if (map.getLayer('ride-atmosphere-veil')) map.removeLayer('ride-atmosphere-veil')
-        for (const id of hiddenBuildingLayers) {
-          if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', 'visible')
+        for (const item of hiddenBuildingLayers) {
+          if (!map.getLayer(item.id)) continue
+          if (item.prevOpacity !== undefined) {
+            try {
+              map.setPaintProperty(item.id, 'fill-opacity', item.prevOpacity as never)
+            } catch {
+              // Ignore if style disposed
+            }
+          } else {
+            map.setLayoutProperty(item.id, 'visibility', 'visible')
+          }
         }
       }
     }
@@ -1096,22 +1152,22 @@ export function MapCanvas({
             }
           : activeRideLighting === 'sunset'
             ? {
-                bg: '#cfc0ae',
-                park: '#96a684',
-                residential: '#c6b6a4',
-                water: '#7a98ae',
-                minorRoad: '#dfd1c0',
-                majorRoad: '#f0e2d0',
-                roadCase: '#9e8e80',
+                bg: '#c7b8a8',
+                park: '#889e78',
+                residential: '#bfb0a0',
+                water: '#7594aa',
+                minorRoad: '#dbd0c2',
+                majorRoad: '#efe3d4',
+                roadCase: '#8e7f72',
               }
             : {
-                bg: '#f6f3ec',
-                park: '#d7e8d0',
-                residential: '#eeebe3',
-                water: '#bad6e2',
-                minorRoad: '#ffffff',
-                majorRoad: '#fffdf8',
-                roadCase: '#d4cec2',
+                bg: '#e6e5df',
+                park: '#c3dcb7',
+                residential: '#deddd6',
+                water: '#a5cde0',
+                minorRoad: '#f6f5f1',
+                majorRoad: '#ffffff',
+                roadCase: '#b6b1a7',
               }
 
       setAndSave('background', 'background-color', palette.bg)
@@ -1182,27 +1238,7 @@ export function MapCanvas({
         }
       }
     } else if (mode === 'metro') {
-      const closeMetroHideIds = [
-        'metro-lines-casing',
-        'metro-lines-proposed',
-        'metro-lines-approved-planned',
-        'metro-lines-under-construction',
-        'metro-lines-suspended',
-        'metro-lines-operational',
-        'metro-selected-line-casing',
-        'metro-selected-line-core',
-        'metro-journey-casing',
-        'metro-journey-line',
-        'metro-station-selected-ring',
-        'metro-station-interchange-labels',
-        'metro-station-labels',
-        'metro-stations-circles',
-        'metro-station-interchange-halo',
-        'metro-journey-stops-halo',
-        'metro-journey-stops-circles',
-        'metro-journey-stops-labels',
-      ]
-      for (const id of closeMetroHideIds) {
+      for (const id of METRO_2D_RIDE_HIDE_LAYERS) {
         if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', hideClutter ? 'none' : 'visible')
       }
     }
@@ -1825,6 +1861,7 @@ export function MapCanvas({
         cabForwardMeters: cabForward,
         windowCoachOffsetMeters: windowCoachOffset,
         windowLateralMeters: windowLateral,
+        viewportWidth: map.getCanvas().clientWidth || 1280,
         viewportHeight: map.getCanvas().clientHeight || 800,
         travelDistanceMeters: travelDistance,
         isMoving,
@@ -1843,13 +1880,24 @@ export function MapCanvas({
         lastFovRef.current = nextCam.fov
       }
 
-      map.jumpTo({
-        center: nextCam.center,
-        zoom: nextCam.zoom,
-        bearing: nextCam.bearing,
-        pitch: nextCam.pitch,
-        elevation: nextCam.elevation,
-      })
+      const curCenter = map.getCenter()
+      const poseChanged =
+        Math.abs(curCenter.lng - nextCam.center[0]) > 1e-7 ||
+        Math.abs(curCenter.lat - nextCam.center[1]) > 1e-7 ||
+        Math.abs(map.getZoom() - nextCam.zoom) > 0.0004 ||
+        Math.abs(shortestAngle(map.getBearing() - nextCam.bearing)) > 0.015 ||
+        Math.abs(map.getPitch() - nextCam.pitch) > 0.015 ||
+        Math.abs(map.getCenterElevation() - nextCam.elevation) > 0.01
+
+      if (poseChanged) {
+        map.jumpTo({
+          center: nextCam.center,
+          zoom: nextCam.zoom,
+          bearing: nextCam.bearing,
+          pitch: nextCam.pitch,
+          elevation: nextCam.elevation,
+        })
+      }
     }
 
     frame = requestAnimationFrame(tick)
@@ -1896,6 +1944,11 @@ export function MapCanvas({
       hoveredStopClusterId.current = null
       setStopClusterTooltip(null)
       ensureMetroLayers(map, isDark)
+      if (isRiding && activeRideCamera !== 'map') {
+        for (const id of METRO_2D_RIDE_HIDE_LAYERS) {
+          if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', 'none')
+        }
+      }
     } else {
       setMetroStationTooltip(null)
       lastFocusedMetroLineRef.current = ''
@@ -1912,6 +1965,11 @@ export function MapCanvas({
     const map = mapRef.current
     if (!ready || !map || loadedMapRef.current !== map || mode !== 'metro' || !metro) return
     ensureMetroLayers(map, mapTheme === 'dark')
+    if (isRiding && activeRideCamera !== 'map') {
+      for (const id of METRO_2D_RIDE_HIDE_LAYERS) {
+        if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', 'none')
+      }
+    }
     const linesById = new Map(metro.lines.map((item) => [item.id, item]))
     updateMetroLayerData(map, {
       lines: buildMetroLinesGeoJson(
