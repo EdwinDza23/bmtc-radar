@@ -201,6 +201,7 @@ export function computeRideCameraTarget(params: {
   cabForwardMeters?: number
   windowCoachOffsetMeters?: number
   windowLateralMeters?: number
+  viewportWidth?: number
   viewportHeight?: number
   travelDistanceMeters?: number
   isMoving?: boolean
@@ -223,6 +224,7 @@ export function computeRideCameraTarget(params: {
     cabForwardMeters = 8.4,
     windowCoachOffsetMeters = -16.5,
     windowLateralMeters = 1.66,
+    viewportWidth,
     viewportHeight = 800,
     travelDistanceMeters = 0,
     isMoving = false,
@@ -330,15 +332,16 @@ export function computeRideCameraTarget(params: {
 
   if (camera === 'chase') {
     if (mode === 'metro') {
-      // Elevated rear three-quarter view keeping the 50m consist prominent and above the bottom HUD.
-      const chaseCenterOffset = consistMidOffsetMeters * 1.05
+      // Close, dramatic rear three-quarter view keeping the 50m consist prominent above the bottom HUD.
+      const narrowPullback = viewportWidth !== undefined && viewportWidth < 520 ? 0.38 : 0
+      const chaseCenterOffset = consistMidOffsetMeters * 0.92
       const midGeo = advanceGeoPosition(point.lat, point.lon, heading, chaseCenterOffset)
       return {
         center: [midGeo.lon, midGeo.lat],
-        zoom: 19.35,
-        bearing: shortestAngleDelta(heading + 28 + lookYaw),
-        pitch: clampNumber(65 + lookPitch, 28, 78),
-        fov: 45,
+        zoom: 19.72 - narrowPullback,
+        bearing: shortestAngleDelta(heading + 32 + lookYaw),
+        pitch: clampNumber(67 + lookPitch, 28, 78),
+        fov: 46,
         elevation: baseElevationMeters + 1.25,
       }
     }
@@ -380,11 +383,12 @@ export function computeRideCameraTarget(params: {
   // 'orbit'
   const midGeo = advanceGeoPosition(point.lat, point.lon, heading, consistMidOffsetMeters)
   if (mode === 'metro') {
+    const narrowPullback = viewportWidth !== undefined && viewportWidth < 520 ? 0.35 : 0
     return {
       center: [midGeo.lon, midGeo.lat],
-      zoom: orbitZoom !== undefined ? clampNumber(orbitZoom, 16.8, 20.5) : 19.15,
+      zoom: orbitZoom !== undefined ? clampNumber(orbitZoom, 16.8, 20.5) : 19.48 - narrowPullback,
       bearing: shortestAngleDelta(heading + orbitOffset + orbitSpinDegrees),
-      pitch: orbitPitch !== undefined ? clampNumber(orbitPitch, 24, 76) : 60,
+      pitch: orbitPitch !== undefined ? clampNumber(orbitPitch, 24, 76) : 62,
       fov: 45,
       elevation: baseElevationMeters + 1.4,
     }

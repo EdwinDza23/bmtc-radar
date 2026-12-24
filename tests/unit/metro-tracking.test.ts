@@ -498,8 +498,8 @@ describe('Metro 3D Ride camera math, consist orientation, and Three.js disposal'
       cabForwardMeters: 9.0,
       baseElevationMeters: 4.68,
     })
-    assert.equal(metroChase.zoom, 19.35)
-    assert.equal(metroChase.pitch, 65)
+    assert.equal(metroChase.zoom, 19.72)
+    assert.equal(metroChase.pitch, 67)
     assert.ok(metroFront.fov === 54 && metroFront.pitch > 80)
     assert.equal(metroOrbit.zoom, 19.4)
     assert.equal(metroOrbit.pitch, 56)

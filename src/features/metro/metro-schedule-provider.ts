@@ -483,6 +483,45 @@ export function createMetroScheduleProvider(
     return { activeIds: [...activeServiceIds], skipped }
   }
 
+  const computeServiceWindowSec = (
+    serviceDate: string,
+  ): { serviceStartSec: number; serviceEndSec: number } | undefined => {
+    const activeServiceIds = getActiveMetroServiceIds(data.network, serviceDate)
+    let start = Infinity
+    let end = -Infinity
+
+    for (const serviceId of activeServiceIds) {
+      const trips = tripsByServiceId.get(serviceId)
+      if (!trips) continue
+
+      for (const trip of trips) {
+        const stopTimes = validatedTimesByTrip.get(trip.id)
+        if (!stopTimes) continue
+
+        if (trip.frequencies && trip.frequencies.length > 0) {
+          for (const freq of trip.frequencies) {
+            if (
+              !Number.isFinite(freq.startSec) ||
+              !Number.isFinite(freq.endSec) ||
+              freq.endSec < freq.startSec
+            ) {
+              continue
+            }
+            start = Math.min(start, freq.startSec)
+            end = Math.max(end, freq.endSec + stopTimes.durationSec)
+          }
+          continue
+        }
+
+        start = Math.min(start, stopTimes.startSec)
+        end = Math.max(end, stopTimes.endSec)
+      }
+    }
+
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return undefined
+    return { serviceStartSec: start, serviceEndSec: end }
+  }
+
   const getTrainsAt = (nowMs = Date.now()): MetroTrainFeedResult => {
     const { dateStr, timeSec } = getIstDateAndTimeSec(nowMs)
     const prevDateStr = previousGtfsDate(dateStr)
@@ -524,6 +563,7 @@ export function createMetroScheduleProvider(
       evaluatedAtMs: nowMs,
       serviceDate: dateStr,
       serviceTimeSec: timeSec,
+      ...computeServiceWindowSec(dateStr),
       activeServiceIds,
       isLiveSource: false,
       quality: 'estimated',

@@ -108,7 +108,8 @@ export function smoothMetroTrackPoints(rawPoints: readonly LocalPoint[]): LocalP
       continue
     }
 
-    const fillet = Math.min(26, len1 * 0.36, len2 * 0.36)
+    const filletLimit = dot < 0.75 ? 42 : 26
+    const fillet = Math.min(filletLimit, len1 * 0.42, len2 * 0.42)
     if (fillet < 2.2) {
       smoothed.push(b)
       continue
@@ -899,7 +900,6 @@ export function createMetroUrbanEnvironment(params: {
         const gx = Math.floor(cx / CELL_DEG)
         const gy = Math.floor(cy / CELL_DEG)
         const cellKey = `${gx}:${gy}`
-        if (activeCells.has(cellKey)) continue
 
         let bucket = buildingBuckets.get(cellKey)
         if (!bucket) {
@@ -912,10 +912,15 @@ export function createMetroUrbanEnvironment(params: {
 
     const allKeys = new Set<string>([...buildingBuckets.keys(), ...parkBuckets.keys()])
     for (const cellKey of allKeys) {
-      if (activeCells.has(cellKey)) continue
-      if (pendingBuckets.some((b) => b.key === cellKey)) continue
       const b = buildingBuckets.get(cellKey)
       const p = parkBuckets.get(cellKey) ?? []
+      if ((!b || b.buildings.length === 0) && (activeCells.has(cellKey) || p.length === 0)) continue
+      const existingPending = pendingBuckets.find((item) => item.key === cellKey)
+      if (existingPending) {
+        if (b?.buildings.length) existingPending.buildings.push(...b.buildings)
+        if (p.length && !activeCells.has(cellKey)) existingPending.parks.push(...p)
+        continue
+      }
       const [gxStr, gyStr] = cellKey.split(':')
       const gx = b?.gx ?? Number(gxStr)
       const gy = b?.gy ?? Number(gyStr)
@@ -924,7 +929,7 @@ export function createMetroUrbanEnvironment(params: {
         gx,
         gy,
         buildings: b?.buildings ?? [],
-        parks: p,
+        parks: activeCells.has(cellKey) ? [] : p,
         commercialZones: commercialRings,
       })
     }
@@ -1328,7 +1333,7 @@ export function createMetroUrbanEnvironment(params: {
       // Re-harvest vector tiles incrementally when tiles load or train moves > ~140m
       const nowMs = performance.now()
       const movedDeg = Math.hypot(leadLon - lastHarvestLon, leadLat - lastHarvestLat)
-      if (movedDeg > 0.0013 || (tilesDirty && nowMs - lastHarvestMs > 450)) {
+      if (movedDeg > 0.0013 || (tilesDirty && nowMs - lastHarvestMs > 180)) {
         lastHarvestLon = leadLon
         lastHarvestLat = leadLat
         lastHarvestMs = nowMs
@@ -1344,11 +1349,23 @@ export function createMetroUrbanEnvironment(params: {
           return da - db
         })
         let built = 0
-        while (pendingBuckets.length > 0 && built < 4) {
+        while (pendingBuckets.length > 0 && built < 10) {
           const next = pendingBuckets.shift()!
-          if (activeCells.has(next.key)) continue
-          const cell = buildCell(next)
-          if (cell) activeCells.set(next.key, cell)
+          const existing = activeCells.get(next.key)
+          const chunk = buildCell(next)
+          if (chunk) {
+            if (existing) {
+              envGroup.remove(chunk.group)
+              for (const child of [...chunk.group.children]) {
+                existing.group.add(child)
+              }
+              existing.geometries.push(...chunk.geometries)
+              existing.dedupKeys.push(...chunk.dedupKeys)
+              existing.treeKeys.push(...chunk.treeKeys)
+            } else {
+              activeCells.set(next.key, chunk)
+            }
+          }
           built++
         }
       }

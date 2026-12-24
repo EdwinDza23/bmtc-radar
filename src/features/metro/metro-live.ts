@@ -59,6 +59,10 @@ export type MetroTrainFeedResult = {
   evaluatedAtMs: number
   serviceDate: string
   serviceTimeSec: number
+  /** Seconds-of-day (IST) of the first departure on the evaluated service date, when known. */
+  serviceStartSec?: number
+  /** Seconds-of-day (IST) of the last arrival on the evaluated service date, when known. */
+  serviceEndSec?: number
   activeServiceIds: string[]
   isLiveSource: boolean
   quality: MetroTrainQuality
@@ -85,6 +89,8 @@ export type MetroLiveFleetSnapshot = {
   evaluatedAtMs: number
   serviceDate: string
   serviceTimeSec: number
+  serviceStartSec?: number
+  serviceEndSec?: number
   activeServiceIds: string[]
   isLiveSource: boolean
   quality: MetroTrainQuality
@@ -292,6 +298,8 @@ export function createMetroLiveFleet(options: MetroLiveFleetOptions): MetroLiveF
       evaluatedAtMs: result.evaluatedAtMs,
       serviceDate: result.serviceDate,
       serviceTimeSec: result.serviceTimeSec,
+      serviceStartSec: result.serviceStartSec,
+      serviceEndSec: result.serviceEndSec,
       activeServiceIds: [...result.activeServiceIds],
       isLiveSource: effectiveLive,
       quality,

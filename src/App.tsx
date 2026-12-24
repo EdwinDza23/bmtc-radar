@@ -27,12 +27,7 @@ import {
   X,
 } from 'lucide-react'
 import { MapCanvas } from './MapCanvas'
-import {
-  RidePanel,
-  type RideCamera,
-  type RideLightingMode,
-  type WindowSide,
-} from './RidePanel'
+import { RidePanel, type RideCamera, type RideLightingMode, type WindowSide } from './RidePanel'
 import { closestPattern, nextStopAlongRoute } from './routeProgress'
 import { fetchVehicles } from './realtime'
 import type { Network, Pattern, Route, Stop, Vehicle } from './types'
@@ -73,7 +68,11 @@ import type {
   GtfsFaresSnapshot,
   MetroFareCatalog,
 } from './features/metro/metro-fare.types'
-import { getIstDateAndTimeSec, type MetroJourneyOption } from './features/metro/metro-routing'
+import {
+  formatSecondsOfDay,
+  getIstDateAndTimeSec,
+  type MetroJourneyOption,
+} from './features/metro/metro-routing'
 import {
   createMetroPositionEstimator,
   createMetroTimeline,
@@ -322,6 +321,7 @@ function App() {
   const [metroCameraResetCount, setMetroCameraResetCount] = useState(0)
   const [metroFleetWebglNotice, setMetroFleetWebglNotice] = useState('')
   const [metroFleetStale, setMetroFleetStale] = useState(false)
+  const [metroBadgePhase, setMetroBadgePhase] = useState(0)
 
   const [network, setNetwork] = useState<Network>()
   const [networkError, setNetworkError] = useState('')
@@ -645,10 +645,90 @@ function App() {
 
   useEffect(() => {
     if (!metroFleetSnapshot || metroFleetSnapshot.status === 'error') return
-    if (metroFleetSnapshot.evaluatedAtMs > 0 && clock - metroFleetSnapshot.evaluatedAtMs > 120_000) {
+    if (
+      metroFleetSnapshot.evaluatedAtMs > 0 &&
+      clock - metroFleetSnapshot.evaluatedAtMs > 120_000
+    ) {
       setMetroFleetStale(true)
     }
   }, [clock, metroFleetSnapshot])
+
+  useEffect(() => {
+    if (transportMode !== 'metro') {
+      setMetroBadgePhase(0)
+      return
+    }
+    const timer = window.setInterval(() => setMetroBadgePhase((phase) => phase + 1), 6000)
+    return () => window.clearInterval(timer)
+  }, [transportMode])
+
+  const metroBadge = useMemo(() => {
+    if (metroError) return { title: 'Namma Metro', detail: 'Metro data unavailable' }
+    if (metroLoading && !metroNetwork) {
+      return { title: 'Namma Metro', detail: 'Loading network…' }
+    }
+    if (!metroNetwork) return { title: 'Namma Metro', detail: 'Metro network' }
+
+    const stations = metroNetwork.counts.stations
+    const fleet = metroFleetSnapshot
+    if (
+      !fleet ||
+      fleet.status !== 'ok' ||
+      metroFleetError ||
+      metroFleetStale ||
+      (metroFleetLoading && fleet.trainCount === 0 && fleet.evaluatedAtMs === 0)
+    ) {
+      return {
+        title: 'Namma Metro',
+        detail: metroFleetLoading && !fleet ? 'Loading trains…' : `${stations} stations`,
+      }
+    }
+
+    const running = fleet.trainCount
+    const startLabel =
+      fleet.serviceStartSec !== undefined ? formatSecondsOfDay(fleet.serviceStartSec) : undefined
+    const endLabel =
+      fleet.serviceEndSec !== undefined ? formatSecondsOfDay(fleet.serviceEndSec) : undefined
+    const windowLabel = startLabel && endLabel ? `${startLabel}\u2013${endLabel} IST` : undefined
+
+    if (running > 0) {
+      return metroBadgePhase % 2 === 0
+        ? {
+            title: 'Namma Metro',
+            detail: `${running} trains running${windowLabel ? ` · service ${windowLabel}` : ''}`,
+          }
+        : {
+            title: 'Live trains',
+            detail: `${running} running · ${stations} stations${endLabel ? ` · until ${endLabel} IST` : ''}`,
+          }
+    }
+
+    if (startLabel && fleet.serviceTimeSec < (fleet.serviceStartSec ?? 0)) {
+      return {
+        title: 'Namma Metro',
+        detail: `Service starts ${startLabel} IST · ${stations} stations`,
+      }
+    }
+    if (endLabel && fleet.serviceTimeSec >= (fleet.serviceEndSec ?? Infinity)) {
+      return {
+        title: 'Namma Metro',
+        detail: `Service ended ${endLabel} IST · ${stations} stations`,
+      }
+    }
+    return {
+      title: 'Namma Metro',
+      detail: windowLabel ? `No trains running · service ${windowLabel}` : `${stations} stations`,
+    }
+  }, [
+    metroBadgePhase,
+    metroError,
+    metroFleetError,
+    metroFleetLoading,
+    metroFleetSnapshot,
+    metroFleetStale,
+    metroLoading,
+    metroNetwork,
+  ])
 
   const handleSelectMetroTrain = useCallback((trainId: string) => {
     setSelectedMetroTrainId(trainId)
@@ -673,10 +753,7 @@ function App() {
       const trains = metroFleetSnapshot?.trains ?? []
       if (!trains.length) return
       const currentIdx = trains.findIndex((t) => t.id === selectedMetroTrainId)
-      const nextIdx =
-        currentIdx === -1
-          ? 0
-          : (currentIdx + delta + trains.length) % trains.length
+      const nextIdx = currentIdx === -1 ? 0 : (currentIdx + delta + trains.length) % trains.length
       const nextTrain = trains[nextIdx]
       if (!nextTrain) return
       setSelectedMetroTrainId(nextTrain.id)
@@ -1539,7 +1616,8 @@ function App() {
           mode: 'metro',
           journeyId: selectedMetroTrain.id,
           tripId: selectedMetroTrain.tripId,
-          originStationId: selectedMetroTrain.previousStationId ?? selectedMetroTrain.currentStationId ?? '',
+          originStationId:
+            selectedMetroTrain.previousStationId ?? selectedMetroTrain.currentStationId ?? '',
           destinationStationId: selectedMetroTrain.nextStationId ?? '',
           position: {
             lat: selectedMetroTrain.lat,
@@ -2533,25 +2611,28 @@ function App() {
           />
         )}
 
-      {transportMode === 'metro' && !metroRideActive && !metroFleetRideActive && selectedMetroTrain && (
-        <MetroFleetTrainCard
-          train={selectedMetroTrain}
-          line={metroLinesById.get(selectedMetroTrain.lineId)}
-          stationsById={metroStationsById}
-          following={followMetroTrainId === selectedMetroTrain.id}
-          stale={metroFleetStale}
-          trainIndex={selectedMetroTrainIndex}
-          totalTrains={metroFleetSnapshot?.trainCount ?? 1}
-          webglFallbackNotice={metroFleetWebglNotice}
-          onToggleFollow={handleToggleFollowMetroTrain}
-          onStartRide3D={startMetroFleetRide3D}
-          onPrevTrain={() => handleSwitchMetroTrain(-1)}
-          onNextTrain={() => handleSwitchMetroTrain(1)}
-          onResetCamera={handleResetMetroCamera}
-          onSelectStation={openMetroStation}
-          onClose={handleCloseMetroTrain}
-        />
-      )}
+      {transportMode === 'metro' &&
+        !metroRideActive &&
+        !metroFleetRideActive &&
+        selectedMetroTrain && (
+          <MetroFleetTrainCard
+            train={selectedMetroTrain}
+            line={metroLinesById.get(selectedMetroTrain.lineId)}
+            stationsById={metroStationsById}
+            following={followMetroTrainId === selectedMetroTrain.id}
+            stale={metroFleetStale}
+            trainIndex={selectedMetroTrainIndex}
+            totalTrains={metroFleetSnapshot?.trainCount ?? 1}
+            webglFallbackNotice={metroFleetWebglNotice}
+            onToggleFollow={handleToggleFollowMetroTrain}
+            onStartRide3D={startMetroFleetRide3D}
+            onPrevTrain={() => handleSwitchMetroTrain(-1)}
+            onNextTrain={() => handleSwitchMetroTrain(1)}
+            onResetCamera={handleResetMetroCamera}
+            onSelectStation={openMetroStation}
+            onClose={handleCloseMetroTrain}
+          />
+        )}
 
       <div className="map-top-controls">
         {transportMode === 'bmtc' && (
@@ -2594,16 +2675,21 @@ function App() {
       {transportMode === 'metro' ? (
         <>
           <div className="map-status">
-            <span className={`status-pip ${metroNetwork && !metroError ? 'live' : ''}`} />
-            <strong>Namma Metro</strong>
-            <span>
-              {metroError
-                ? 'Metro data unavailable'
-                : metroLoading && !metroNetwork
-                  ? 'Loading network…'
-                  : metroNetwork
-                    ? `${metroNetwork.counts.lines} lines · ${metroNetwork.counts.stations} stations`
-                    : 'Metro network'}
+            <span
+              className={`status-pip ${
+                metroNetwork &&
+                !metroError &&
+                !metroFleetError &&
+                !metroFleetStale &&
+                metroFleetSnapshot?.status === 'ok' &&
+                metroFleetSnapshot.trainCount > 0
+                  ? 'live'
+                  : ''
+              }`}
+            />
+            <strong key={metroBadge.title}>{metroBadge.title}</strong>
+            <span className="status-detail" key={metroBadge.detail}>
+              {metroBadge.detail}
             </span>
             {metroLoading && <RefreshCw className="status-spin" size={12} />}
           </div>
