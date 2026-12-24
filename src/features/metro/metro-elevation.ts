@@ -2,6 +2,8 @@ import { geoDistanceMeters } from '../../core/tracking.ts'
 import type {
   CorridorStructureType,
   MetroCorridorProfile,
+  MetroStationInfraSpec,
+  TunnelProfileSpec,
 } from './metro-infrastructure.types.ts'
 import type { MetroStation } from './metro.types.ts'
 
@@ -31,6 +33,9 @@ export type TrackElevationSampler = {
   knots: ResolvedElevationKnot[]
   hasDoubleDecker: boolean
   hasElevated: boolean
+  hasUnderground: boolean
+  tunnelProfile?: TunnelProfileSpec
+  stationSpecsById?: Map<string, MetroStationInfraSpec>
   sampleAt: (distMeters: number) => ElevationSample
 }
 
@@ -139,17 +144,28 @@ function buildCoreSampler(params: {
     }
   }
 
+  const stationSpecsById =
+    profile.stations && profile.stations.length > 0
+      ? new Map(profile.stations.map((s) => [s.stationId, s]))
+      : undefined
+
   if (knots.length === 0) {
     const defaultElevated = profile.defaultMetroZ > 2.0
+    const defaultUnderground = profile.defaultMetroZ < -1.0
     const defaultStruct: CorridorStructureType = defaultElevated
       ? 'elevated_standard'
-      : 'at_grade'
+      : defaultUnderground
+        ? 'underground'
+        : 'at_grade'
     return {
       lineId,
       totalLengthMeters,
       knots: [],
       hasDoubleDecker: false,
       hasElevated: defaultElevated,
+      hasUnderground: defaultUnderground,
+      tunnelProfile: profile.tunnelProfile,
+      stationSpecsById,
       sampleAt: () => ({
         metroZ: profile.defaultMetroZ,
         roadFlyoverZ: undefined,
@@ -168,6 +184,7 @@ function buildCoreSampler(params: {
       (k.roadFlyoverZ !== undefined && k.roadFlyoverZ > 2.0),
   )
   const hasElevated = knots.some((k) => k.metroZ > 2.0)
+  const hasUnderground = knots.some((k) => k.structure === 'underground' || k.metroZ < -1.0)
 
   const sampleAt = (distMeters: number): ElevationSample => {
     const d = Math.max(-60, Math.min(totalLengthMeters + 40, distMeters))
@@ -251,6 +268,9 @@ function buildCoreSampler(params: {
     knots,
     hasDoubleDecker,
     hasElevated,
+    hasUnderground,
+    tunnelProfile: profile.tunnelProfile,
+    stationSpecsById,
     sampleAt,
   }
 }
@@ -298,6 +318,7 @@ export function buildTrackElevationSampler(params: {
       knots: [],
       hasDoubleDecker: false,
       hasElevated: fallbackGrade === 'elevated',
+      hasUnderground: fallbackGrade === 'underground',
       sampleAt: () => ({
         metroZ: fixedZ,
         roadFlyoverZ: undefined,
@@ -360,11 +381,13 @@ export function buildTrackElevationSampler(params: {
       // Evaluate over [0, totalLengthMeters] to check visible leg span properties
       let hasDoubleDecker = false
       let hasElevated = false
+      let hasUnderground = false
       const checkStep = Math.max(40, totalLengthMeters / 24)
       for (let d = 0; d <= totalLengthMeters; d += checkStep) {
         const s = legSampleAt(d)
         if (s.roadFlyoverZ !== undefined && s.roadFlyoverZ > 2.0) hasDoubleDecker = true
         if (s.metroZ > 2.0) hasElevated = true
+        if (s.structure === 'underground' || s.metroZ < -1.0) hasUnderground = true
       }
 
       return {
@@ -373,6 +396,9 @@ export function buildTrackElevationSampler(params: {
         knots: mappedKnots,
         hasDoubleDecker,
         hasElevated,
+        hasUnderground,
+        tunnelProfile: fullSampler.tunnelProfile,
+        stationSpecsById: fullSampler.stationSpecsById,
         sampleAt: legSampleAt,
       }
     }

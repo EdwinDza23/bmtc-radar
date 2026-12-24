@@ -6,6 +6,44 @@ export type CorridorStructureType =
   | 'interchange_hub'
   | 'neutral'
 
+export type MetroInfrastructureGradeType = 'elevated' | 'underground' | 'at-grade'
+
+export type MetroStationInfraSpec = {
+  /** Station ID from MetroNetworkSnapshot. */
+  stationId: string
+  /** Verified structural classification for this station. */
+  infrastructureType: MetroInfrastructureGradeType
+  /** Rail-top elevation relative to ground z = 0 (m). Negative for underground. */
+  metroZ: number
+  /** Vertical tier index for stacked interchanges (0 = upper underground, 1 = lower). */
+  levelIndex?: number
+  /** Platform arrangement; defaults to 'side' to match ±2.1m track pair unless surveyed. */
+  platformLayout?: 'side' | 'island'
+  /** True when platformLayout has been verified against authoritative station drawings. */
+  platformLayoutVerified?: boolean
+  /** Clear interior ceiling height above rail top for underground station boxes (m). */
+  ceilingClearanceMeters?: number
+  /** Optional verification source note. */
+  source?: string
+}
+
+export type TunnelProfileSpec = {
+  /** 'twin_arch' (shared arched double-track bore) or 'box' (cut-and-cover rectangular box). */
+  crossSection: 'twin_arch' | 'box'
+  /** Interior ceiling clearance above rail top (m). Car roof/HVAC top is ~4.11m. */
+  interiorHeightMeters: number
+  /** Clear interior half-width from corridor centerline (m). Encloses ±2.1m tracks. */
+  interiorHalfWidthMeters: number
+  /** Structural concrete wall/lining thickness (m). */
+  wallThicknessMeters: number
+  /** Longitudinal spacing of emergency LED tunnel light fixtures (m). */
+  lightSpacingMeters: number
+  /** Enable periodic center dividing piers between GO and RETURN tracks. */
+  hasCenterDivider: boolean
+  /** Portal headwall parapet height above ground z = 0 (m). */
+  portalHeadwallHeightMeters: number
+}
+
 export type ElevationAnchor = {
   /** Station ID from MetroNetworkSnapshot where this control point is anchored. */
   stationId: string
@@ -67,6 +105,10 @@ export type MetroCorridorProfile = {
   defaultPillarSpacingMeters: number
   /** Ordered control anchors along the line's primary GTFS direction (directions[0]). */
   anchors: ElevationAnchor[]
+  /** Optional explicit per-station infrastructure classification & underground box metadata. */
+  stations?: MetroStationInfraSpec[]
+  /** Optional tunnel cross-section and lighting profile for underground sections. */
+  tunnelProfile?: TunnelProfileSpec
   /** Additional ground arterials or independent flyover ramps at major junctions. */
   roadDecks?: RoadDeckSpec[]
   /** Optional terminal crossover / turnaround infrastructure specifications. */

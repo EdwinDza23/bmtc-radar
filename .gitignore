@@ -22,3 +22,6 @@ trainradar
 rules
 reference
 
+*.md
+!README.md
+

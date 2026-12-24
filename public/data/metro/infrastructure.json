@@ -281,6 +281,75 @@
       "defaultMetroZ": 10.0,
       "defaultViaductWidthMeters": 4.8,
       "defaultPillarSpacingMeters": 28,
+      "tunnelProfile": {
+        "crossSection": "twin_arch",
+        "interiorHeightMeters": 5.4,
+        "interiorHalfWidthMeters": 4.9,
+        "wallThicknessMeters": 0.55,
+        "lightSpacingMeters": 24,
+        "hasCenterDivider": true,
+        "portalHeadwallHeightMeters": 1.35
+      },
+      "stations": [
+        {
+          "stationId": "baiyappanahalli",
+          "infrastructureType": "at-grade",
+          "metroZ": 0.45,
+          "platformLayout": "side",
+          "platformLayoutVerified": false,
+          "source": "BMRCL / Wikipedia Purple Line — sole at-grade station"
+        },
+        {
+          "stationId": "cubbon_park",
+          "infrastructureType": "underground",
+          "metroZ": -8.5,
+          "levelIndex": 0,
+          "platformLayout": "side",
+          "platformLayoutVerified": false,
+          "ceilingClearanceMeters": 5.6,
+          "source": "BMRCL / Wikipedia Purple Line — cut-and-cover underground"
+        },
+        {
+          "stationId": "vidhana_soudha",
+          "infrastructureType": "underground",
+          "metroZ": -8.5,
+          "levelIndex": 0,
+          "platformLayout": "side",
+          "platformLayoutVerified": false,
+          "ceilingClearanceMeters": 5.6,
+          "source": "BMRCL / Wikipedia Purple Line — ~18m excavation depth"
+        },
+        {
+          "stationId": "central_college",
+          "infrastructureType": "underground",
+          "metroZ": -8.5,
+          "levelIndex": 0,
+          "platformLayout": "side",
+          "platformLayoutVerified": false,
+          "ceilingClearanceMeters": 5.6,
+          "source": "BMRCL / Wikipedia Purple Line — underground"
+        },
+        {
+          "stationId": "majestic",
+          "infrastructureType": "underground",
+          "metroZ": -8.5,
+          "levelIndex": 0,
+          "platformLayout": "side",
+          "platformLayoutVerified": false,
+          "ceilingClearanceMeters": 5.6,
+          "source": "BMRCL / Wikipedia — Platforms 1 & 2 upper underground interchange tier"
+        },
+        {
+          "stationId": "ksr_railway_station",
+          "infrastructureType": "underground",
+          "metroZ": -8.5,
+          "levelIndex": 0,
+          "platformLayout": "side",
+          "platformLayoutVerified": false,
+          "ceilingClearanceMeters": 5.6,
+          "source": "BMRCL / Wikipedia Purple Line — underground"
+        }
+      ],
       "anchors": [
         {
           "stationId": "whitefield",
@@ -320,25 +389,61 @@
         },
         {
           "stationId": "mg_road",
-          "offsetMeters": 220,
-          "metroZ": 9.8,
+          "offsetMeters": 160,
+          "metroZ": 10.0,
           "structure": "elevated_standard"
         },
         {
           "stationId": "cubbon_park",
-          "offsetMeters": -180,
+          "offsetMeters": -160,
+          "metroZ": -8.5,
+          "structure": "underground"
+        },
+        {
+          "stationId": "cubbon_park",
+          "offsetMeters": 0,
+          "metroZ": -8.5,
+          "structure": "underground"
+        },
+        {
+          "stationId": "vidhana_soudha",
+          "offsetMeters": 0,
+          "metroZ": -8.5,
+          "structure": "underground"
+        },
+        {
+          "stationId": "central_college",
+          "offsetMeters": 0,
+          "metroZ": -8.5,
+          "structure": "underground"
+        },
+        {
+          "stationId": "majestic",
+          "offsetMeters": 0,
           "metroZ": -8.5,
           "structure": "underground"
         },
         {
           "stationId": "ksr_railway_station",
-          "offsetMeters": 180,
+          "offsetMeters": 0,
+          "metroZ": -8.5,
+          "structure": "underground"
+        },
+        {
+          "stationId": "ksr_railway_station",
+          "offsetMeters": 160,
           "metroZ": -8.5,
           "structure": "underground"
         },
         {
           "stationId": "magadi_road",
-          "offsetMeters": -220,
+          "offsetMeters": -160,
+          "metroZ": 10.0,
+          "structure": "elevated_standard"
+        },
+        {
+          "stationId": "magadi_road",
+          "offsetMeters": 0,
           "metroZ": 10.0,
           "structure": "elevated_standard"
         },
@@ -355,6 +460,59 @@
       "defaultMetroZ": 10.0,
       "defaultViaductWidthMeters": 4.8,
       "defaultPillarSpacingMeters": 28,
+      "tunnelProfile": {
+        "crossSection": "twin_arch",
+        "interiorHeightMeters": 5.4,
+        "interiorHalfWidthMeters": 4.9,
+        "wallThicknessMeters": 0.55,
+        "lightSpacingMeters": 24,
+        "hasCenterDivider": true,
+        "portalHeadwallHeightMeters": 1.35
+      },
+      "stations": [
+        {
+          "stationId": "mantri_square_sampige_road",
+          "infrastructureType": "elevated",
+          "metroZ": 10.0,
+          "source": "BMRCL / Wikipedia — elevated station north of the Green Line tunnel ramp"
+        },
+        {
+          "stationId": "majestic",
+          "infrastructureType": "underground",
+          "metroZ": -16.0,
+          "levelIndex": 1,
+          "platformLayout": "side",
+          "platformLayoutVerified": false,
+          "ceilingClearanceMeters": 5.4,
+          "source": "BMRCL / Wikipedia — Platforms 3 & 4 lower underground interchange tier (~24m excavation)"
+        },
+        {
+          "stationId": "chickpete",
+          "infrastructureType": "underground",
+          "metroZ": -9.0,
+          "levelIndex": 0,
+          "platformLayout": "side",
+          "platformLayoutVerified": false,
+          "ceilingClearanceMeters": 5.6,
+          "source": "BMRCL / Wikipedia Green Line — underground"
+        },
+        {
+          "stationId": "krishna_rajendra_market",
+          "infrastructureType": "underground",
+          "metroZ": -9.0,
+          "levelIndex": 0,
+          "platformLayout": "side",
+          "platformLayoutVerified": false,
+          "ceilingClearanceMeters": 5.6,
+          "source": "BMRCL / Wikipedia Green Line — underground"
+        },
+        {
+          "stationId": "national_college",
+          "infrastructureType": "elevated",
+          "metroZ": 10.0,
+          "source": "BMRCL / Wikipedia Green Line — elevated station south of portal ramp"
+        }
+      ],
       "anchors": [
         {
           "stationId": "madavara",
@@ -365,24 +523,72 @@
         {
           "stationId": "srirampura",
           "offsetMeters": 0,
-          "metroZ": 9.8,
+          "metroZ": 10.0,
           "structure": "elevated_standard"
         },
         {
           "stationId": "mantri_square_sampige_road",
-          "offsetMeters": -180,
-          "metroZ": -8.5,
+          "offsetMeters": 0,
+          "metroZ": 10.0,
+          "structure": "elevated_standard"
+        },
+        {
+          "stationId": "mantri_square_sampige_road",
+          "offsetMeters": 220,
+          "metroZ": 10.0,
+          "structure": "elevated_standard"
+        },
+        {
+          "stationId": "majestic",
+          "offsetMeters": -380,
+          "metroZ": -16.0,
+          "structure": "underground"
+        },
+        {
+          "stationId": "majestic",
+          "offsetMeters": 0,
+          "metroZ": -16.0,
+          "structure": "underground"
+        },
+        {
+          "stationId": "majestic",
+          "offsetMeters": 120,
+          "metroZ": -16.0,
           "structure": "underground"
         },
         {
           "stationId": "chickpete",
-          "offsetMeters": 160,
-          "metroZ": -8.5,
+          "offsetMeters": -120,
+          "metroZ": -9.0,
+          "structure": "underground"
+        },
+        {
+          "stationId": "chickpete",
+          "offsetMeters": 0,
+          "metroZ": -9.0,
           "structure": "underground"
         },
         {
           "stationId": "krishna_rajendra_market",
-          "offsetMeters": -180,
+          "offsetMeters": 0,
+          "metroZ": -9.0,
+          "structure": "underground"
+        },
+        {
+          "stationId": "krishna_rajendra_market",
+          "offsetMeters": 160,
+          "metroZ": -9.0,
+          "structure": "underground"
+        },
+        {
+          "stationId": "national_college",
+          "offsetMeters": -160,
+          "metroZ": 10.0,
+          "structure": "elevated_standard"
+        },
+        {
+          "stationId": "national_college",
+          "offsetMeters": 0,
           "metroZ": 10.0,
           "structure": "elevated_standard"
         },

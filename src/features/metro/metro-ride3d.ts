@@ -38,6 +38,12 @@ import {
   createSharedPierGeometries,
   sampleInfrastructureFrames,
 } from './metro-infrastructure3d.ts'
+import {
+  buildCorridorTunnels,
+  buildUndergroundStationBox,
+  createTunnelMaterials,
+  createTunnelSharedGeometries,
+} from './metro-tunnel3d.ts'
 import { createMetroTrafficSystem } from './metro-traffic3d.ts'
 import { buildCumulativeDistances, nearestCoordIndexRange, type MetroLegTrackGeometry } from './metro-tracking.ts'
 import {
@@ -311,6 +317,9 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     initialMode,
   )
   const pierGeos = createSharedPierGeometries(tracker)
+  const tunnelCtrl = createTunnelMaterials(tracker, initialMode)
+  const tunnelSharedGeos = createTunnelSharedGeometries(tracker)
+  let lastCutawayMode: 'enclosed' | 'chase' | 'cutaway' = 'cutaway'
 
   const ballastMat = trackMat(
     new THREE.MeshStandardMaterial({ color: preset0.ballast, roughness: 0.92 }),
@@ -602,6 +611,9 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       })),
       hasDoubleDecker: rawElevSampler.hasDoubleDecker,
       hasElevated: rawElevSampler.hasElevated,
+      hasUnderground: rawElevSampler.hasUnderground,
+      tunnelProfile: rawElevSampler.tunnelProfile,
+      stationSpecsById: rawElevSampler.stationSpecsById,
       sampleAt: (d: number) => rawElevSampler.sampleAt((d - startExtMeters) * distScale),
     }
 
@@ -818,6 +830,21 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       nearAnyStation,
       compact,
     })
+
+    // Underground infrastructure: retained embankments, sloped U-trough portals, headwalls, and twin-track tunnel shells
+    if (legElevSampler.hasUnderground) {
+      buildCorridorTunnels({
+        group: legGroup,
+        tracker,
+        materials: tunnelCtrl.materials,
+        sharedGeos: tunnelSharedGeos,
+        sampler,
+        elevSampler: legElevSampler,
+        samples: trackSamples,
+        nearAnyStation,
+        compact,
+      })
+    }
     trafficSystem.addCorridor({
       anchor: legAnchor,
       metres: legMetres,
@@ -890,8 +917,13 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       const stElev = legElevSampler.sampleAt(st.centerDist)
       const stationZ = stElev.metroZ
       const stationRoadZ = stElev.roadFlyoverZ
-      const stationIsElevated = stationZ >= 2.2
-      const stationIsDoubleDecker = stationRoadZ !== undefined && stationRoadZ >= 2.4
+      const stationSpec = legElevSampler.stationSpecsById?.get(st.stationId)
+      const stationIsUnderground =
+        stationSpec?.infrastructureType === 'underground' ||
+        (stElev.structure === 'underground' && stationZ < -1.5)
+      const stationIsElevated = !stationIsUnderground && stationZ >= 2.2
+      const stationIsDoubleDecker =
+        !stationIsUnderground && stationRoadZ !== undefined && stationRoadZ >= 2.4
 
       const stepCount = Math.max(6, Math.round((dEnd - dStart) / 4))
       const samples: TrackFrameSample[] = []
@@ -907,8 +939,30 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         new THREE.MeshBasicMaterial({ map: signTex, side: THREE.FrontSide }),
       )
 
-      // Dual outer side platforms serving GO (-1) and RETURN (+1) directional tracks
-      for (const side of [-1, 1] as const) {
+      if (stationIsUnderground) {
+        buildUndergroundStationBox({
+          stationGroup,
+          detailGroup,
+          tracker,
+          materials: tunnelCtrl.materials,
+          sharedGeos: tunnelSharedGeos,
+          samples,
+          centerSample: sampler.sampleAt(st.centerDist),
+          stationZ,
+          stationSpec,
+          platformMat,
+          edgeMat,
+          tactileMat,
+          signMatFront,
+          signPlaneGeo,
+          roofSignGeo,
+          roofSignCoreGeo,
+          sharedSignBackMat,
+          pillarMat,
+        })
+      } else {
+        // Dual outer side platforms serving GO (-1) and RETURN (+1) directional tracks
+        for (const side of [-1, 1] as const) {
         const platGeo = buildCurvedBandGeometry(samples, platInner, platOuter, stationZ, stationZ + 1.06, side)
         if (platGeo) stationGroup.add(new THREE.Mesh(trackGeo(platGeo), platformMat))
 
@@ -1029,6 +1083,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         roofSignCore.position.set(rx, ry, stationZ + 5.15)
         roofSignCore.rotation.z = midSample.angle
         stationGroup.add(roofSignCore)
+      }
       }
 
       // Station-to-viaduct transition: full-width concourse deck & clear-span portal bents
@@ -1173,7 +1228,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     for (let d = 22; d < totalLen - 20; d += poleStep) {
       if (nearAnyStation(d, 34)) continue
       const e = legElevSampler.sampleAt(d)
-      if (e.metroZ < 0.1) continue
+      if (e.metroZ < 1.2 || e.structure === 'underground') continue
       const s = sampler.sampleAt(d)
       const side = Math.round(d / poleStep) % 2 === 0 ? 1 : -1
       const latOff =
@@ -1192,7 +1247,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     for (let d = 90; d < totalLen - 60; d += 180) {
       if (nearAnyStation(d, 38)) continue
       const e = legElevSampler.sampleAt(d)
-      if (e.metroZ < 0.1) continue
+      if (e.metroZ < 1.2 || e.structure === 'underground') continue
       const s = sampler.sampleAt(d)
       signboardSites.push({
         x: s.x - s.nx * 3.72,
@@ -1589,6 +1644,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     groundBeamMat.opacity = p.groundBeamOpacity
     haloMat.opacity = p.haloOpacity
     applyInfraLighting(mode)
+    tunnelCtrl.applyLighting(mode)
 
     for (let i = 0; i < consistPool.length; i++) {
       const c = consistPool[i]!
@@ -1780,6 +1836,38 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         reducedMotion ? 0 : performance.now() / 1000,
       )
 
+      // Camera-aware underground cutaway: opaque enclosed bore for cab/window views,
+      // gentle translucent roof for chase view, and clean architectural cutaway for orbit/side/aerial.
+      const desiredCutaway =
+        state.camera === 'front' || state.camera === 'window'
+          ? 'enclosed'
+          : state.camera === 'chase'
+            ? 'chase'
+            : 'cutaway'
+      if (desiredCutaway !== lastCutawayMode) {
+        lastCutawayMode = desiredCutaway
+        tunnelCtrl.setCutawayMode(desiredCutaway)
+      }
+
+      // Smoothly boost train headlight illumination when inside underground tunnels even during day mode
+      const inTunnel = focusLeadElev !== undefined ? focusLeadElev.zMeters < -0.5 : targetBaseZ < -0.5
+      const effectiveBeamOpacity = inTunnel ? Math.max(preset.beamOpacity, 0.085) : preset.beamOpacity
+      const effectiveGroundBeamOpacity = inTunnel
+        ? Math.max(preset.groundBeamOpacity, 0.36)
+        : preset.groundBeamOpacity
+      const effectiveHaloOpacity = inTunnel ? Math.max(preset.haloOpacity, 0.78) : preset.haloOpacity
+      const effectiveHeadlightIntensity = inTunnel
+        ? Math.max(preset.headlightIntensity, 2.3)
+        : preset.headlightIntensity
+      if (beamConeMat.opacity !== effectiveBeamOpacity) beamConeMat.opacity = effectiveBeamOpacity
+      if (groundBeamMat.opacity !== effectiveGroundBeamOpacity) {
+        groundBeamMat.opacity = effectiveGroundBeamOpacity
+      }
+      if (haloMat.opacity !== effectiveHaloOpacity) haloMat.opacity = effectiveHaloOpacity
+      if (headlightMat.emissiveIntensity !== effectiveHeadlightIntensity) {
+        headlightMat.emissiveIntensity = effectiveHeadlightIntensity
+      }
+
       if (state.camera === 'map') {
         trainRoot.visible = false
       } else {
@@ -1829,12 +1917,20 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
             const label = train.destinationLabel ?? state.destinationLabel
             if (label) consist.updateDestinationText(label)
             consist.setHeadlightsVisible(
-              preset.beamOpacity > 0,
-              preset.groundBeamOpacity > 0,
-              preset.haloOpacity > 0,
+              effectiveBeamOpacity > 0,
+              effectiveGroundBeamOpacity > 0,
+              effectiveHaloOpacity > 0,
             )
           } else {
-            consist.setHeadlightsVisible(false, false, !useLowLod && preset.haloOpacity > 0)
+            const otherInTunnel =
+              leadPose.zMeters !== undefined
+                ? leadPose.zMeters < -0.5
+                : (gradeByLineId.get(lineId) ?? 0) < -0.5
+            consist.setHeadlightsVisible(
+              false,
+              false,
+              !useLowLod && (preset.haloOpacity > 0 || otherInTunnel),
+            )
           }
 
           const trainScale = leadMerc.meterInMercatorCoordinateUnits() / frameMetres

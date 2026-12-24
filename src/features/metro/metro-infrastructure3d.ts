@@ -738,7 +738,10 @@ export function buildCorridorInfrastructure(params: {
   if (samples.length < 2) return
 
   // 1. Ground-level arterial road + raised median beneath elevated & double-decker spans
-  const groundSpans = splitSpans(samples, (s) => s.elev.metroZ > 1.8)
+  const groundSpans = splitSpans(
+    samples,
+    (s) => s.elev.metroZ > 2.2 && s.elev.structure !== 'underground',
+  )
   for (const span of groundSpans) {
     const maxRoadW = span.reduce((m, s) => Math.max(m, s.elev.roadWidthMeters), 16)
     const hasFlyover = span.some(
@@ -790,7 +793,7 @@ export function buildCorridorInfrastructure(params: {
   for (let d = 24; d < sampler.totalLength - 24; d += treeStep) {
     if (nearAnyStation(d, 38)) continue
     const e = elevSampler.sampleAt(d)
-    if (e.metroZ <= 1.8) continue
+    if (e.metroZ <= 2.2 || e.structure === 'underground') continue
     const hasFly = e.roadFlyoverZ !== undefined && e.roadFlyoverZ > 2.0
     const groundHalfW = hasFly
       ? Math.max(13.2, e.roadWidthMeters * 0.78)
@@ -1040,7 +1043,10 @@ export function buildCorridorInfrastructure(params: {
   }
 
   // 3. Second elevated level: Double-track Metro viaduct deck + box girder + parapets + safety rails
-  const elevatedMetroSpans = splitSpans(samples, (s) => s.elev.metroZ > 1.2)
+  const elevatedMetroSpans = splitSpans(
+    samples,
+    (s) => s.elev.metroZ > 0.45 && (s.elev.metroZ >= 2.8 || s.elev.structure !== 'underground'),
+  )
   for (const span of elevatedMetroSpans) {
     const profileHalfW =
       (span.reduce((sum, s) => sum + s.elev.viaductWidthMeters, 0) / span.length) * 0.5
@@ -1092,27 +1098,13 @@ export function buildCorridorInfrastructure(params: {
     }
   }
 
-  // 4. Underground double-track portal troughs (-4.5m < metroZ <= 1.2m) & at-grade shoulders
-  const portalSpans = splitSpans(
-    samples,
-    (s) => s.elev.structure === 'underground' && s.elev.metroZ > -4.8 && s.elev.metroZ <= 1.2,
-  )
-  for (const span of portalSpans) {
-    const minMetroZ = span.reduce((m, item) => Math.min(m, item.elev.metroZ), 0)
-    for (const side of [-1, 1]) {
-      const wall = buildVariableZWall(
-        span.map((item) => ({ frame: item.frame, zBase: item.elev.metroZ - 0.2 })),
-        side * (METRO_DOUBLE_TRACK_DECK_HALF_WIDTH_METERS + 0.1),
-        0.24,
-        Math.max(0.9, 1.4 - Math.min(0, minMetroZ)),
-      )
-      if (wall) group.add(new THREE.Mesh(tracker.trackGeo(wall), materials.concreteGirder))
-    }
-  }
-
+  // 4. At-grade ballast shoulders (portal troughs, embankments, and tunnel shells live in metro-tunnel3d.ts)
   const atGradeSpans = splitSpans(
     samples,
-    (s) => s.elev.structure === 'at_grade' || s.elev.structure === 'neutral',
+    (s) =>
+      (s.elev.structure === 'at_grade' || s.elev.structure === 'neutral') &&
+      s.elev.metroZ >= -0.2 &&
+      s.elev.metroZ <= 1.2,
   )
   for (const span of atGradeSpans) {
     for (const side of [-1, 1]) {
@@ -1137,7 +1129,7 @@ export function buildCorridorInfrastructure(params: {
   while (d < totalLen - 12) {
     const e = elevSampler.sampleAt(d)
     const step = Math.max(20, e.pillarSpacingMeters)
-    if (!nearAnyStation(d, 29) && e.metroZ >= 2.8) {
+    if (!nearAnyStation(d, 29) && e.metroZ >= 2.8 && e.structure !== 'underground') {
       const f = sampler.sampleAt(d)
       if (e.roadFlyoverZ !== undefined && e.roadFlyoverZ >= 2.4 && e.metroZ - e.roadFlyoverZ >= 4.5) {
         doublePiers.push({
