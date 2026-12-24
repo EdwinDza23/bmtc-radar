@@ -4,7 +4,7 @@ import {
   createMapLibreThreeRenderer,
   createThreeResourceTracker,
 } from '../../core/ride3d-utils.ts'
-import type { RideCamera, RideLightingMode } from '../../core/tracking.ts'
+import { dampScalar, type RideCamera, type RideLightingMode } from '../../core/tracking.ts'
 import {
   buildCurvedBandGeometry,
   buildTrackFrameSampler,
@@ -1648,6 +1648,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     }
   }
 
+  let lastRenderNowMs = 0
   let smoothedBaseZ = tracks[0]?.elevationSampler
     ? tracks[0].elevationSampler.sampleAt(0).metroZ + 0.18
     : tracks[0]?.grade === 'elevated'
@@ -1730,7 +1731,13 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
             : activeTrack?.grade === 'elevated'
               ? 10.18
               : (gradeByLineId.get(focusLineId ?? '') ?? 0.36)
-      smoothedBaseZ += (targetBaseZ - smoothedBaseZ) * 0.18
+      const renderNowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      const renderDtSec =
+        lastRenderNowMs > 0
+          ? Math.min(0.05, Math.max(0.001, (renderNowMs - lastRenderNowMs) / 1000))
+          : 1 / 60
+      lastRenderNowMs = renderNowMs
+      smoothedBaseZ = dampScalar(smoothedBaseZ, targetBaseZ, 10, renderDtSec)
 
       // Use focused train as floating Mercator origin so train + camera stay near (0,0,0)
       // with full float32 precision and zero drift across long corridors.

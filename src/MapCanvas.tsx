@@ -74,6 +74,12 @@ type MetroMapProps = {
   fleetRideActive?: boolean
   fleetEvaluatedAtMs?: number
   fleetStatus?: 'ok' | 'error'
+  /** Optional synchronous deterministic evaluator (e.g. timetable simulation) for lag-free motion. */
+  fleetEvaluator?: (nowMs: number) => {
+    status: 'ok' | 'error'
+    trains: readonly MetroLiveTrainRecord[]
+    evaluatedAtMs: number
+  }
   cameraResetCount?: number
   getLiveTracking?: () =>
     | {
@@ -89,6 +95,7 @@ type MetroMapProps = {
       }
     | undefined
   onTrackingTelemetry?: (state: MetroTrackingState) => void
+  onFleetTrainTelemetry?: (record: MetroLiveTrainRecord) => void
   onRideWebGLUnavailable?: () => void
   onSelectLine: (lineId: string) => void
   onSelectStation: (stationId: string) => void
@@ -382,6 +389,7 @@ export function MapCanvas({
     onSelectStation: metro?.onSelectStation,
     onSelectTrain: metro?.onSelectTrain,
     onTrackingTelemetry: metro?.onTrackingTelemetry,
+    onFleetTrainTelemetry: metro?.onFleetTrainTelemetry,
     onRideWebGLUnavailable: metro?.onRideWebGLUnavailable,
   })
   const metroLiveRef = useRef(metro?.getLiveTracking)
@@ -457,6 +465,7 @@ export function MapCanvas({
     onSelectStation: metro?.onSelectStation,
     onSelectTrain: metro?.onSelectTrain,
     onTrackingTelemetry: metro?.onTrackingTelemetry,
+    onFleetTrainTelemetry: metro?.onFleetTrainTelemetry,
     onRideWebGLUnavailable: metro?.onRideWebGLUnavailable,
   }
   metroLiveRef.current = metro?.getLiveTracking
@@ -1355,15 +1364,29 @@ export function MapCanvas({
       metroFleetMotionRef.current = createMetroFleetMotionEngine()
     }
     if (metro) {
+      metroFleetMotionRef.current.setDeterministicEvaluator(
+        metro.fleetEvaluator,
+        metro.shapes,
+        metro.lines,
+      )
       metroFleetMotionRef.current.updateSnapshot({
         trains: metro.fleetTrains ?? [],
         shapes: metro.shapes,
+        lines: metro.lines,
         evaluatedAtMs: metro.fleetEvaluatedAtMs ?? Date.now(),
         status: metro.fleetStatus ?? 'ok',
       })
       metroSampledTrainsRef.current = metroFleetMotionRef.current.sampleAt(Date.now(), 0)
     }
-  }, [metro?.fleetEvaluatedAtMs, metro?.fleetStatus, metro?.fleetTrains, metro?.shapes, mode])
+  }, [
+    metro?.fleetEvaluatedAtMs,
+    metro?.fleetEvaluator,
+    metro?.fleetStatus,
+    metro?.fleetTrains,
+    metro?.lines,
+    metro?.shapes,
+    mode,
+  ])
 
   useEffect(() => {
     const map = mapRef.current
@@ -1666,6 +1689,8 @@ export function MapCanvas({
     let prevPosKey = ''
     let lastTelemetryMs = 0
     let lastMilestoneKey = ''
+    let lastFleetTelemetryMs = 0
+    let lastFleetMilestoneKey = ''
 
     const tick = (now: number) => {
       frame = requestAnimationFrame(tick)
@@ -1703,7 +1728,8 @@ export function MapCanvas({
 
         const rideCam = metroRideRef.current?.camera
         const hide2dFleet = Boolean(metroRideRef.current)
-        if (!hide2dFleet && now - last2dFleetUpdate >= 120) {
+        const fleetSyncIntervalMs = isFleetMode ? 33 : 50
+        if (!hide2dFleet && now - last2dFleetUpdate >= fleetSyncIntervalMs) {
           last2dFleetUpdate = now
           const fleetSource = map.getSource('metro-fleet-trains') as GeoJSONSource | undefined
           if (fleetSource) {
@@ -1722,6 +1748,25 @@ export function MapCanvas({
                 stationsById,
               ),
             )
+          }
+        }
+
+        // Push throttled live telemetry for the selected/followed fleet train so HUD cards stay in sync
+        const activeFleetHudId = metroSelectedTrainRef.current || metroFollowTrainRef.current
+        if (activeFleetHudId && metroCallbacksRef.current.onFleetTrainTelemetry) {
+          const hudTrain = sampledFleet.find((t) => t.record.id === activeFleetHudId)
+          if (hudTrain) {
+            const fleetMilestoneKey = `${hudTrain.record.id}:${hudTrain.record.status}:${hudTrain.record.direction}:${hudTrain.record.reversalPhase ?? ''}:${hudTrain.record.currentStationId ?? ''}:${hudTrain.record.nextStationId ?? ''}`
+            if (fleetMilestoneKey !== lastFleetMilestoneKey || now - lastFleetTelemetryMs >= 500) {
+              lastFleetMilestoneKey = fleetMilestoneKey
+              lastFleetTelemetryMs = now
+              metroCallbacksRef.current.onFleetTrainTelemetry({
+                ...hudTrain.record,
+                lat: hudTrain.lat,
+                lon: hudTrain.lon,
+                bearing: hudTrain.bearing,
+              })
+            }
           }
         }
 
@@ -2127,9 +2172,14 @@ export function MapCanvas({
     if (!ready || !map || loadedMapRef.current !== map || mode !== 'metro' || !metro) return
     const linesById = new Map(metro.lines.map((item) => [item.id, item]))
     const stationsById = new Map(metro.stations.map((item) => [item.id, item]))
+    const liveSampled = metroFleetMotionRef.current?.sampleAt(Date.now(), 0)
+    const records: MetroLiveTrainRecord[] =
+      liveSampled && liveSampled.length > 0
+        ? liveSampled.map((t) => ({ ...t.record, lat: t.lat, lon: t.lon, bearing: t.bearing }))
+        : (metro.fleetTrains ?? [])
     updateMetroLayerData(map, {
       fleetTrains: buildMetroFleetGeoJson(
-        metro.fleetTrains ?? [],
+        records,
         linesById,
         metro.selectedTrainId ?? '',
         Boolean(metro.ride),

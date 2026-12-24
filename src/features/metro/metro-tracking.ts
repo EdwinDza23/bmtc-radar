@@ -141,7 +141,9 @@ export type MetroPositionEstimator = {
 }
 
 const MAX_METRO_SPEED_KMH = 90
-const TRAPEZOID_RAMP_FRACTION = 0.15
+const MIN_RAMP_FRACTION = 0.14
+const MAX_RAMP_FRACTION = 0.32
+const TARGET_RAMP_SEC = 22
 
 export function nearestCoordIndexRange(
   coords: readonly [number, number][],
@@ -521,26 +523,33 @@ export function interpolateSegmentMotion(
     return { distMeters: elapsedSec >= durationSec ? segmentDistMeters : 0, speedKmh: 0 }
   }
   const u = Math.max(0, Math.min(1, elapsedSec / durationSec))
-  if (durationSec < 10) {
-    const speedKmh = Math.min(MAX_METRO_SPEED_KMH, (segmentDistMeters / durationSec) * 3.6)
-    return { distMeters: segmentDistMeters * u, speedKmh }
-  }
+  if (u <= 0) return { distMeters: 0, speedKmh: 0 }
+  if (u >= 1) return { distMeters: segmentDistMeters, speedKmh: 0 }
 
-  const r = TRAPEZOID_RAMP_FRACTION
-  const vMaxMs = segmentDistMeters / (durationSec * (1 - r))
+  // Smooth C1-velocity / C2-position raised-cosine S-curve profile:
+  // zero acceleration/jerk discontinuity at station departure, cruise entry, braking, and arrival.
+  // Exact integral over [0, 1] equals (1 - r), guaranteeing exact scheduled arrival timing.
+  const r =
+    durationSec < 12
+      ? 0.45
+      : Math.max(MIN_RAMP_FRACTION, Math.min(MAX_RAMP_FRACTION, TARGET_RAMP_SEC / durationSec))
+  const norm = 1 - r
+  const vMaxMs = segmentDistMeters / (durationSec * norm)
   let frac: number
   let speedMs: number
 
   if (u < r) {
-    frac = (u * u) / (2 * r * (1 - r))
-    speedMs = vMaxMs * (u / r)
+    const theta = (Math.PI * u) / r
+    frac = (u * 0.5 - (r / (2 * Math.PI)) * Math.sin(theta)) / norm
+    speedMs = vMaxMs * 0.5 * (1 - Math.cos(theta))
   } else if (u <= 1 - r) {
-    frac = (r / 2 + (u - r)) / (1 - r)
+    frac = (u - r * 0.5) / norm
     speedMs = vMaxMs
   } else {
-    const rem = 1 - u
-    frac = 1 - (rem * rem) / (2 * r * (1 - r))
-    speedMs = vMaxMs * (rem / r)
+    const w = 1 - u
+    const theta = (Math.PI * w) / r
+    frac = 1 - (w * 0.5 - (r / (2 * Math.PI)) * Math.sin(theta)) / norm
+    speedMs = vMaxMs * 0.5 * (1 - Math.cos(theta))
   }
 
   return {

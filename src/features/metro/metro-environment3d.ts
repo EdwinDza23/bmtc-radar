@@ -77,8 +77,8 @@ export function buildTrackFrameSampler(points: LocalPoint[]): TrackFrameSampler 
   const sampleAt = (distMeters: number): TrackFrameSample => {
     const clamped = Math.max(0, Math.min(totalLength, distMeters))
     const p = interpPos(clamped)
-    const back = interpPos(Math.max(0, clamped - 4.5))
-    const ahead = interpPos(Math.min(totalLength, clamped + 4.5))
+    const back = interpPos(Math.max(0, clamped - 8.0))
+    const ahead = interpPos(Math.min(totalLength, clamped + 8.0))
     let dx = ahead.x - back.x
     let dy = ahead.y - back.y
     const len = Math.hypot(dx, dy) || 1

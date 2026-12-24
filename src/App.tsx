@@ -98,6 +98,9 @@ import {
   createMetroLiveFleet,
   type MetroLiveFleet,
   type MetroLiveFleetSnapshot,
+  type MetroLiveTrainRecord,
+  type MetroTrainFeedProvider,
+  type MetroTrainFeedResult,
 } from './features/metro/metro-live'
 import { buildMetroNetworkTrackGeometries } from './features/metro/metro-fleet-motion'
 import { loadMetroScheduleProvider } from './features/metro/metro-schedule-provider'
@@ -320,7 +323,9 @@ function App() {
   const [metroTrackingSnapshot, setMetroTrackingSnapshot] = useState<MetroTrackingState>()
   const metroTimelineRef = useRef<MetroTimelineState | undefined>(undefined)
   const metroFleetRef = useRef<MetroLiveFleet | undefined>(undefined)
+  const metroFleetProviderRef = useRef<MetroTrainFeedProvider | undefined>(undefined)
   const [metroFleetSnapshot, setMetroFleetSnapshot] = useState<MetroLiveFleetSnapshot>()
+  const [liveSelectedMetroTrain, setLiveSelectedMetroTrain] = useState<MetroLiveTrainRecord>()
   const [metroFleetLoading, setMetroFleetLoading] = useState(false)
   const [metroFleetError, setMetroFleetError] = useState('')
   const [metroFleetRetryCount, setMetroFleetRetryCount] = useState(0)
@@ -544,7 +549,9 @@ function App() {
     if (transportMode !== 'metro') {
       metroFleetRef.current?.clear()
       metroFleetRef.current = undefined
+      metroFleetProviderRef.current = undefined
       setMetroFleetSnapshot(undefined)
+      setLiveSelectedMetroTrain(undefined)
       setMetroFleetLoading(false)
       setMetroFleetError('')
       setMetroFleetStale(false)
@@ -598,6 +605,7 @@ function App() {
         }
         const fleet = createMetroLiveFleet({ provider })
         metroFleetRef.current = fleet
+        metroFleetProviderRef.current = provider
         return tickFleet()
       })
       .catch((err: unknown) => {
@@ -630,11 +638,52 @@ function App() {
     }
   }, [metroFleetRetryCount, transportMode])
 
-  const selectedMetroTrain = useMemo(
-    () =>
-      selectedMetroTrainId ? metroFleetSnapshot?.trainsById.get(selectedMetroTrainId) : undefined,
-    [metroFleetSnapshot, selectedMetroTrainId],
+  const metroFleetEvaluator = useCallback(
+    (nowMs: number): { status: 'ok' | 'error'; trains: readonly MetroLiveTrainRecord[]; evaluatedAtMs: number } => {
+      const provider = metroFleetProviderRef.current
+      if (!provider) return { status: 'error', trains: [], evaluatedAtMs: nowMs }
+      const result = provider.getTrainsAt(nowMs) as MetroTrainFeedResult
+      if (!result || typeof (result as unknown as Promise<unknown>).then === 'function') {
+        return { status: 'error', trains: [], evaluatedAtMs: nowMs }
+      }
+      return {
+        status: result.status,
+        trains: result.trains,
+        evaluatedAtMs: result.evaluatedAtMs,
+      }
+    },
+    [],
   )
+
+  const handleMetroFleetTelemetry = useCallback((record: MetroLiveTrainRecord) => {
+    setLiveSelectedMetroTrain((prev) => {
+      if (
+        prev &&
+        prev.id === record.id &&
+        prev.status === record.status &&
+        prev.direction === record.direction &&
+        prev.reversalPhase === record.reversalPhase &&
+        prev.currentStationId === record.currentStationId &&
+        prev.nextStationId === record.nextStationId &&
+        Math.abs(prev.speedKmh - record.speedKmh) < 0.5 &&
+        Math.abs(prev.bearing - record.bearing) < 1 &&
+        Math.abs(prev.progressPercentage - record.progressPercentage) < 0.2
+      ) {
+        return prev
+      }
+      return record
+    })
+  }, [])
+
+  const selectedMetroTrain = useMemo(() => {
+    if (!selectedMetroTrainId) return undefined
+    if (liveSelectedMetroTrain?.id === selectedMetroTrainId) return liveSelectedMetroTrain
+    return metroFleetSnapshot?.trainsById.get(selectedMetroTrainId)
+  }, [liveSelectedMetroTrain, metroFleetSnapshot, selectedMetroTrainId])
+
+  useEffect(() => {
+    if (!selectedMetroTrainId) setLiveSelectedMetroTrain(undefined)
+  }, [selectedMetroTrainId])
 
   const selectedMetroTrainIndex = useMemo(() => {
     if (!selectedMetroTrainId || !metroFleetSnapshot?.trains.length) return 0
@@ -1729,9 +1778,14 @@ function App() {
                 fleetRideActive: metroFleetRideActive,
                 fleetEvaluatedAtMs: metroFleetSnapshot?.evaluatedAtMs,
                 fleetStatus: metroFleetSnapshot?.status,
+                fleetEvaluator:
+                  metroFleetProviderRef.current?.id === 'metro-gtfs-schedule'
+                    ? metroFleetEvaluator
+                    : undefined,
                 cameraResetCount: metroCameraResetCount,
                 getLiveTracking: getMetroLiveTracking,
                 onTrackingTelemetry: handleMetroTelemetrySync,
+                onFleetTrainTelemetry: handleMetroFleetTelemetry,
                 onRideWebGLUnavailable: handleMetroWebGLFallback,
                 onSelectLine: openMetroLine,
                 onSelectStation: openMetroStation,

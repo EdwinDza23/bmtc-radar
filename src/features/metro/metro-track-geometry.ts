@@ -270,21 +270,52 @@ export function removeMetroStationPinArtifacts(
           if (dev > maxDev) maxDev = dev
         }
 
-        // Collapse the Z-jog / hairpin cluster into a single midpoint only when it stays
-        // close to the corridor (preserving legitimate wide curves while removing pin spurs).
+        // Collapse the Z-jog / hairpin cluster without pulling a straight corridor sideways
+        // toward an off-corridor station pin spur.
         if (hasSharpBend && maxDev <= 18) {
-          let sx = 0
-          let sy = 0
-          const count = endIdx - i + 1
-          for (let k = i; k <= endIdx; k++) {
-            sx += pts[k]!.x
-            sy += pts[k]!.y
+          const anchorFirst = pts[i]!
+          const anchorLast = pts[endIdx]!
+          const anchorGap = Math.hypot(anchorLast.x - anchorFirst.x, anchorLast.y - anchorFirst.y)
+          let replacement: LocalTrackPoint
+
+          if (anchorGap <= 2.5) {
+            // Exact out-and-back station-pin spike (A -> pin -> A'): keep only the corridor
+            // anchor midpoint, never averaging in the protruding pin vertex.
+            replacement = {
+              x: (anchorFirst.x + anchorLast.x) * 0.5,
+              y: (anchorFirst.y + anchorLast.y) * 0.5,
+            }
+          } else {
+            // Asymmetric station-pin detour: average only vertices closest to the straight
+            // chord prev -> after (excluding protruding pin spikes > 2m beyond the best anchor).
+            let minDev = Infinity
+            const devs: number[] = []
+            for (let k = i; k <= endIdx; k++) {
+              const dev = distPointToSegment(pts[k]!, prev, after)
+              devs.push(dev)
+              if (dev < minDev) minDev = dev
+            }
+            const keepTol = minDev + 1.8
+            let sx = 0
+            let sy = 0
+            let count = 0
+            for (let k = i; k <= endIdx; k++) {
+              if (devs[k - i]! <= keepTol) {
+                sx += pts[k]!.x
+                sy += pts[k]!.y
+                count++
+              }
+            }
+            replacement =
+              count > 0
+                ? { x: sx / count, y: sy / count }
+                : { x: (anchorFirst.x + anchorLast.x) * 0.5, y: (anchorFirst.y + anchorLast.y) * 0.5 }
           }
-          const mid: LocalTrackPoint = { x: sx / count, y: sy / count }
-          // If the midpoint itself is essentially collinear with prev -> after (< 0.8m offset),
-          // drop it entirely so the straight corridor stays arrow-straight with zero bend!
-          if (distPointToSegment(mid, prev, after) > 0.8) {
-            next.push(mid)
+
+          // If the replacement itself is essentially collinear with prev -> after (< 0.8m offset),
+          // drop it entirely so the straight corridor stays arrow-straight with zero bend.
+          if (distPointToSegment(replacement, prev, after) > 0.8) {
+            next.push(replacement)
           }
           i = endIdx + 1
           changed = true

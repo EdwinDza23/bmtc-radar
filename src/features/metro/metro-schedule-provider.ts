@@ -1354,6 +1354,10 @@ export function createMetroScheduleProvider(
 
   const getTrainsAt = (nowMs = Date.now()): MetroTrainFeedResult => {
     const { dateStr, timeSec } = getIstDateAndTimeSec(nowMs)
+    // Preserve sub-second precision for smooth 60fps/120fps train motion while keeping
+    // `serviceTimeSec` as whole integer seconds for timetable display compatibility.
+    const fractionalSec = (((nowMs % 1000) + 1000) % 1000) / 1000
+    const evalTimeSec = timeSec + fractionalSec
     const prevDateStr = previousGtfsDate(dateStr)
 
     const trains: MetroLiveTrainRecord[] = []
@@ -1362,10 +1366,10 @@ export function createMetroScheduleProvider(
     const diagnostics: MetroFeedDiagnostic[] = [...staticDiagnostics]
 
     const todayResult = enableTerminalReversal
-      ? evaluateCyclicServiceWindow(dateStr, timeSec, nowMs, trains, emittedIds)
+      ? evaluateCyclicServiceWindow(dateStr, evalTimeSec, nowMs, trains, emittedIds)
       : evaluateServiceWindow(
           dateStr,
-          timeSec,
+          evalTimeSec,
           nowMs,
           trains,
           emittedIds,
@@ -1375,14 +1379,14 @@ export function createMetroScheduleProvider(
     const prevResult = enableTerminalReversal
       ? evaluateCyclicServiceWindow(
           prevDateStr,
-          timeSec + SECONDS_PER_DAY,
+          evalTimeSec + SECONDS_PER_DAY,
           nowMs,
           trains,
           emittedIds,
         )
       : evaluateServiceWindow(
           prevDateStr,
-          timeSec + SECONDS_PER_DAY,
+          evalTimeSec + SECONDS_PER_DAY,
           nowMs,
           trains,
           emittedIds,
