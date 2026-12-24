@@ -1,0 +1,398 @@
+{
+  "schema": 1,
+  "source": "BMRCL Official / Namma Metro Phase 1 & Phase 2 Engineering Reference",
+  "lastVerifiedAt": "2026-12-24",
+  "corridors": [
+    {
+      "lineId": "yellow",
+      "defaultMetroZ": 10.2,
+      "defaultViaductWidthMeters": 4.8,
+      "defaultPillarSpacingMeters": 28,
+      "anchors": [
+        {
+          "stationId": "rv_road",
+          "offsetMeters": 0,
+          "metroZ": 10.2,
+          "structure": "elevated_standard",
+          "viaductWidthMeters": 4.8,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "ragigudda",
+          "offsetMeters": -440,
+          "metroZ": 10.2,
+          "roadFlyoverZ": 0.06,
+          "structure": "elevated_standard",
+          "roadWidthMeters": 17.6,
+          "viaductWidthMeters": 4.8,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "ragigudda",
+          "offsetMeters": -220,
+          "metroZ": 16.0,
+          "roadFlyoverZ": 8.0,
+          "structure": "double_decker",
+          "roadWidthMeters": 17.6,
+          "viaductWidthMeters": 5.2,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "ragigudda",
+          "offsetMeters": 0,
+          "metroZ": 16.2,
+          "roadFlyoverZ": 8.0,
+          "structure": "double_decker",
+          "roadWidthMeters": 17.6,
+          "viaductWidthMeters": 5.2,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "jayadeva_hospital",
+          "offsetMeters": -180,
+          "metroZ": 16.8,
+          "roadFlyoverZ": 8.2,
+          "structure": "double_decker",
+          "roadWidthMeters": 18.0,
+          "viaductWidthMeters": 5.2,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "jayadeva_hospital",
+          "offsetMeters": 0,
+          "metroZ": 19.2,
+          "roadFlyoverZ": 8.5,
+          "structure": "interchange_hub",
+          "roadWidthMeters": 18.0,
+          "viaductWidthMeters": 5.4,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "jayadeva_hospital",
+          "offsetMeters": 180,
+          "metroZ": 16.6,
+          "roadFlyoverZ": 8.1,
+          "structure": "double_decker",
+          "roadWidthMeters": 17.6,
+          "viaductWidthMeters": 5.2,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "btm_layout",
+          "offsetMeters": 0,
+          "metroZ": 16.0,
+          "roadFlyoverZ": 8.0,
+          "structure": "double_decker",
+          "roadWidthMeters": 17.6,
+          "viaductWidthMeters": 5.2,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "central_silk_board",
+          "offsetMeters": -180,
+          "metroZ": 16.4,
+          "roadFlyoverZ": 8.2,
+          "structure": "double_decker",
+          "roadWidthMeters": 18.0,
+          "viaductWidthMeters": 5.2,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "central_silk_board",
+          "offsetMeters": 0,
+          "metroZ": 17.4,
+          "roadFlyoverZ": 8.8,
+          "structure": "interchange_hub",
+          "roadWidthMeters": 18.0,
+          "viaductWidthMeters": 5.4,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "central_silk_board",
+          "offsetMeters": 220,
+          "metroZ": 15.8,
+          "roadFlyoverZ": 8.0,
+          "structure": "double_decker",
+          "roadWidthMeters": 16.0,
+          "viaductWidthMeters": 5.0,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "bommanahalli",
+          "offsetMeters": -420,
+          "metroZ": 10.4,
+          "roadFlyoverZ": 0.06,
+          "structure": "elevated_standard",
+          "roadWidthMeters": 16.0,
+          "viaductWidthMeters": 4.8,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "bommanahalli",
+          "offsetMeters": 0,
+          "metroZ": 10.2,
+          "structure": "elevated_standard",
+          "viaductWidthMeters": 4.8,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "bommasandra",
+          "offsetMeters": 0,
+          "metroZ": 10.0,
+          "structure": "elevated_standard",
+          "viaductWidthMeters": 4.8,
+          "pillarSpacingMeters": 28
+        }
+      ],
+      "roadDecks": [
+        {
+          "id": "silk-board-orr-ramp",
+          "corridorId": "yellow",
+          "role": "flyover_ramp",
+          "coords": [
+            [77.62057, 12.91658],
+            [77.62215, 12.91705],
+            [77.62425, 12.9181],
+            [77.6267, 12.91935],
+            [77.6291, 12.92045]
+          ],
+          "zProfileMeters": [8.8, 10.6, 8.2, 4.1, 0.08],
+          "widthMeters": 9.0,
+          "laneCount": 2,
+          "hasCrashBarrier": true,
+          "hasPiers": true,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "id": "silk-board-hosur-loop",
+          "corridorId": "yellow",
+          "role": "flyover_ramp",
+          "coords": [
+            [77.62299, 12.91655],
+            [77.62385, 12.9154],
+            [77.62485, 12.9136],
+            [77.6261, 12.9114]
+          ],
+          "zProfileMeters": [8.0, 6.2, 2.8, 0.08],
+          "widthMeters": 9.0,
+          "laneCount": 2,
+          "hasCrashBarrier": true,
+          "hasPiers": true,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "id": "silk-board-orr-ground",
+          "corridorId": "yellow",
+          "role": "ground_arterial",
+          "coords": [
+            [77.6195, 12.91658],
+            [77.6235, 12.9176],
+            [77.6295, 12.9206]
+          ],
+          "zProfileMeters": [0.04, 0.04, 0.04],
+          "widthMeters": 24.0,
+          "laneCount": 6,
+          "hasCrashBarrier": false,
+          "hasPiers": false
+        },
+        {
+          "id": "jayadeva-bannerghatta-ground",
+          "corridorId": "yellow",
+          "role": "ground_arterial",
+          "coords": [
+            [77.59962, 12.9102],
+            [77.59997, 12.91673],
+            [77.6003, 12.9235]
+          ],
+          "zProfileMeters": [0.04, 0.04, 0.04],
+          "widthMeters": 22.0,
+          "laneCount": 4,
+          "hasCrashBarrier": false,
+          "hasPiers": false
+        }
+      ]
+    },
+    {
+      "lineId": "pink",
+      "defaultMetroZ": 10.6,
+      "defaultViaductWidthMeters": 4.8,
+      "defaultPillarSpacingMeters": 28,
+      "anchors": [
+        {
+          "stationId": "kalena_agrahara",
+          "offsetMeters": 0,
+          "metroZ": 10.5,
+          "structure": "elevated_standard",
+          "viaductWidthMeters": 4.8,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "jp_nagar_4th_phase",
+          "offsetMeters": 0,
+          "metroZ": 10.8,
+          "structure": "elevated_standard",
+          "viaductWidthMeters": 4.8,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "jayadeva_hospital",
+          "offsetMeters": -340,
+          "metroZ": 11.4,
+          "structure": "elevated_standard",
+          "viaductWidthMeters": 4.8,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "jayadeva_hospital",
+          "offsetMeters": -60,
+          "metroZ": 27.5,
+          "structure": "interchange_hub",
+          "viaductWidthMeters": 5.4,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "jayadeva_hospital",
+          "offsetMeters": 60,
+          "metroZ": 27.5,
+          "structure": "interchange_hub",
+          "viaductWidthMeters": 5.4,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "jayadeva_hospital",
+          "offsetMeters": 360,
+          "metroZ": 11.2,
+          "structure": "elevated_standard",
+          "viaductWidthMeters": 4.8,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "tavarekere",
+          "offsetMeters": 0,
+          "metroZ": 11.0,
+          "structure": "elevated_standard",
+          "viaductWidthMeters": 4.8,
+          "pillarSpacingMeters": 28
+        }
+      ]
+    },
+    {
+      "lineId": "purple",
+      "defaultMetroZ": 10.0,
+      "defaultViaductWidthMeters": 4.8,
+      "defaultPillarSpacingMeters": 28,
+      "anchors": [
+        {
+          "stationId": "whitefield",
+          "offsetMeters": 0,
+          "metroZ": 10.0,
+          "structure": "elevated_standard"
+        },
+        {
+          "stationId": "benniganahalli",
+          "offsetMeters": 0,
+          "metroZ": 10.0,
+          "structure": "elevated_standard"
+        },
+        {
+          "stationId": "baiyappanahalli",
+          "offsetMeters": -220,
+          "metroZ": 0.45,
+          "structure": "at_grade"
+        },
+        {
+          "stationId": "baiyappanahalli",
+          "offsetMeters": 220,
+          "metroZ": 0.45,
+          "structure": "at_grade"
+        },
+        {
+          "stationId": "swami_vivekananda_road",
+          "offsetMeters": 0,
+          "metroZ": 10.0,
+          "structure": "elevated_standard"
+        },
+        {
+          "stationId": "mg_road",
+          "offsetMeters": 0,
+          "metroZ": 10.0,
+          "structure": "elevated_standard"
+        },
+        {
+          "stationId": "mg_road",
+          "offsetMeters": 220,
+          "metroZ": 9.8,
+          "structure": "elevated_standard"
+        },
+        {
+          "stationId": "cubbon_park",
+          "offsetMeters": -180,
+          "metroZ": -8.5,
+          "structure": "underground"
+        },
+        {
+          "stationId": "ksr_railway_station",
+          "offsetMeters": 180,
+          "metroZ": -8.5,
+          "structure": "underground"
+        },
+        {
+          "stationId": "magadi_road",
+          "offsetMeters": -220,
+          "metroZ": 10.0,
+          "structure": "elevated_standard"
+        },
+        {
+          "stationId": "challaghatta",
+          "offsetMeters": 0,
+          "metroZ": 10.0,
+          "structure": "elevated_standard"
+        }
+      ]
+    },
+    {
+      "lineId": "green",
+      "defaultMetroZ": 10.0,
+      "defaultViaductWidthMeters": 4.8,
+      "defaultPillarSpacingMeters": 28,
+      "anchors": [
+        {
+          "stationId": "madavara",
+          "offsetMeters": 0,
+          "metroZ": 10.0,
+          "structure": "elevated_standard"
+        },
+        {
+          "stationId": "srirampura",
+          "offsetMeters": 0,
+          "metroZ": 9.8,
+          "structure": "elevated_standard"
+        },
+        {
+          "stationId": "mantri_square_sampige_road",
+          "offsetMeters": -180,
+          "metroZ": -8.5,
+          "structure": "underground"
+        },
+        {
+          "stationId": "chickpete",
+          "offsetMeters": 160,
+          "metroZ": -8.5,
+          "structure": "underground"
+        },
+        {
+          "stationId": "krishna_rajendra_market",
+          "offsetMeters": -180,
+          "metroZ": 10.0,
+          "structure": "elevated_standard"
+        },
+        {
+          "stationId": "silk_institute",
+          "offsetMeters": 0,
+          "metroZ": 10.0,
+          "structure": "elevated_standard"
+        }
+      ]
+    }
+  ]
+}

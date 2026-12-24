@@ -7,6 +7,8 @@ import {
   geoDistanceMeters,
 } from '../../core/tracking.ts'
 import type { MetroLiveTrainRecord } from './metro-live.ts'
+import { buildTrackElevationSampler } from './metro-elevation.ts'
+import type { MetroInfrastructureSnapshot } from './metro-infrastructure.types.ts'
 import { smoothMetroTrackPoints } from './metro-environment3d.ts'
 import { isLineVisible } from './metro-network.ts'
 import {
@@ -439,6 +441,7 @@ function resolveLineGrade(line: MetroLine, network: MetroNetworkSnapshot): Metro
 export function buildMetroNetworkTrackGeometries(
   network: MetroNetworkSnapshot,
   shapes: MetroShapesMap,
+  infrastructure?: MetroInfrastructureSnapshot,
 ): MetroLegTrackGeometry[] {
   const stationsById = new Map<string, MetroStation>(
     network.stations.map((station) => [station.id, station]),
@@ -461,7 +464,20 @@ export function buildMetroNetworkTrackGeometries(
     if (encoded) {
       const decoded = decodePolyline(encoded)
       if (decoded.length >= 2) {
-        coords = decoded
+        const originLon = decoded[0]![0]
+        const originLat = decoded[0]![1]
+        const mLat = 111_320
+        const mLon = mLat * Math.cos((originLat * Math.PI) / 180)
+        const smoothedLocal = smoothMetroTrackPoints(
+          decoded.map(([lon, lat]) => ({
+            x: (lon - originLon) * mLon,
+            y: (lat - originLat) * mLat,
+          })),
+        )
+        coords =
+          smoothedLocal.length >= 2
+            ? smoothedLocal.map((p) => [originLon + p.x / mLon, originLat + p.y / mLat])
+            : decoded
         geometrySource = 'shape'
       }
     }
@@ -523,6 +539,27 @@ export function buildMetroNetworkTrackGeometries(
       }
     })
 
+    const baseGrade = resolveLineGrade(line, network)
+    const corridorProfile = infrastructure?.corridors.find((c) => c.lineId === line.id)
+    const elevationSampler = corridorProfile
+      ? buildTrackElevationSampler({
+          lineId: line.id,
+          coords,
+          cumDistMeters,
+          stationsById,
+          profile: corridorProfile,
+          fallbackGrade: baseGrade,
+        })
+      : undefined
+    const grade: MetroInfrastructureGrade = elevationSampler
+      ? elevationSampler.hasElevated
+        ? 'elevated'
+        : baseGrade === 'neutral' &&
+            elevationSampler.knots.some((k) => k.structure === 'underground')
+          ? 'underground'
+          : baseGrade
+      : baseGrade
+
     tracks.push({
       legIndex: tracks.length,
       lineId: line.id,
@@ -534,7 +571,9 @@ export function buildMetroNetworkTrackGeometries(
       stationDistMeters,
       stationCoords,
       geometrySource,
-      grade: resolveLineGrade(line, network),
+      grade,
+      elevationSampler,
+      corridorProfile,
     })
   }
 

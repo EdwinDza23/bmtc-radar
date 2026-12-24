@@ -197,6 +197,7 @@ export function computeRideCameraTarget(params: {
   lookPitch?: number
   windowSide?: WindowSide
   baseElevationMeters?: number
+  pitchRad?: number
   consistMidOffsetMeters?: number
   cabForwardMeters?: number
   windowCoachOffsetMeters?: number
@@ -220,6 +221,7 @@ export function computeRideCameraTarget(params: {
     lookPitch = 0,
     windowSide = 'right',
     baseElevationMeters = 0,
+    pitchRad = 0,
     consistMidOffsetMeters = -14,
     cabForwardMeters = 8.4,
     windowCoachOffsetMeters = -16.5,
@@ -269,6 +271,11 @@ export function computeRideCameraTarget(params: {
     )
     const swayZ =
       isMoving && !reducedMotion ? 0.015 * Math.sin(travelDistanceMeters * 0.22) : 0
+    const gradeAimDelta = mode === 'metro' ? Math.sin(pitchRad) * 76 : 0
+    const aimAlt =
+      pitchRad === 0
+        ? Math.max(baseElevationMeters + 0.35, baseElevationMeters + 1.05 + pitchOffset * 0.35)
+        : baseElevationMeters + 1.05 + gradeAimDelta + pitchOffset * 0.35
     return solveLookAtCamera({
       eye: {
         lat: eyeGeo.lat,
@@ -278,7 +285,7 @@ export function computeRideCameraTarget(params: {
       aim: {
         lat: aimGeo.lat,
         lon: aimGeo.lon,
-        alt: Math.max(baseElevationMeters + 0.35, baseElevationMeters + 1.05 + pitchOffset * 0.35),
+        alt: aimAlt,
       },
       fov: mode === 'metro' ? 54 : 55,
       viewportHeight,
@@ -336,11 +343,12 @@ export function computeRideCameraTarget(params: {
       const narrowPullback = viewportWidth !== undefined && viewportWidth < 520 ? 0.38 : 0
       const chaseCenterOffset = consistMidOffsetMeters * 0.92
       const midGeo = advanceGeoPosition(point.lat, point.lon, heading, chaseCenterOffset)
+      const gradePitchDeg = (pitchRad * 180) / Math.PI
       return {
         center: [midGeo.lon, midGeo.lat],
         zoom: 19.72 - narrowPullback,
         bearing: shortestAngleDelta(heading + 32 + lookYaw),
-        pitch: clampNumber(67 + lookPitch, 28, 78),
+        pitch: clampNumber(67 - gradePitchDeg * 0.65 + lookPitch, 28, 76),
         fov: 46,
         elevation: baseElevationMeters + 1.25,
       }
@@ -388,7 +396,7 @@ export function computeRideCameraTarget(params: {
       center: [midGeo.lon, midGeo.lat],
       zoom: orbitZoom !== undefined ? clampNumber(orbitZoom, 16.8, 20.5) : 19.48 - narrowPullback,
       bearing: shortestAngleDelta(heading + orbitOffset + orbitSpinDegrees),
-      pitch: orbitPitch !== undefined ? clampNumber(orbitPitch, 24, 76) : 62,
+      pitch: orbitPitch !== undefined ? clampNumber(orbitPitch, 22, 74) : 62,
       fov: 45,
       elevation: baseElevationMeters + 1.4,
     }

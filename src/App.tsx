@@ -52,11 +52,13 @@ import {
 import {
   DEFAULT_METRO_FILTERS,
   buildMetroDisplayLines,
+  loadMetroInfrastructure,
   loadMetroNetwork,
   loadMetroPlannedNetwork,
   loadMetroSchedules,
   loadMetroShapes,
 } from './features/metro/metro-network'
+import type { MetroInfrastructureSnapshot } from './features/metro/metro-infrastructure.types'
 import {
   clearMetroFareCache,
   loadMetroFareCatalog,
@@ -115,6 +117,12 @@ import { Slider } from './components/ui/slider'
 import { ToggleGroup, ToggleGroupItem } from './components/ui/toggle-group'
 
 type ThemeMode = 'light' | 'dark' | 'system'
+
+function formatMetroServiceEndLabel(secondsOfDay: number): string {
+  return secondsOfDay >= 86_400
+    ? `${formatSecondsOfDay(secondsOfDay)} next day`
+    : formatSecondsOfDay(secondsOfDay)
+}
 
 function RouteBadge({ route }: { route: Route }) {
   const color = `#${route.color || '158263'}`
@@ -273,6 +281,7 @@ function App() {
   const metroAbortRef = useRef<AbortController | undefined>(undefined)
   const [metroNetwork, setMetroNetwork] = useState<MetroNetworkSnapshot>()
   const [metroPlanned, setMetroPlanned] = useState<MetroPlannedNetworkSnapshot>()
+  const [metroInfrastructure, setMetroInfrastructure] = useState<MetroInfrastructureSnapshot>()
   const [metroShapes, setMetroShapes] = useState<MetroShapesMap>({})
   const [metroSchedules, setMetroSchedules] = useState<MetroScheduleSnapshot>()
   const [metroSchedulesLoading, setMetroSchedulesLoading] = useState(false)
@@ -466,8 +475,9 @@ function App() {
       loadMetroNetwork(controller.signal),
       loadMetroShapes(controller.signal),
       loadMetroPlannedNetwork(controller.signal),
+      loadMetroInfrastructure(controller.signal),
     ])
-      .then(([loadedNetwork, loadedShapes, loadedPlanned]) => {
+      .then(([loadedNetwork, loadedShapes, loadedPlanned, loadedInfra]) => {
         if (
           controller.signal.aborted ||
           !isModeResponseCurrent('metro', epoch, activeModeRef.current, modeEpochRef.current)
@@ -477,6 +487,7 @@ function App() {
         setMetroNetwork(loadedNetwork)
         setMetroShapes(loadedShapes)
         setMetroPlanned(loadedPlanned)
+        setMetroInfrastructure(loadedInfra)
       })
       .catch((error: unknown) => {
         if (error instanceof DOMException && error.name === 'AbortError') return
@@ -688,7 +699,9 @@ function App() {
     const startLabel =
       fleet.serviceStartSec !== undefined ? formatSecondsOfDay(fleet.serviceStartSec) : undefined
     const endLabel =
-      fleet.serviceEndSec !== undefined ? formatSecondsOfDay(fleet.serviceEndSec) : undefined
+      fleet.serviceEndSec !== undefined
+        ? formatMetroServiceEndLabel(fleet.serviceEndSec)
+        : undefined
     const windowLabel = startLabel && endLabel ? `${startLabel}\u2013${endLabel} IST` : undefined
 
     if (running > 0) {
@@ -1168,9 +1181,9 @@ function App() {
   const metroNetworkTracks = useMemo(
     () =>
       metroNetwork && Object.keys(metroShapes).length > 0
-        ? buildMetroNetworkTrackGeometries(metroNetwork, metroShapes)
+        ? buildMetroNetworkTrackGeometries(metroNetwork, metroShapes, metroInfrastructure)
         : [],
-    [metroNetwork, metroShapes],
+    [metroInfrastructure, metroNetwork, metroShapes],
   )
 
   const metroEstimator = useMemo(() => {
@@ -1181,9 +1194,10 @@ function App() {
       network: metroNetwork,
       schedules: metroSchedules,
       shapes: metroShapes,
+      infrastructure: metroInfrastructure,
       dateStr,
     })
-  }, [metroNetwork, metroSchedules, metroSelectedJourney, metroShapes])
+  }, [metroInfrastructure, metroNetwork, metroSchedules, metroSelectedJourney, metroShapes])
 
   const ensureMetroTimeline = useCallback(
     (forceRestart = false) => {
