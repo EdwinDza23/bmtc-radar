@@ -636,25 +636,93 @@ export function createMetroUrbanEnvironment(params: {
 
     const corridorGeo = track.centerlineCoords ?? track.coords
     const rawPts = smoothMetroTrackPoints(corridorGeo.map(([lon, lat]) => toCityXY(lon, lat)))
+    const elevSampler = track.elevationSampler
+    const isPointDeepUnderground = (
+      ratio: number,
+    ): boolean => {
+      if (!elevSampler || !elevSampler.hasUnderground) return false
+      const d = Math.max(0, Math.min(elevSampler.totalLengthMeters, ratio * elevSampler.totalLengthMeters))
+      return elevSampler.sampleAt(d).metroZ <= -5.0
+    }
     if (rawPts.length >= 2) {
-      const pStart = rawPts[0]!
-      const pNext = rawPts[1]!
-      const sDx = pNext.x - pStart.x
-      const sDy = pNext.y - pStart.y
-      const sLen = Math.hypot(sDx, sDy) || 1
-      const pEnd = rawPts[rawPts.length - 1]!
-      const pPrev = rawPts[rawPts.length - 2]!
-      const eDx = pEnd.x - pPrev.x
-      const eDy = pEnd.y - pPrev.y
-      const eLen = Math.hypot(eDx, eDy) || 1
-      indexCorridorPoints(
-        [
-          { x: pStart.x - (sDx / sLen) * 52, y: pStart.y - (sDy / sLen) * 52 },
-          ...rawPts,
-          { x: pEnd.x + (eDx / eLen) * 28, y: pEnd.y + (eDy / eLen) * 28 },
-        ],
-        minClear,
-      )
+      if (!elevSampler?.hasUnderground) {
+        const pStart = rawPts[0]!
+        const pNext = rawPts[1]!
+        const sDx = pNext.x - pStart.x
+        const sDy = pNext.y - pStart.y
+        const sLen = Math.hypot(sDx, sDy) || 1
+        const pEnd = rawPts[rawPts.length - 1]!
+        const pPrev = rawPts[rawPts.length - 2]!
+        const eDx = pEnd.x - pPrev.x
+        const eDy = pEnd.y - pPrev.y
+        const eLen = Math.hypot(eDx, eDy) || 1
+        indexCorridorPoints(
+          [
+            { x: pStart.x - (sDx / sLen) * 52, y: pStart.y - (sDy / sLen) * 52 },
+            ...rawPts,
+            { x: pEnd.x + (eDx / eLen) * 28, y: pEnd.y + (eDy / eLen) * 28 },
+          ],
+          minClear,
+        )
+      } else {
+        // Compute cumulative length so surface buildings above deep bored tunnels (metroZ <= -5.0m)
+        // remain intact while elevated corridors & open portal ramps preserve full clearance.
+        let totalRawLen = 0
+        const cumRaw: number[] = [0]
+        for (let i = 1; i < rawPts.length; i++) {
+          totalRawLen += Math.hypot(
+            rawPts[i]!.x - rawPts[i - 1]!.x,
+            rawPts[i]!.y - rawPts[i - 1]!.y,
+          )
+          cumRaw.push(totalRawLen)
+        }
+        const safeInvTotal = totalRawLen > 1 ? 1 / totalRawLen : 0
+        let run: LocalPoint[] = []
+        const flushRun = () => {
+          if (run.length >= 2) indexCorridorPoints(run, minClear)
+          run = []
+        }
+        for (let i = 0; i < rawPts.length; i++) {
+          const midRatio = (cumRaw[i] ?? 0) * safeInvTotal
+          if (isPointDeepUnderground(midRatio)) {
+            flushRun()
+          } else {
+            run.push(rawPts[i]!)
+          }
+        }
+        flushRun()
+        // Keep approach/tail clearance only when endpoints themselves are above deep tunnel depth
+        if (!isPointDeepUnderground(0)) {
+          const pStart = rawPts[0]!
+          const pNext = rawPts[1]!
+          const sLen = Math.hypot(pNext.x - pStart.x, pNext.y - pStart.y) || 1
+          indexCorridorPoints(
+            [
+              {
+                x: pStart.x - ((pNext.x - pStart.x) / sLen) * 52,
+                y: pStart.y - ((pNext.y - pStart.y) / sLen) * 52,
+              },
+              pStart,
+            ],
+            minClear,
+          )
+        }
+        if (!isPointDeepUnderground(1)) {
+          const pEnd = rawPts[rawPts.length - 1]!
+          const pPrev = rawPts[rawPts.length - 2]!
+          const eLen = Math.hypot(pEnd.x - pPrev.x, pEnd.y - pPrev.y) || 1
+          indexCorridorPoints(
+            [
+              pEnd,
+              {
+                x: pEnd.x + ((pEnd.x - pPrev.x) / eLen) * 28,
+                y: pEnd.y + ((pEnd.y - pPrev.y) / eLen) * 28,
+              },
+            ],
+            minClear,
+          )
+        }
+      }
     }
     for (const rd of track.corridorProfile?.roadDecks ?? []) {
       if (rd.coords.length >= 2) {
@@ -665,6 +733,13 @@ export function createMetroUrbanEnvironment(params: {
       }
     }
     for (const st of track.stationCoords) {
+      if (elevSampler?.hasUnderground) {
+        const stSpec = elevSampler.stationSpecsById?.get(st.stationId)
+        if (stSpec?.infrastructureType === 'underground') continue
+        const stRatio =
+          track.totalLengthMeters > 1 ? st.distMeters / track.totalLengthMeters : 0
+        if (isPointDeepUnderground(stRatio)) continue
+      }
       stationCenters.push(toCityXY(st.lon, st.lat))
     }
   }
