@@ -61,33 +61,35 @@ export function MetroNetworkFilters({ lines, activeFilters, onFiltersChange }: P
         </div>
       )}
       <div className="service-filter metro-network-filter">
-        <ToggleGroup
-          type="multiple"
-          value={activeFilters}
-          onValueChange={(value) => onFiltersChange(value as MetroNetworkFilterCategory[])}
-          variant="outline"
-          size="sm"
-          spacing={1}
-          aria-label="Metro network statuses"
-        >
-          {METRO_NETWORK_FILTERS.map(({ id, label, renderStyle }) => {
-            const count = lines.filter((line) =>
-              matchesMetroNetworkFilter(line.status, [id]),
-            ).length
-            return (
-              <ToggleGroupItem
-                key={id}
-                value={id}
-                aria-label={`${label}, ${count} lines`}
-                className="service-filter-item metro-filter-item"
-              >
-                <MetroLineSwatch renderStyle={renderStyle} width={18} />
-                <span>{label}</span>
-                <span className="service-count">{count}</span>
-              </ToggleGroupItem>
-            )
-          })}
-        </ToggleGroup>
+        <div className="metro-filter-scroll">
+          <ToggleGroup
+            type="multiple"
+            value={activeFilters}
+            onValueChange={(value) => onFiltersChange(value as MetroNetworkFilterCategory[])}
+            variant="outline"
+            size="sm"
+            spacing={1}
+            aria-label="Metro network statuses"
+          >
+            {METRO_NETWORK_FILTERS.map(({ id, label, renderStyle }) => {
+              const count = lines.filter((line) =>
+                matchesMetroNetworkFilter(line.status, [id]),
+              ).length
+              return (
+                <ToggleGroupItem
+                  key={id}
+                  value={id}
+                  aria-label={`${label}, ${count} lines`}
+                  className="service-filter-item metro-filter-item"
+                >
+                  <MetroLineSwatch renderStyle={renderStyle} width={18} />
+                  <span>{label}</span>
+                  <span className="service-count">{count}</span>
+                </ToggleGroupItem>
+              )
+            })}
+          </ToggleGroup>
+        </div>
         <button
           type="button"
           className={`metro-legend-trigger${legendOpen ? ' is-active' : ''}`}

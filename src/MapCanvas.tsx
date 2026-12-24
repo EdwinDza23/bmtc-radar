@@ -117,7 +117,7 @@ type Props = {
   metro?: MetroMapProps
   locateRequest: number
   location?: { lat: number; lon: number }
-  onLocate: (position: { lat: number; lon: number } | undefined) => void
+  onLocate: (position: { lat: number; lon: number } | undefined, errorMessage?: string) => void
   onRequestLocate: () => void
   sidebarCollapsed: boolean
   mapTheme: 'light' | 'dark'
@@ -177,7 +177,7 @@ function mapPadding(map: MapInstance, sidebarCollapsed: boolean) {
       right: 20,
     }
   }
-  return { top: 76, bottom: 100, left: sidebarCollapsed ? 82 : 420, right: 70 }
+  return { top: 76, bottom: 100, left: sidebarCollapsed ? 82 : 456, right: 108 }
 }
 
 type VehicleMotion = {
@@ -2531,7 +2531,7 @@ export function MapCanvas({
     if (handledLocateRequest.current === locateRequest) return
     handledLocateRequest.current = locateRequest
     if (!navigator.geolocation) {
-      onLocate(undefined)
+      onLocate(undefined, 'Location is not supported by this browser.')
       return
     }
     navigator.geolocation.getCurrentPosition(
@@ -2551,7 +2551,15 @@ export function MapCanvas({
         mapRef.current?.flyTo({ center: point, zoom: 13.5, duration: 700 })
         onLocate({ lat: coords.latitude, lon: coords.longitude })
       },
-      () => onLocate(undefined),
+      (error) => {
+        const message =
+          error.code === error.PERMISSION_DENIED
+            ? 'Location permission was denied. Enable it in browser settings to see nearby stops.'
+            : error.code === error.TIMEOUT
+              ? 'Location request timed out. Please try again.'
+              : 'Could not determine your location right now.'
+        onLocate(undefined, message)
+      },
       { enableHighAccuracy: true, timeout: 10_000, maximumAge: 30_000 },
     )
   }, [locateRequest, onLocate, ready])

@@ -130,7 +130,11 @@ function formatMetroServiceEndLabel(secondsOfDay: number): string {
 function RouteBadge({ route }: { route: Route }) {
   const color = `#${route.color || '158263'}`
   return (
-    <span className="route-badge" style={{ '--route-color': color } as CSSProperties}>
+    <span
+      className="route-badge"
+      title={route.number}
+      style={{ '--route-color': color } as CSSProperties}
+    >
       {route.number}
     </span>
   )
@@ -179,6 +183,7 @@ function StopPicker({
   onBlurOutside,
   onChange,
   onSelect,
+  onClear,
 }: {
   label: string
   placeholder: string
@@ -189,6 +194,7 @@ function StopPicker({
   onBlurOutside: () => void
   onChange: (value: string) => void
   onSelect: (stop: Stop) => void
+  onClear: () => void
 }) {
   const inputId = useId()
   const listboxId = useId()
@@ -248,6 +254,16 @@ function StopPicker({
           }}
           autoComplete="off"
         />
+        {value && (
+          <button
+            type="button"
+            className="metro-field-clear"
+            onClick={onClear}
+            aria-label={`Clear ${label} stop`}
+          >
+            <X size={14} />
+          </button>
+        )}
       </span>
       {showDropdown && (
         <span id={listboxId} role="listbox" className="journey-suggestions">
@@ -335,7 +351,6 @@ function App() {
   const [metroCameraResetCount, setMetroCameraResetCount] = useState(0)
   const [metroFleetWebglNotice, setMetroFleetWebglNotice] = useState('')
   const [metroFleetStale, setMetroFleetStale] = useState(false)
-  const [metroBadgePhase, setMetroBadgePhase] = useState(0)
 
   const [network, setNetwork] = useState<Network>()
   const [networkError, setNetworkError] = useState('')
@@ -367,8 +382,11 @@ function App() {
   const [rideControlsVisible, setRideControlsVisible] = useState(true)
   const [ridePlaybackSpeed, setRidePlaybackSpeed] = useState<1 | 2 | 4>(1)
   const [location, setLocation] = useState<{ lat: number; lon: number }>()
+  const [locationError, setLocationError] = useState('')
+  const [showAllStopRoutes, setShowAllStopRoutes] = useState(false)
   const [locateRequest, setLocateRequest] = useState(0)
   const [locating, setLocating] = useState(false)
+  const bmtcSearchInputRef = useRef<HTMLInputElement>(null)
   const [clock, setClock] = useState(() => Date.now())
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     try {
@@ -713,15 +731,6 @@ function App() {
     }
   }, [clock, metroFleetSnapshot])
 
-  useEffect(() => {
-    if (transportMode !== 'metro') {
-      setMetroBadgePhase(0)
-      return
-    }
-    const timer = window.setInterval(() => setMetroBadgePhase((phase) => phase + 1), 6000)
-    return () => window.clearInterval(timer)
-  }, [transportMode])
-
   const metroBadge = useMemo(() => {
     if (metroError) return { title: 'Namma Metro', detail: 'Metro data unavailable' }
     if (metroLoading && !metroNetwork) {
@@ -754,15 +763,10 @@ function App() {
     const windowLabel = startLabel && endLabel ? `${startLabel}\u2013${endLabel} IST` : undefined
 
     if (running > 0) {
-      return metroBadgePhase % 2 === 0
-        ? {
-            title: 'Namma Metro',
-            detail: `${running} trains running${windowLabel ? ` · service ${windowLabel}` : ''}`,
-          }
-        : {
-            title: 'Live trains',
-            detail: `${running} running · ${stations} stations${endLabel ? ` · until ${endLabel} IST` : ''}`,
-          }
+      return {
+        title: 'Namma Metro',
+        detail: `${running} scheduled${endLabel ? ` · until ${endLabel} IST` : ''}`,
+      }
     }
 
     if (startLabel && fleet.serviceTimeSec < (fleet.serviceStartSec ?? 0)) {
@@ -782,7 +786,6 @@ function App() {
       detail: windowLabel ? `No trains running · service ${windowLabel}` : `${stations} stations`,
     }
   }, [
-    metroBadgePhase,
     metroError,
     metroFleetError,
     metroFleetLoading,
@@ -914,7 +917,7 @@ function App() {
     document.title =
       transportMode === 'metro'
         ? 'BmtcRadar — Namma Metro · Bengaluru'
-        : 'BmtcRadar — Bengaluru bus map'
+        : 'BmtcRadar — Bengaluru bus & Metro map'
   }, [transportMode])
 
   useEffect(() => {
@@ -1528,6 +1531,7 @@ function App() {
 
   const openStop = useCallback((stop: Stop) => {
     setSelectedStopId(stop.id)
+    setShowAllStopRoutes(false)
     setSelectedRouteId('')
     setSelectedPatternId('')
     setSelectedVehicleId('')
@@ -1597,12 +1601,17 @@ function App() {
     if (playbackRate > 0) setPlaybackRate(speed)
   }
 
-  const handleLocate = useCallback((point: { lat: number; lon: number } | undefined) => {
-    setLocation(point)
-    setLocating(false)
-  }, [])
+  const handleLocate = useCallback(
+    (point: { lat: number; lon: number } | undefined, errorMessage?: string) => {
+      setLocation(point)
+      setLocationError(point ? '' : (errorMessage ?? ''))
+      setLocating(false)
+    },
+    [],
+  )
 
   const locate = () => {
+    setLocationError('')
     setLocating(true)
     setLocateRequest((value) => value + 1)
   }
@@ -1866,6 +1875,8 @@ function App() {
 
         {transportMode === 'metro' ? (
           <MetroSidebar
+            locationError={locationError}
+            onDismissLocationError={() => setLocationError('')}
             network={metroNetwork}
             schedules={metroSchedules}
             schedulesLoading={metroSchedulesLoading}
@@ -1953,6 +1964,7 @@ function App() {
             <div ref={bmtcSearchWrapRef} className="search-wrap">
               <Search className="search-icon" size={18} />
               <input
+                ref={bmtcSearchInputRef}
                 aria-label="Search BMTC bus routes or stops"
                 placeholder="Search bus number or stop"
                 value={query}
@@ -2183,7 +2195,9 @@ function App() {
                           <CircleDot size={15} /> {selectedPattern.stopIds.length} stops
                         </span>
                         <span>
-                          <RouteIcon size={15} /> Direction {Number(selectedPattern.direction) + 1}
+                          <RouteIcon size={15} />{' '}
+                          {selectedPattern.headsign ||
+                            `Direction ${Number(selectedPattern.direction) + 1}`}
                         </span>
                         {loadingShapes && (
                           <span className="geometry-note">Loading route shape…</span>
@@ -2308,17 +2322,32 @@ function App() {
                       </div>
                     )}
                     <div className="stops-heading route-list-title">
-                      <span>Routes at this stop</span>
+                      <span>Routes at this stop ({selectedStop.routes.length})</span>
                       <small>Choose a route to follow its direction</small>
                     </div>
                     <div className="route-list">
-                      {selectedStop.routes.slice(0, 40).map((routeId) => {
+                      {(showAllStopRoutes
+                        ? selectedStop.routes
+                        : selectedStop.routes.slice(0, 40)
+                      ).map((routeId) => {
                         const route = routeMap.get(routeId)
                         return route ? (
                           <RouteRow key={route.id} route={route} onClick={() => openRoute(route)} />
                         ) : null
                       })}
                     </div>
+                    {selectedStop.routes.length > 40 && (
+                      <button
+                        type="button"
+                        className="inline-retry stop-routes-toggle"
+                        onClick={() => setShowAllStopRoutes((v) => !v)}
+                        aria-expanded={showAllStopRoutes}
+                      >
+                        {showAllStopRoutes
+                          ? 'Show fewer routes'
+                          : `Show all ${selectedStop.routes.length} routes`}
+                      </button>
+                    )}
                   </section>
                 </>
               ) : (
@@ -2352,6 +2381,12 @@ function App() {
                           setOriginQuery(stop.name)
                           setOriginStopId(stop.id)
                           setActiveJourneyField('')
+                        }}
+                        onClear={() => {
+                          setOriginQuery('')
+                          setOriginStopId('')
+                          setJourneyResults([])
+                          setJourneyError('')
                         }}
                       />
                       <button
@@ -2393,6 +2428,12 @@ function App() {
                           setDestinationStopId(stop.id)
                           setActiveJourneyField('')
                         }}
+                        onClear={() => {
+                          setDestinationQuery('')
+                          setDestinationStopId('')
+                          setJourneyResults([])
+                          setJourneyError('')
+                        }}
                       />
                     </div>
                     <button
@@ -2409,7 +2450,25 @@ function App() {
                       {journeyLoading && <RefreshCw className="journey-spinner" size={15} />}
                       {journeyLoading ? 'Finding direct buses…' : 'Find buses'}
                     </button>
-                    {journeyError && <p className="journey-message">{journeyError}</p>}
+                    {originStopId && destinationStopId && originStopId === destinationStopId && (
+                      <p className="journey-message" role="status" aria-live="polite">
+                        Choose two different stops to find direct buses.
+                      </p>
+                    )}
+                    {journeyError && (
+                      <div className="journey-error-box" role="status" aria-live="polite">
+                        <p className="journey-message">{journeyError}</p>
+                        {journeyError.includes('No direct bus route') && (
+                          <button
+                            type="button"
+                            className="inline-retry"
+                            onClick={() => switchTransportMode('metro')}
+                          >
+                            Check Namma Metro instead
+                          </button>
+                        )}
+                      </div>
+                    )}
                     {journeyResults.length > 0 && (
                       <div className="journey-results">
                         {journeyResults.map(({ route, pattern, stopCount }) => (
@@ -2429,9 +2488,11 @@ function App() {
                   </section>
                   <div className="landing-actions">
                     <button
+                      type="button"
                       onClick={() => {
                         setSearchMode('routes')
                         setShowResults(true)
+                        window.requestAnimationFrame(() => bmtcSearchInputRef.current?.focus())
                       }}
                     >
                       <RouteIcon size={17} />
@@ -2442,9 +2503,11 @@ function App() {
                       <ArrowUpRight size={16} />
                     </button>
                     <button
+                      type="button"
                       onClick={() => {
                         setSearchMode('stops')
                         setShowResults(true)
+                        window.requestAnimationFrame(() => bmtcSearchInputRef.current?.focus())
                       }}
                     >
                       <MapPin size={17} />
@@ -2455,6 +2518,19 @@ function App() {
                       <ArrowUpRight size={16} />
                     </button>
                   </div>
+                  {locationError && (
+                    <div className="location-feedback" role="status" aria-live="polite">
+                      <span>{locationError}</span>
+                      <button
+                        type="button"
+                        className="location-feedback-close"
+                        onClick={() => setLocationError('')}
+                        aria-label="Dismiss location notice"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  )}
                   {location && (
                     <section className="nearby-section">
                       <div className="landing-section-title">
@@ -2839,6 +2915,15 @@ function App() {
               variant="outline"
               size="icon"
               aria-label="Previous day"
+              disabled={
+                historyRange.start === undefined ||
+                mapDayStart - 86_400_000 + 86_399_000 < historyRange.start
+              }
+              title={
+                historyRange.start === undefined
+                  ? 'No earlier positions captured in this session'
+                  : 'Previous day'
+              }
               onClick={() => {
                 setPlaybackRate(0)
                 setMapTime(mapDayStart - 86_400_000 + selectedMinute * 60_000)
@@ -2856,6 +2941,14 @@ function App() {
               variant="outline"
               size="icon"
               aria-label="Next day"
+              disabled={
+                historyRange.end === undefined || mapDayStart + 86_400_000 > historyRange.end
+              }
+              title={
+                historyRange.end === undefined
+                  ? 'Cannot jump past the latest captured position'
+                  : 'Next day'
+              }
               onClick={() => {
                 setPlaybackRate(0)
                 setMapTime(mapDayStart + 86_400_000 + selectedMinute * 60_000)
@@ -2911,8 +3004,10 @@ function App() {
             </div>
           </section>
           <p className="time-history-note">
-            Past positions are available for up to 6 hours after opening the map. The public BMTC
-            feed does not include archived timetable playback.
+            {historyRange.start !== undefined && historyRange.end !== undefined
+              ? `Captured in this session: ${formatIstTime(historyRange.start)}–${formatIstTime(historyRange.end)} IST (max 6 hours). `
+              : 'No live positions captured in this session yet. '}
+            The public BMTC feed does not include archived timetable playback.
           </p>
           <Button
             className="back-to-now"
