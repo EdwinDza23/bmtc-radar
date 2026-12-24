@@ -58,6 +58,8 @@ type Props = {
   webglFallbackNotice?: string
   activeFilters: MetroNetworkFilterCategory[]
   location?: { lat: number; lon: number }
+  locationError?: string
+  onDismissLocationError?: () => void
   onQueryChange: (query: string) => void
   onSearchTabChange: (tab: 'lines' | 'stations') => void
   onShowResultsChange: (show: boolean) => void
@@ -125,6 +127,8 @@ export function MetroSidebar({
   webglFallbackNotice,
   activeFilters,
   location,
+  locationError,
+  onDismissLocationError,
   onQueryChange,
   onSearchTabChange,
   onShowResultsChange,
@@ -423,6 +427,21 @@ export function MetroSidebar({
             <p>
               Plan operational Metro journeys, compare ticket fares, and inspect future corridors.
             </p>
+            {locationError && (
+              <div className="location-feedback" role="status" aria-live="polite">
+                <span>{locationError}</span>
+                {onDismissLocationError && (
+                  <button
+                    type="button"
+                    className="location-feedback-close"
+                    onClick={onDismissLocationError}
+                    aria-label="Dismiss location notice"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+            )}
 
             {network && (
               <MetroPlanner
