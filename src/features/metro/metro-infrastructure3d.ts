@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import type { ThreeResourceTracker } from '../../core/ride3d-utils.ts'
 import type { RideLightingMode } from '../../core/tracking.ts'
 import {
-  createTreeCanopyGeometry,
+  createAvenueTreeCanopyGeometry,
   createTreeTrunkGeometry,
   type TrackFrameSample,
   type TrackFrameSampler,
@@ -145,10 +145,8 @@ export function createInfrastructureMaterials(
   applyLighting: (mode: RideLightingMode) => void
 } {
   const isDark = initialMode === 'night'
-  const groundTex = tracker.trackTex(
-    createRoadSurfaceTexture({ lanesPerSide: 2, isDark: false, hasCenterMedianMark: true }),
-  )
-  const flyoverTex = tracker.trackTex(
+  // Share one 256×256 road texture between ground arterial and elevated flyover materials
+  const roadTex = tracker.trackTex(
     createRoadSurfaceTexture({ lanesPerSide: 2, isDark: false, hasCenterMedianMark: true }),
   )
   const concreteTex = tracker.trackTex(createConcreteSurfaceTexture())
@@ -156,7 +154,7 @@ export function createInfrastructureMaterials(
   const materials: InfrastructureMaterials = {
     roadGround: tracker.trackMat(
       new THREE.MeshStandardMaterial({
-        map: groundTex,
+        map: roadTex,
         color: isDark ? 0x62707d : 0xd5dbe0,
         roughness: 0.92,
         metalness: 0.04,
@@ -166,7 +164,7 @@ export function createInfrastructureMaterials(
     ),
     roadFlyover: tracker.trackMat(
       new THREE.MeshStandardMaterial({
-        map: flyoverTex,
+        map: roadTex,
         color: isDark ? 0x707e8c : 0xe4e8ec,
         roughness: 0.88,
         metalness: 0.05,
@@ -335,8 +333,8 @@ export function createInfrastructureMaterials(
 }
 
 /**
- * Samples a track polyline at regular intervals plus all elevation transition points
- * so variable-Z viaducts, ramps, and road decks stay smooth on both curves and grades.
+ * Samples a track polyline adaptively — keeping dense spacing on curves, ramps, and
+ * elevation knots while coalescing collinear constant-grade points to reduce vertex memory.
  */
 export function sampleInfrastructureFrames(
   sampler: TrackFrameSampler,
@@ -354,10 +352,51 @@ export function sampleInfrastructureFrames(
     }
   }
   const sorted = [...distSet].sort((a, b) => a - b)
-  return sorted.map((d) => ({
+  const raw = sorted.map((d) => ({
     frame: sampler.sampleAt(d),
     elev: elevSampler.sampleAt(d),
   }))
+  if (raw.length <= 2) return raw
+
+  // Adaptive simplification: merge collinear constant-grade samples up to 4× stepMeters
+  const maxSpan = stepMeters * 4
+  const kept: typeof raw = [raw[0]!]
+  for (let i = 1; i < raw.length - 1; i++) {
+    const prev = kept[kept.length - 1]!
+    const curr = raw[i]!
+    const next = raw[i + 1]!
+    const span = next.frame.distMeters - prev.frame.distMeters
+    let dAngle = curr.frame.angle - prev.frame.angle
+    while (dAngle > Math.PI) dAngle -= Math.PI * 2
+    while (dAngle < -Math.PI) dAngle += Math.PI * 2
+    let dAngleNext = next.frame.angle - curr.frame.angle
+    while (dAngleNext > Math.PI) dAngleNext -= Math.PI * 2
+    while (dAngleNext < -Math.PI) dAngleNext += Math.PI * 2
+    const dzMetro = Math.abs(curr.elev.metroZ - prev.elev.metroZ) + Math.abs(next.elev.metroZ - curr.elev.metroZ)
+    const prevFly = prev.elev.roadFlyoverZ ?? -1
+    const currFly = curr.elev.roadFlyoverZ ?? -1
+    const nextFly = next.elev.roadFlyoverZ ?? -1
+    const dzFly = Math.abs(currFly - prevFly) + Math.abs(nextFly - currFly)
+    const structChanged =
+      curr.elev.structure !== prev.elev.structure ||
+      next.elev.structure !== curr.elev.structure ||
+      (prevFly > 0) !== (currFly > 0) ||
+      (currFly > 0) !== (nextFly > 0)
+
+    if (
+      span <= maxSpan &&
+      !structChanged &&
+      Math.abs(dAngle) < 0.025 &&
+      Math.abs(dAngleNext) < 0.025 &&
+      dzMetro < 0.06 &&
+      dzFly < 0.06
+    ) {
+      continue
+    }
+    kept.push(curr)
+  }
+  kept.push(raw[raw.length - 1]!)
+  return kept
 }
 
 /**
@@ -639,7 +678,7 @@ export function createSharedPierGeometries(tracker: ThreeResourceTracker): Share
     flyoverPoleMast,
     flyoverPoleArm: tracker.trackGeo(new THREE.BoxGeometry(1.15, 0.09, 0.09)),
     flyoverPoleHead: tracker.trackGeo(new THREE.BoxGeometry(0.42, 0.22, 0.09)),
-    avenueCanopy: tracker.trackGeo(createTreeCanopyGeometry()),
+    avenueCanopy: tracker.trackGeo(createAvenueTreeCanopyGeometry()),
     avenueTrunk: tracker.trackGeo(createTreeTrunkGeometry()),
     gantryPost,
     gantryBeam: tracker.trackGeo(new THREE.BoxGeometry(1.0, 0.26, 0.28)),
@@ -746,7 +785,7 @@ export function buildCorridorInfrastructure(params: {
 
   // Corridor boulevard avenue trees along elevated ground arterials
   const avenueTrees: { x: number; y: number; angle: number; scale: number }[] = []
-  const treeStep = compact ? 52 : 34
+  const treeStep = compact ? 64 : 44
   for (let d = 24; d < sampler.totalLength - 24; d += treeStep) {
     if (nearAnyStation(d, 38)) continue
     const e = elevSampler.sampleAt(d)

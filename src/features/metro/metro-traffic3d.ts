@@ -23,6 +23,10 @@ export type TrafficLane = {
   direction: 1 | -1
   speedMps: number
   isFlyover: boolean
+  minX: number
+  maxX: number
+  minY: number
+  maxY: number
   vehicles: {
     phaseMeters: number
     speedFactor: number
@@ -57,6 +61,7 @@ export type MetroRoadTrafficSystem = {
     lighting: RideLightingMode,
     timeSec: number,
   ) => void
+  dispose: () => void
 }
 
 const CAR_COLORS = [
@@ -260,6 +265,16 @@ export function createMetroTrafficSystem(params: {
     const cumDist = buildLaneCumDist(params.samples)
     const totalLength = cumDist[cumDist.length - 1] ?? 0
     if (totalLength < 60) return
+    let minX = Infinity
+    let maxX = -Infinity
+    let minY = Infinity
+    let maxY = -Infinity
+    for (const s of params.samples) {
+      if (s.x < minX) minX = s.x
+      if (s.x > maxX) maxX = s.x
+      if (s.y < minY) minY = s.y
+      if (s.y > maxY) maxY = s.y
+    }
     const lane: TrafficLane = {
       anchor: params.anchor,
       metres: params.metres,
@@ -269,6 +284,10 @@ export function createMetroTrafficSystem(params: {
       direction: params.direction,
       speedMps: params.speedMps,
       isFlyover: params.isFlyover,
+      minX,
+      maxX,
+      minY,
+      maxY,
       vehicles: [],
     }
     populateLaneVehicles(lane, params.seedVal)
@@ -440,7 +459,8 @@ export function createMetroTrafficSystem(params: {
 
   const dummy = new THREE.Object3D()
   const tmpColor = new THREE.Color()
-  const maxVisibleRadiusSq = 680 * 680
+  const maxVisibleRadius = compact ? 480 : 680
+  const maxVisibleRadiusSq = maxVisibleRadius * maxVisibleRadius
 
   const update: MetroRoadTrafficSystem['update'] = (
     frameOrigin,
@@ -465,6 +485,15 @@ export function createMetroTrafficSystem(params: {
       const scaleFactor = lane.metres / frameMetres
       const offsetX = (lane.anchor.x - frameOrigin.x) / frameMetres
       const offsetY = (frameOrigin.y - lane.anchor.y) / frameMetres
+
+      // O(1) bounding-box cull against origin before sampling any vehicle on this lane
+      const bMinX = offsetX + lane.minX * scaleFactor
+      const bMaxX = offsetX + lane.maxX * scaleFactor
+      const bMinY = offsetY + lane.minY * scaleFactor
+      const bMaxY = offsetY + lane.maxY * scaleFactor
+      const nearX = Math.max(bMinX, Math.min(0, bMaxX))
+      const nearY = Math.max(bMinY, Math.min(0, bMaxY))
+      if (nearX * nearX + nearY * nearY > maxVisibleRadiusSq) continue
 
       for (const v of lane.vehicles) {
         if (visibleCount >= cap) break
@@ -532,5 +561,17 @@ export function createMetroTrafficSystem(params: {
     }
   }
 
-  return { group, addCorridor, addRoadDeck, finalize, update }
+  const dispose = () => {
+    bodyInst?.dispose()
+    cabinInst?.dispose()
+    headInst?.dispose()
+    tailInst?.dispose()
+    bodyInst = undefined
+    cabinInst = undefined
+    headInst = undefined
+    tailInst = undefined
+    group.clear()
+  }
+
+  return { group, addCorridor, addRoadDeck, finalize, update, dispose }
 }

@@ -384,6 +384,8 @@ const CELL_DEG = 0.0019 // ~205m cell grid at Bengaluru latitude
 const CORRIDOR_GRID_M = 48
 const MAX_VISIBLE_RADIUS_M = 740
 const EVICT_RADIUS_M = 1180
+const COMPACT_MAX_VISIBLE_RADIUS_M = 520
+const COMPACT_EVICT_RADIUS_M = 860
 
 const RESIDENTIAL_PALETTE = [
   0xede5d8, // warm off-white plaster
@@ -547,8 +549,16 @@ function createFacadeMaterial(isDark: boolean): {
   return { material, uniforms }
 }
 
+export function createAvenueTreeCanopyGeometry(): THREE.BufferGeometry {
+  // Lean 2-tier low-poly canopy (40 tris vs 108 tris for park trees) for roadside avenues
+  const g1 = new THREE.DodecahedronGeometry(2.55, 0)
+  g1.scale(1.18, 1.12, 0.72)
+  g1.translate(0, 0, 4.35)
+  return g1
+}
+
 export function createTreeCanopyGeometry(): THREE.BufferGeometry {
-  // Multi-tiered low-poly Bengaluru rain tree / neem canopy (84 triangles)
+  // Multi-tiered low-poly Bengaluru rain tree / neem canopy
   const g1 = new THREE.DodecahedronGeometry(2.6, 0)
   g1.scale(1.18, 1.12, 0.68)
   g1.translate(0, 0, 4.4)
@@ -1567,7 +1577,8 @@ export function createMetroUrbanEnvironment(params: {
           return da - db
         })
         let built = 0
-        while (pendingBuckets.length > 0 && built < 10) {
+        const cellBudget = compact ? 3 : 6
+        while (pendingBuckets.length > 0 && built < cellBudget) {
           const next = pendingBuckets.shift()!
           const existing = activeCells.get(next.key)
           const chunk = buildCell(next)
@@ -1590,8 +1601,10 @@ export function createMetroUrbanEnvironment(params: {
       }
 
       const leadCity = toCityXY(leadLon, leadLat)
-      const maxVisSq = MAX_VISIBLE_RADIUS_M * MAX_VISIBLE_RADIUS_M
-      const evictSq = EVICT_RADIUS_M * EVICT_RADIUS_M
+      const visRadius = compact ? COMPACT_MAX_VISIBLE_RADIUS_M : MAX_VISIBLE_RADIUS_M
+      const evictRadius = compact ? COMPACT_EVICT_RADIUS_M : EVICT_RADIUS_M
+      const maxVisSq = visRadius * visRadius
+      const evictSq = evictRadius * evictRadius
 
       for (const [key, cell] of activeCells) {
         const dx = cell.centerX - leadCity.x
@@ -1600,6 +1613,9 @@ export function createMetroUrbanEnvironment(params: {
         if (distSq > evictSq) {
           envGroup.remove(cell.group)
           for (const g of cell.geometries) g.dispose()
+          cell.group.traverse((obj) => {
+            if (obj instanceof THREE.InstancedMesh) obj.dispose()
+          })
           for (const dk of cell.dedupKeys) seenBuildings.delete(dk)
           for (const tk of cell.treeKeys) seenTrees.delete(tk)
           for (const rk of cell.roadKeys) seenRoads.delete(rk)
@@ -1624,6 +1640,9 @@ export function createMetroUrbanEnvironment(params: {
       }
       for (const cell of activeCells.values()) {
         for (const g of cell.geometries) g.dispose()
+        cell.group.traverse((obj) => {
+          if (obj instanceof THREE.InstancedMesh) obj.dispose()
+        })
       }
       activeCells.clear()
       pendingBuckets = []
