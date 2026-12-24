@@ -16,7 +16,10 @@ import {
   type TrackFrameSample,
   type TrackFrameSampler,
 } from './metro-environment3d.ts'
-import { buildTrackElevationSampler, type TrackElevationSampler } from './metro-elevation.ts'
+import {
+  buildTrackElevationSampler,
+  type TrackElevationSampler,
+} from './metro-elevation.ts'
 import {
   buildCorridorInfrastructure,
   buildStandaloneRoadDeck,
@@ -25,7 +28,8 @@ import {
   createSharedPierGeometries,
   sampleInfrastructureFrames,
 } from './metro-infrastructure3d.ts'
-import type { MetroLegTrackGeometry } from './metro-tracking.ts'
+import { createMetroTrafficSystem } from './metro-traffic3d.ts'
+import { buildCumulativeDistances, nearestCoordIndexRange, type MetroLegTrackGeometry } from './metro-tracking.ts'
 import {
   createContactShadowTexture,
   createDestinationLedTexture,
@@ -370,14 +374,84 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
   const roofSignGeo = trackGeo(new THREE.PlaneGeometry(5.6, 2.1))
   const roofSignCoreGeo = trackGeo(new THREE.BoxGeometry(0.05, 5.64, 2.14))
 
+  const trafficSystem = createMetroTrafficSystem({
+    tracker,
+    initialMode,
+    compact,
+  })
+  worldGroup.add(trafficSystem.group)
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+
   const legEntries: LegSceneEntry[] = []
   const gradeByLineId = new Map<string, number>()
   const dummy = new THREE.Object3D()
   const builtRoadDecks = new Set<string>()
   const activeLineIds = new Set(tracks.map((t) => t.lineId))
+
+  const sliceContextTrackOutsideActive = (
+    ct: MetroLegTrackGeometry,
+    activeLegs: readonly MetroLegTrackGeometry[],
+  ): MetroLegTrackGeometry[] => {
+    if (ct.coords.length < 4 || activeLegs.length === 0) return []
+    const blocked: [number, number][] = []
+    for (const leg of activeLegs) {
+      if (leg.coords.length < 2) continue
+      const a = nearestCoordIndexRange(ct.coords, leg.coords[0]!, 0)
+      const b = nearestCoordIndexRange(ct.coords, leg.coords[leg.coords.length - 1]!, 0)
+      const lo = Math.max(0, Math.min(a, b))
+      const hi = Math.min(ct.coords.length - 1, Math.max(a, b))
+      blocked.push([lo, hi])
+    }
+    blocked.sort((x, y) => x[0] - y[0])
+    const ranges: [number, number][] = []
+    let cursor = 0
+    for (const [lo, hi] of blocked) {
+      if (lo - cursor >= 2) ranges.push([cursor, lo])
+      cursor = Math.max(cursor, hi)
+    }
+    if (ct.coords.length - 1 - cursor >= 2) ranges.push([cursor, ct.coords.length - 1])
+
+    return ranges.map(([startIdx, endIdx], idx) => {
+      const sliceCoords = ct.coords.slice(startIdx, endIdx + 1)
+      const sliceCum = buildCumulativeDistances(sliceCoords)
+      const baseDist = ct.cumDistMeters[startIdx] ?? 0
+      const endDist = ct.cumDistMeters[endIdx] ?? ct.totalLengthMeters
+      const sliceStations = ct.stationCoords
+        .filter((st) => st.distMeters >= baseDist - 10 && st.distMeters <= endDist + 10)
+        .map((st) => ({ ...st, distMeters: Math.max(0, st.distMeters - baseDist) }))
+      return {
+        ...ct,
+        legIndex: 100 + idx,
+        coords: sliceCoords,
+        cumDistMeters: sliceCum,
+        totalLengthMeters: sliceCum[sliceCum.length - 1] ?? 0,
+        stationCoords: sliceStations,
+        elevationSampler: buildTrackElevationSampler({
+          lineId: ct.lineId,
+          coords: sliceCoords,
+          cumDistMeters: sliceCum,
+          stationsById: stationsById ?? new Map<string, MetroStation>(),
+          profile: ct.corridorProfile,
+          fallbackGrade: ct.grade,
+          fullLineCoords: ct.coords,
+          fullLineCumDistMeters: ct.cumDistMeters,
+        }),
+      }
+    })
+  }
+
   const allRenderTracks: MetroLegTrackGeometry[] = [
     ...tracks,
-    ...contextTracks.filter((ct) => !activeLineIds.has(ct.lineId)),
+    ...contextTracks.flatMap((ct) =>
+      activeLineIds.has(ct.lineId)
+        ? sliceContextTrackOutsideActive(
+            ct,
+            tracks.filter((t) => t.lineId === ct.lineId),
+          )
+        : [ct],
+    ),
   ]
 
   // Build each corridor leg in its own leg-local Mercator anchor to avoid coordinate drift
@@ -434,14 +508,17 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         fallbackGrade: track.grade,
       })
 
-    // Shift distance by -48m so entryLeadPt maps seamlessly before track distance 0
+    // Map smoothed distance proportionally onto rawElevSampler so rails & platforms match track elevation
+    const coreSmoothedLen = Math.max(1, totalLen - 72)
+    const distScale =
+      rawElevSampler.totalLengthMeters > 1 ? rawElevSampler.totalLengthMeters / coreSmoothedLen : 1
     const legElevSampler: TrackElevationSampler = {
       lineId: rawElevSampler.lineId,
       totalLengthMeters: totalLen,
-      knots: rawElevSampler.knots.map((k) => ({ ...k, distMeters: k.distMeters + 48 })),
+      knots: rawElevSampler.knots.map((k) => ({ ...k, distMeters: k.distMeters / distScale + 48 })),
       hasDoubleDecker: rawElevSampler.hasDoubleDecker,
       hasElevated: rawElevSampler.hasElevated,
-      sampleAt: (d: number) => rawElevSampler.sampleAt(d - 48),
+      sampleAt: (d: number) => rawElevSampler.sampleAt((d - 48) * distScale),
     }
 
     const midElev = legElevSampler.sampleAt(totalLen * 0.5).metroZ + 0.18
@@ -557,6 +634,12 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       nearAnyStation,
       compact,
     })
+    trafficSystem.addCorridor({
+      anchor: legAnchor,
+      metres: legMetres,
+      sampler,
+      elevSampler: legElevSampler,
+    })
 
     // Standalone junction ramps & cross-arterials (e.g. Silk Board Ramps, Jayadeva Bannerghatta Rd)
     for (const rd of track.corridorProfile?.roadDecks ?? []) {
@@ -589,6 +672,14 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         hasPiers: rd.hasPiers,
         pillarSpacingMeters: rd.pillarSpacingMeters,
         compact,
+      })
+      trafficSystem.addRoadDeck({
+        anchor: legAnchor,
+        metres: legMetres,
+        sampler: rdSampler,
+        zAtDist,
+        widthMeters: rd.widthMeters,
+        role: rd.role,
       })
     }
 
@@ -1010,6 +1101,8 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     })
   }
 
+  trafficSystem.finalize()
+
   // Bengaluru Urban Environment (buildings with illuminated windows + ground roads + park trees)
   const urbanEnv = createMetroUrbanEnvironment({
     map,
@@ -1222,6 +1315,10 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
   const sunLight = new THREE.DirectionalLight(preset0.sunColor, preset0.sunIntensity)
   sunLight.position.set(...preset0.sunPos)
   scene.add(sunLight)
+  // Soft cool fill opposite the sun so shaded concrete pier caps, bogies, and train flanks retain depth
+  const fillLight = new THREE.DirectionalLight(preset0.hemiSky, 0.55)
+  fillLight.position.set(42, 46, 30)
+  scene.add(fillLight)
 
   const applyLightingMode = (mode: RideLightingMode) => {
     const p = LIGHTING_PRESETS[mode]
@@ -1231,6 +1328,8 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     sunLight.color.setHex(p.sunColor)
     sunLight.intensity = p.sunIntensity
     sunLight.position.set(...p.sunPos)
+    fillLight.color.setHex(p.hemiSky)
+    fillLight.intensity = mode === 'night' ? 0.35 : mode === 'sunset' ? 0.5 : 0.62
     ballastMat.color.setHex(p.ballast)
     sleeperMat.color.setHex(p.sleeper)
     railMat.color.setHex(p.rail)
@@ -1281,6 +1380,8 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     carMerc: MercatorCoordinate,
     lineId: string,
     bearingDeg: number,
+    fallbackZMeters?: number,
+    fallbackPitchRad?: number,
   ): { zMeters: number; pitchRad: number } => {
     let bestLeg: LegSceneEntry | undefined
     let bestDistSq = Infinity
@@ -1306,7 +1407,10 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         pitchRad: dot >= 0 ? e.pitchRad : -e.pitchRad,
       }
     }
-    return { zMeters: gradeByLineId.get(lineId) ?? 0.36, pitchRad: 0 }
+    return {
+      zMeters: fallbackZMeters ?? gradeByLineId.get(lineId) ?? 0.36,
+      pitchRad: fallbackPitchRad ?? 0,
+    }
   }
 
   let smoothedBaseZ = tracks[0]?.elevationSampler
@@ -1402,6 +1506,12 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       }
 
       urbanEnv.update(frameOrigin, frameMetres, anchorGeo.lon, anchorGeo.lat, lightingMode)
+      trafficSystem.update(
+        frameOrigin,
+        frameMetres,
+        lightingMode,
+        reducedMotion ? 0 : performance.now() / 1000,
+      )
 
       if (state.camera === 'map') {
         trainRoot.visible = false
@@ -1445,10 +1555,13 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
             const carMetres = carMerc.meterInMercatorCoordinateUnits()
             const carScale = carMetres / frameMetres
             const carMesh = consist.carGroups[i]!
-            const poseElev =
-              carPose.zMeters !== undefined
-                ? { zMeters: carPose.zMeters, pitchRad: carPose.pitchRad ?? 0 }
-                : resolveCarElevation(carMerc, lineId, carPose.bearing)
+            const poseElev = resolveCarElevation(
+              carMerc,
+              lineId,
+              carPose.bearing,
+              carPose.zMeters,
+              carPose.pitchRad,
+            )
             carMesh.position.set(
               (carMerc.x - frameOrigin.x) / frameMetres,
               (frameOrigin.y - carMerc.y) / frameMetres,

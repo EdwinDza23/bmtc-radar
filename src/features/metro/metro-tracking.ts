@@ -11,6 +11,7 @@ import {
   buildTrackElevationSampler,
   type TrackElevationSampler,
 } from './metro-elevation.ts'
+import { smoothMetroTrackPoints } from './metro-environment3d.ts'
 import type {
   MetroCorridorProfile,
   MetroInfrastructureSnapshot,
@@ -305,11 +306,28 @@ export function buildLegTrackGeometry(
     if (decoded.length >= 2) {
       const startIdx = nearestCoordIndexRange(decoded, [board.lon, board.lat], 0)
       const endIdx = nearestCoordIndexRange(decoded, [alight.lon, alight.lat], 0)
+      let sliced: [number, number][] = []
       if (startIdx < endIdx) {
-        coords = decoded.slice(startIdx, endIdx + 1)
-        geometrySource = 'shape'
+        sliced = decoded.slice(startIdx, endIdx + 1)
       } else if (startIdx > endIdx) {
-        coords = decoded.slice(endIdx, startIdx + 1).reverse()
+        sliced = decoded.slice(endIdx, startIdx + 1).reverse()
+      }
+      if (sliced.length >= 2) {
+        // Match 3D track smoothing so journey consists stay centered on curved rails & skip GTFS spurs.
+        const originLon = sliced[0]![0]
+        const originLat = sliced[0]![1]
+        const mLat = 111_320
+        const mLon = mLat * Math.cos((originLat * Math.PI) / 180)
+        const smoothedLocal = smoothMetroTrackPoints(
+          sliced.map(([lon, lat]) => ({
+            x: (lon - originLon) * mLon,
+            y: (lat - originLat) * mLat,
+          })),
+        )
+        coords =
+          smoothedLocal.length >= 2
+            ? smoothedLocal.map((p) => [originLon + p.x / mLon, originLat + p.y / mLat])
+            : sliced
         geometrySource = 'shape'
       }
     }

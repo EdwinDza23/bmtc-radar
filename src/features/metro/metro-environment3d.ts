@@ -547,7 +547,7 @@ function createFacadeMaterial(isDark: boolean): {
   return { material, uniforms }
 }
 
-function createTreeCanopyGeometry(): THREE.BufferGeometry {
+export function createTreeCanopyGeometry(): THREE.BufferGeometry {
   // Multi-tiered low-poly Bengaluru rain tree / neem canopy (84 triangles)
   const g1 = new THREE.DodecahedronGeometry(2.6, 0)
   g1.scale(1.18, 1.12, 0.68)
@@ -561,7 +561,7 @@ function createTreeCanopyGeometry(): THREE.BufferGeometry {
   return mergeSimpleGeometries([g1, g2, g3])
 }
 
-function createTreeTrunkGeometry(): THREE.BufferGeometry {
+export function createTreeTrunkGeometry(): THREE.BufferGeometry {
   const cyl = new THREE.CylinderGeometry(0.24, 0.42, 3.5, 6)
   cyl.rotateX(Math.PI / 2)
   cyl.translate(0, 0, 1.75)
@@ -802,9 +802,19 @@ export function createMetroUrbanEnvironment(params: {
   const envRoadMat = tracker.trackMat(
     new THREE.MeshStandardMaterial({
       color: isDark ? 0x263442 : 0x56606b,
-      roughness: 0.94,
+      roughness: 0.9,
+      metalness: 0.04,
       polygonOffset: true,
       polygonOffsetFactor: -1,
+    }),
+  )
+  const envRoadMarkMat = tracker.trackMat(
+    new THREE.MeshBasicMaterial({
+      color: isDark ? 0x7b8a99 : 0xe4e8ec,
+      transparent: true,
+      opacity: isDark ? 0.42 : 0.65,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
     }),
   )
 
@@ -1352,15 +1362,20 @@ export function createMetroUrbanEnvironment(params: {
       }
     }
 
-    // Extrude surrounding ground-level OSM roads in 3D at z = 0.018m
+    // Extrude surrounding ground-level OSM roads in 3D at z = 0.018m with dashed lane centerline on major roads
     const roadPos: number[] = []
     const roadNorm: number[] = []
     const roadIdx: number[] = []
+    const markPos: number[] = []
+    const markNorm: number[] = []
+    const markIdx: number[] = []
     for (const rd of bucket.roads) {
       cellRoadKeys.push(rd.dedupKey)
       const localPts = rd.coords.map(([lon, lat]) => toCellLocal(lon, lat))
       if (localPts.length < 2) continue
       const baseVertex = roadPos.length / 3
+      const drawCenterMark = rd.halfWidth >= 3.8
+      const markBase = markPos.length / 3
       for (let i = 0; i < localPts.length; i++) {
         const prev = localPts[Math.max(0, i - 1)]!
         const next = localPts[Math.min(localPts.length - 1, i + 1)]!
@@ -1382,6 +1397,21 @@ export function createMetroUrbanEnvironment(params: {
         if (i > 0) {
           const b = baseVertex + (i - 1) * 2
           roadIdx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2)
+        }
+        if (drawCenterMark) {
+          markPos.push(
+            p.x - nx * 0.11,
+            p.y - ny * 0.11,
+            0.024,
+            p.x + nx * 0.11,
+            p.y + ny * 0.11,
+            0.024,
+          )
+          markNorm.push(0, 0, 1, 0, 0, 1)
+          if (i > 0) {
+            const mb = markBase + (i - 1) * 2
+            markIdx.push(mb, mb + 1, mb + 2, mb + 1, mb + 3, mb + 2)
+          }
         }
       }
     }
@@ -1405,6 +1435,15 @@ export function createMetroUrbanEnvironment(params: {
       roadGeo.computeBoundingSphere()
       cellGeometries.push(roadGeo)
       cellGroup.add(new THREE.Mesh(roadGeo, envRoadMat))
+    }
+    if (markIdx.length > 0) {
+      const markGeo = new THREE.BufferGeometry()
+      markGeo.setAttribute('position', new THREE.Float32BufferAttribute(markPos, 3))
+      markGeo.setAttribute('normal', new THREE.Float32BufferAttribute(markNorm, 3))
+      markGeo.setIndex(markIdx)
+      markGeo.computeBoundingSphere()
+      cellGeometries.push(markGeo)
+      cellGroup.add(new THREE.Mesh(markGeo, envRoadMarkMat))
     }
 
     if (indices.length > 0) {
@@ -1477,6 +1516,8 @@ export function createMetroUrbanEnvironment(params: {
       treeTrunkMat.color.setHex(0x5c4a3a)
       parkPadMat.color.setHex(0xcbe0c2)
       envRoadMat.color.setHex(0x56606b)
+      envRoadMarkMat.color.setHex(0xe4e8ec)
+      envRoadMarkMat.opacity = 0.65
     } else if (mode === 'sunset') {
       facadeUniforms.afterDark.value = 0.48
       facadeUniforms.ambientLift.value = 0.08
@@ -1484,6 +1525,8 @@ export function createMetroUrbanEnvironment(params: {
       treeTrunkMat.color.setHex(0x493b30)
       parkPadMat.color.setHex(0x8ea07f)
       envRoadMat.color.setHex(0x454d58)
+      envRoadMarkMat.color.setHex(0xd8cfc4)
+      envRoadMarkMat.opacity = 0.55
     } else {
       facadeUniforms.afterDark.value = 1.0
       facadeUniforms.ambientLift.value = 0.14
@@ -1491,6 +1534,8 @@ export function createMetroUrbanEnvironment(params: {
       treeTrunkMat.color.setHex(0x2d2620)
       parkPadMat.color.setHex(0x152721)
       envRoadMat.color.setHex(0x263442)
+      envRoadMarkMat.color.setHex(0x7b8a99)
+      envRoadMarkMat.opacity = 0.42
     }
   }
   applyLighting(lastLighting)

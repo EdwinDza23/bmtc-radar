@@ -9,6 +9,7 @@ import {
   dampScalar,
   geoDistanceMeters,
   isWebGLAvailable,
+  shortestAngleDelta,
   smoothRideCameraPose,
   type RideCamera,
   type RideCameraTarget,
@@ -49,6 +50,7 @@ import type { MetroLiveTrainRecord } from './features/metro/metro-live'
 import { sampleTrackElevationAtGeo } from './features/metro/metro-elevation'
 import type { MetroJourneyOption } from './features/metro/metro-routing'
 import type { MetroLegTrackGeometry, MetroTrackingState } from './features/metro/metro-tracking'
+import { sampleTrackPolyline } from './features/metro/metro-tracking'
 import { vehicleMarker } from './vehicleMarkers'
 import { Button } from './components/ui/button'
 import { Compass, House, LocateFixed, Minus, Plus } from 'lucide-react'
@@ -1254,6 +1256,29 @@ export function MapCanvas({
 
   useEffect(() => {
     const map = mapRef.current
+    if (!ready || !map || loadedMapRef.current !== map) return
+    if (!isRiding || activeRideCamera === 'map') {
+      map.dragPan.enable()
+      map.dragRotate.enable()
+      return
+    }
+    if (activeRideCamera === 'orbit') {
+      map.dragPan.disable()
+      map.dragRotate.enable()
+    } else {
+      map.dragPan.disable()
+      map.dragRotate.disable()
+    }
+    return () => {
+      if (mapRef.current === map) {
+        map.dragPan.enable()
+        map.dragRotate.enable()
+      }
+    }
+  }, [activeRideCamera, isRiding, ready])
+
+  useEffect(() => {
+    const map = mapRef.current
     if (!ready || !map || mode !== 'bmtc' || !ride) return
     let cancelled = false
 
@@ -1652,6 +1677,7 @@ export function MapCanvas({
       let camera: RideCamera | undefined
       let windowSide: WindowSide = 'right'
       let baseElev = 0
+      let trackPitchRad = 0
       let consistMidOffset = -14
       let cabForward = 8.4
       let windowCoachOffset = -16.5
@@ -1744,6 +1770,7 @@ export function MapCanvas({
                 : 0.36)
           smoothedMetroElevRef.current = dampScalar(smoothedMetroElevRef.current, targetElev, 6, dtSec)
           baseElev = smoothedMetroElevRef.current
+          trackPitchRad = live.cars[0]?.pitchRad ?? legElevSample?.pitchRad ?? 0
           consistMidOffset = -16.5
           cabForward = 9.0
           travelDistance = live.state.activeLegDistanceMeters
@@ -1779,6 +1806,17 @@ export function MapCanvas({
               : 0.36
           smoothedMetroElevRef.current = dampScalar(smoothedMetroElevRef.current, targetElev, 6, dtSec)
           baseElev = smoothedMetroElevRef.current
+          if (fleetElevSample && lineTrack) {
+            const trackBearing = sampleTrackPolyline(
+              lineTrack.coords,
+              lineTrack.cumDistMeters,
+              targetTrain.distMeters ?? 0,
+            ).bearing
+            const sameDir =
+              Math.abs(shortestAngleDelta((targetTrain.bearing ?? trackBearing) - trackBearing)) <=
+              90
+            trackPitchRad = sameDir ? fleetElevSample.pitchRad : -fleetElevSample.pitchRad
+          }
           consistMidOffset = -16.5
           cabForward = 9.0
           travelDistance = targetTrain.distMeters ?? 0
@@ -1847,7 +1885,8 @@ export function MapCanvas({
         map.triggerRepaint()
       }
 
-      if (pointerDown.current) return
+      const isOrbitDragging = pointerDown.current && camera === 'orbit'
+      if (pointerDown.current && !isOrbitDragging) return
       if (!camera && followPausedByPanRef.current) return
 
       lastRideHeading.current = point.bearing ?? map.getBearing()
@@ -1888,6 +1927,7 @@ export function MapCanvas({
         lookPitch: lookPitchRef.current,
         windowSide,
         baseElevationMeters: baseElev,
+        pitchRad: trackPitchRad,
         consistMidOffsetMeters: consistMidOffset,
         cabForwardMeters: cabForward,
         windowCoachOffsetMeters: windowCoachOffset,
@@ -1904,6 +1944,11 @@ export function MapCanvas({
         transitionProgress: transitionBlendRef.current,
         reducedMotion,
       })
+      if (isOrbitDragging) {
+        nextCam.bearing = map.getBearing()
+        nextCam.pitch = map.getPitch()
+        nextCam.zoom = map.getZoom()
+      }
       smoothedCameraRef.current = nextCam
 
       if (Math.abs(nextCam.fov - lastFovRef.current) > 0.05) {

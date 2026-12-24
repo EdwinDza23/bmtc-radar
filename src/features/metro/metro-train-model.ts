@@ -260,34 +260,35 @@ function addBogiesAndUnderframe(s: MetroSolid) {
 
     // Twin Metro bogies with visible steel wheels, axles, primary suspension & 3rd-rail collector shoes
   for (const bogieY of [-4.95, 4.95]) {
-    s.box('dark', 0, bogieY, 0.5, 2.24, 3.3, 0.28, 0.9)
+    s.box('dark', 0, bogieY, 0.5, 2.08, 3.3, 0.28, 0.9)
     for (const side of [-1, 1]) {
-      // Sideframe & primary suspension dampers
-      s.box('dark', side * 1.12, bogieY, 0.52, 0.22, 3.05, 0.28, 0.92)
-      s.box('metal', side * 1.24, bogieY, 0.6, 0.08, 2.55, 0.09, 1.0)
+      // Sideframe & primary suspension dampers outside 1.44m wheelset
+      s.box('dark', side * 0.98, bogieY, 0.52, 0.2, 3.05, 0.28, 0.92)
+      s.box('metal', side * 1.09, bogieY, 0.6, 0.07, 2.55, 0.09, 1.0)
       for (const n of [-1, 1]) {
-        s.column('metal', side * 1.16, bogieY + 0.56 * n, 0.36, 0.14, 0.36, 0.14, 8, 0.92)
+        s.column('metal', side * 1.02, bogieY + 0.56 * n, 0.36, 0.13, 0.36, 0.13, 8, 0.92)
       }
-      // 750V DC third-rail collector shoe assembly on outer bogie beam
-      s.box('collector', side * 1.3, bogieY, 0.34, 0.12, 0.82, 0.12, 1.0)
-      s.box('metal', side * 1.35, bogieY, 0.25, 0.09, 0.56, 0.06, 0.98)
+      // 750V DC third-rail collector shoe assembly aligned with third rail (±1.16m)
+      s.box('collector', side * 1.15, bogieY, 0.34, 0.12, 0.82, 0.12, 1.0)
+      s.box('metal', side * 1.18, bogieY, 0.25, 0.09, 0.56, 0.06, 0.98)
     }
 
     for (const axleOffset of [-1.08, 1.08]) {
       const y = bogieY + axleOffset
       // Steel axle connecting left & right wheelsets
-      s.box('metal', 0, y, 0.43, 1.72, 0.14, 0.14, 0.94)
+      s.box('metal', 0, y, 0.43, 1.56, 0.14, 0.14, 0.94)
       for (const side of [-1, 1]) {
-        const wheelX = side * 0.88
+        // Wheel tread centered on standard-gauge rail (±0.72m)
+        const wheelX = side * 0.72
         const circle = (xPos: number, r: number): Vec3[] =>
           Array.from({ length: 14 }, (_, i): Vec3 => [
             xPos,
             y + r * Math.cos((i * Math.PI) / 7),
             0.43 + r * Math.sin((i * Math.PI) / 7),
           ])
-        const outerFace = circle(wheelX + 0.1 * side, 0.43)
-        const innerFace = circle(wheelX - 0.1 * side, 0.43)
-        const hub = circle(wheelX + 0.115 * side, 0.25)
+        const outerFace = circle(wheelX + 0.085 * side, 0.43)
+        const innerFace = circle(wheelX - 0.085 * side, 0.43)
+        const hub = circle(wheelX + 0.1 * side, 0.25)
         if (side > 0) {
           s.strip(innerFace, outerFace, 'metal', 1.0)
           s.strip(outerFace, hub, 'dark', 0.88)
@@ -302,7 +303,7 @@ function addBogiesAndUnderframe(s: MetroSolid) {
           }
         }
         // Axlebox bearing housing
-        s.box('metal', side * 1.15, y, 0.43, 0.22, 0.36, 0.3, 0.96)
+        s.box('metal', side * 1.0, y, 0.43, 0.2, 0.36, 0.3, 0.96)
       }
     }
   }

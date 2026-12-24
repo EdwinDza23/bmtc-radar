@@ -1,7 +1,12 @@
 import * as THREE from 'three'
 import type { ThreeResourceTracker } from '../../core/ride3d-utils.ts'
 import type { RideLightingMode } from '../../core/tracking.ts'
-import type { TrackFrameSample, TrackFrameSampler } from './metro-environment3d.ts'
+import {
+  createTreeCanopyGeometry,
+  createTreeTrunkGeometry,
+  type TrackFrameSample,
+  type TrackFrameSampler,
+} from './metro-environment3d.ts'
 import type { ElevationSample, TrackElevationSampler } from './metro-elevation.ts'
 
 export type InfrastructureMaterials = {
@@ -17,6 +22,56 @@ export type InfrastructureMaterials = {
   parapet: THREE.MeshStandardMaterial
   pole: THREE.MeshStandardMaterial
   lampGlow: THREE.MeshStandardMaterial
+  underShadow: THREE.MeshBasicMaterial
+  avenueCanopy: THREE.MeshStandardMaterial
+  avenueTrunk: THREE.MeshStandardMaterial
+  gantrySign: THREE.MeshStandardMaterial
+}
+
+export function createConcreteSurfaceTexture(): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const tex = new THREE.DataTexture(new Uint8Array([210, 214, 218, 255]), 1, 1, THREE.RGBAFormat)
+    tex.needsUpdate = true
+    return tex
+  }
+  const canvas = document.createElement('canvas')
+  canvas.width = 256
+  canvas.height = 256
+  const ctx = canvas.getContext('2d')
+  if (ctx) {
+    ctx.fillStyle = '#e7eaed'
+    ctx.fillRect(0, 0, 256, 256)
+
+    // Subtle aggregate speckling & formwork grain
+    let s = 0x51a7b3c1
+    const rand = () => {
+      s = (s * 1664525 + 1013904223) >>> 0
+      return s / 4294967296
+    }
+    for (let i = 0; i < 950; i++) {
+      const x = rand() * 256
+      const y = rand() * 256
+      const sz = 1 + rand() * 2.2
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.14)' : 'rgba(90,100,110,0.11)'
+      ctx.fillRect(x, y, sz, sz)
+    }
+
+    // Precast segmental box-girder joint lines
+    ctx.fillStyle = 'rgba(72, 82, 92, 0.16)'
+    for (const y of [0, 64, 128, 192]) {
+      ctx.fillRect(0, y, 256, 2)
+    }
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)'
+    for (const y of [2, 66, 130, 194]) {
+      ctx.fillRect(0, y, 256, 1)
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.wrapS = THREE.RepeatWrapping
+  tex.wrapT = THREE.RepeatWrapping
+  tex.anisotropy = 4
+  return tex
 }
 
 export function createRoadSurfaceTexture(options: {
@@ -96,6 +151,7 @@ export function createInfrastructureMaterials(
   const flyoverTex = tracker.trackTex(
     createRoadSurfaceTexture({ lanesPerSide: 2, isDark: false, hasCenterMedianMark: true }),
   )
+  const concreteTex = tracker.trackTex(createConcreteSurfaceTexture())
 
   const materials: InfrastructureMaterials = {
     roadGround: tracker.trackMat(
@@ -118,12 +174,14 @@ export function createInfrastructureMaterials(
     ),
     roadMedianCurb: tracker.trackMat(
       new THREE.MeshStandardMaterial({
+        map: concreteTex,
         color: isDark ? 0x4b5763 : 0xbec5cc,
         roughness: 0.86,
       }),
     ),
     barrier: tracker.trackMat(
       new THREE.MeshStandardMaterial({
+        map: concreteTex,
         color: isDark ? 0x576674 : 0xdbe0e5,
         roughness: 0.82,
       }),
@@ -137,18 +195,21 @@ export function createInfrastructureMaterials(
     ),
     concreteDeck: tracker.trackMat(
       new THREE.MeshStandardMaterial({
+        map: concreteTex,
         color: isDark ? 0x465664 : 0xd2d7dc,
         roughness: 0.84,
       }),
     ),
     concreteGirder: tracker.trackMat(
       new THREE.MeshStandardMaterial({
+        map: concreteTex,
         color: isDark ? 0x364451 : 0xb8c0c7,
         roughness: 0.88,
       }),
     ),
     concretePier: tracker.trackMat(
       new THREE.MeshStandardMaterial({
+        map: concreteTex,
         color: isDark ? 0x42515f : 0xc7cdd3,
         roughness: 0.85,
       }),
@@ -161,6 +222,7 @@ export function createInfrastructureMaterials(
     ),
     parapet: tracker.trackMat(
       new THREE.MeshStandardMaterial({
+        map: concreteTex,
         color: isDark ? 0x546574 : 0xe2e6ea,
         roughness: 0.76,
       }),
@@ -179,6 +241,36 @@ export function createInfrastructureMaterials(
         emissiveIntensity: isDark ? 1.85 : initialMode === 'sunset' ? 1.15 : 0.1,
       }),
     ),
+    underShadow: tracker.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x09111a,
+        transparent: true,
+        opacity: isDark ? 0.12 : initialMode === 'sunset' ? 0.18 : 0.22,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      }),
+    ),
+    avenueCanopy: tracker.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: isDark ? 0x1e3829 : 0x467e48,
+        roughness: 0.88,
+        flatShading: true,
+      }),
+    ),
+    avenueTrunk: tracker.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: isDark ? 0x2d2620 : 0x5c4a3a,
+        roughness: 0.92,
+      }),
+    ),
+    gantrySign: tracker.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: isDark ? 0x164a36 : 0x167a4c,
+        emissive: isDark ? 0x0a261c : 0x000000,
+        roughness: 0.55,
+      }),
+    ),
   }
 
   const applyLighting = (mode: RideLightingMode) => {
@@ -195,6 +287,11 @@ export function createInfrastructureMaterials(
       materials.parapet.color.setHex(0xe2e6ea)
       materials.pole.color.setHex(0x626f7b)
       materials.lampGlow.emissiveIntensity = 0.08
+      materials.underShadow.opacity = 0.22
+      materials.avenueCanopy.color.setHex(0x467e48)
+      materials.avenueTrunk.color.setHex(0x5c4a3a)
+      materials.gantrySign.color.setHex(0x167a4c)
+      materials.gantrySign.emissive.setHex(0x000000)
     } else if (mode === 'sunset') {
       materials.roadGround.color.setHex(0xb8b2b8)
       materials.roadFlyover.color.setHex(0xc9c3c7)
@@ -208,6 +305,11 @@ export function createInfrastructureMaterials(
       materials.parapet.color.setHex(0xcfc8ce)
       materials.pole.color.setHex(0x525762)
       materials.lampGlow.emissiveIntensity = 1.15
+      materials.underShadow.opacity = 0.18
+      materials.avenueCanopy.color.setHex(0x375f39)
+      materials.avenueTrunk.color.setHex(0x493b30)
+      materials.gantrySign.color.setHex(0x186c45)
+      materials.gantrySign.emissive.setHex(0x072014)
     } else {
       materials.roadGround.color.setHex(0x5e6b78)
       materials.roadFlyover.color.setHex(0x6a7886)
@@ -221,6 +323,11 @@ export function createInfrastructureMaterials(
       materials.parapet.color.setHex(0x546574)
       materials.pole.color.setHex(0x2a3540)
       materials.lampGlow.emissiveIntensity = 1.9
+      materials.underShadow.opacity = 0.11
+      materials.avenueCanopy.color.setHex(0x1e3829)
+      materials.avenueTrunk.color.setHex(0x2d2620)
+      materials.gantrySign.color.setHex(0x164a36)
+      materials.gantrySign.emissive.setHex(0x0c3422)
     }
   }
 
@@ -308,6 +415,7 @@ export function buildVariableZBoxGirder(
   if (samples.length < 2) return null
   const positions: number[] = []
   const normals: number[] = []
+  const uvs: number[] = []
   const indices: number[] = []
 
   const pushQuad = (
@@ -318,19 +426,26 @@ export function buildVariableZBoxGirder(
     nx: number,
     ny: number,
     nz: number,
+    v0: number,
+    v1: number,
   ) => {
     const base = positions.length / 3
     positions.push(...a, ...b, ...c, ...d)
     normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz)
+    uvs.push(0, v0, 1, v0, 1, v1, 0, v1)
     indices.push(base, base + 1, base + 2, base, base + 2, base + 3)
   }
 
+  const dStart = samples[0]!.frame.distMeters
   for (let i = 0; i < samples.length - 1; i++) {
     const s0 = samples[i]!
     const s1 = samples[i + 1]!
     const f0 = s0.frame
     const f1 = s1.frame
     if (s0.zTop - s0.zBot < 0.08 && s1.zTop - s1.zBot < 0.08) continue
+
+    const v0 = (f0.distMeters - dStart) / 10
+    const v1 = (f1.distMeters - dStart) / 10
 
     const t0L: [number, number, number] = [f0.x - f0.nx * topHalfW, f0.y - f0.ny * topHalfW, s0.zTop]
     const t0R: [number, number, number] = [f0.x + f0.nx * topHalfW, f0.y + f0.ny * topHalfW, s0.zTop]
@@ -342,15 +457,16 @@ export function buildVariableZBoxGirder(
     const b1L: [number, number, number] = [f1.x - f1.nx * botHalfW, f1.y - f1.ny * botHalfW, s1.zBot]
     const b1R: [number, number, number] = [f1.x + f1.nx * botHalfW, f1.y + f1.ny * botHalfW, s1.zBot]
 
-    pushQuad(b0L, t0L, t1L, b1L, -f0.nx * 0.84, -f0.ny * 0.84, -0.54)
-    pushQuad(t0R, b0R, b1R, t1R, f0.nx * 0.84, f0.ny * 0.84, -0.54)
-    pushQuad(b0R, b0L, b1L, b1R, 0, 0, -1)
+    pushQuad(b0L, t0L, t1L, b1L, -f0.nx * 0.84, -f0.ny * 0.84, -0.54, v0, v1)
+    pushQuad(t0R, b0R, b1R, t1R, f0.nx * 0.84, f0.ny * 0.84, -0.54, v0, v1)
+    pushQuad(b0R, b0L, b1L, b1R, 0, 0, -1, v0, v1)
   }
 
   if (indices.length === 0) return null
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
   geo.setIndex(indices)
   geo.computeBoundingSphere()
   return geo
@@ -368,6 +484,7 @@ export function buildVariableZWall(
   if (samples.length < 2) return null
   const positions: number[] = []
   const normals: number[] = []
+  const uvs: number[] = []
   const indices: number[] = []
 
   const pushQuad = (
@@ -378,21 +495,27 @@ export function buildVariableZWall(
     nx: number,
     ny: number,
     nz: number,
+    v0: number,
+    v1: number,
   ) => {
     const base = positions.length / 3
     positions.push(...a, ...b, ...c, ...d)
     normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz)
+    uvs.push(0, v0, 1, v0, 1, v1, 0, v1)
     indices.push(base, base + 1, base + 2, base, base + 2, base + 3)
   }
 
   const offL = lateralOffset - halfThick
   const offR = lateralOffset + halfThick
+  const dStart = samples[0]!.frame.distMeters
 
   for (let i = 0; i < samples.length - 1; i++) {
     const s0 = samples[i]!
     const s1 = samples[i + 1]!
     const f0 = s0.frame
     const f1 = s1.frame
+    const v0 = (f0.distMeters - dStart) / 10
+    const v1 = (f1.distMeters - dStart) / 10
 
     const b0L: [number, number, number] = [f0.x + f0.nx * offL, f0.y + f0.ny * offL, s0.zBase]
     const b0R: [number, number, number] = [f0.x + f0.nx * offR, f0.y + f0.ny * offR, s0.zBase]
@@ -405,16 +528,17 @@ export function buildVariableZWall(
     const t1R: [number, number, number] = [b1R[0], b1R[1], s1.zBase + height]
 
     // Top cap
-    pushQuad(t0L, t0R, t1R, t1L, 0, 0, 1)
+    pushQuad(t0L, t0R, t1R, t1L, 0, 0, 1, v0, v1)
     // Left face
-    pushQuad(b0L, t0L, t1L, b1L, -f0.nx, -f0.ny, 0)
+    pushQuad(b0L, t0L, t1L, b1L, -f0.nx, -f0.ny, 0, v0, v1)
     // Right face
-    pushQuad(t0R, b0R, b1R, t1R, f0.nx, f0.ny, 0)
+    pushQuad(t0R, b0R, b1R, t1R, f0.nx, f0.ny, 0, v0, v1)
   }
 
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
   geo.setIndex(indices)
   geo.computeBoundingSphere()
   return geo
@@ -490,11 +614,18 @@ export type SharedPierGeometries = {
   flyoverPoleMast: THREE.BufferGeometry
   flyoverPoleArm: THREE.BufferGeometry
   flyoverPoleHead: THREE.BufferGeometry
+  avenueCanopy: THREE.BufferGeometry
+  avenueTrunk: THREE.BufferGeometry
+  gantryPost: THREE.BufferGeometry
+  gantryBeam: THREE.BufferGeometry
+  gantryPanel: THREE.BufferGeometry
 }
 
 export function createSharedPierGeometries(tracker: ThreeResourceTracker): SharedPierGeometries {
   const flyoverPoleMast = tracker.trackGeo(new THREE.CylinderGeometry(0.07, 0.11, 5.2, 8))
   flyoverPoleMast.rotateX(Math.PI / 2)
+  const gantryPost = tracker.trackGeo(new THREE.CylinderGeometry(0.14, 0.18, 4.6, 8))
+  gantryPost.rotateX(Math.PI / 2)
 
   return {
     plinthStd: tracker.trackGeo(createChamferedColumnGeo(2.55, 2.15)),
@@ -508,6 +639,11 @@ export function createSharedPierGeometries(tracker: ThreeResourceTracker): Share
     flyoverPoleMast,
     flyoverPoleArm: tracker.trackGeo(new THREE.BoxGeometry(1.15, 0.09, 0.09)),
     flyoverPoleHead: tracker.trackGeo(new THREE.BoxGeometry(0.42, 0.22, 0.09)),
+    avenueCanopy: tracker.trackGeo(createTreeCanopyGeometry()),
+    avenueTrunk: tracker.trackGeo(createTreeTrunkGeometry()),
+    gantryPost,
+    gantryBeam: tracker.trackGeo(new THREE.BoxGeometry(1.0, 0.26, 0.28)),
+    gantryPanel: tracker.trackGeo(new THREE.BoxGeometry(4.2, 0.12, 1.15)),
   }
 }
 
@@ -594,6 +730,68 @@ export function buildCorridorInfrastructure(params: {
       )
       if (outerCurb) group.add(new THREE.Mesh(tracker.trackGeo(outerCurb), materials.barrier))
     }
+
+    // Soft under-deck shadow band cast onto ground arterial road
+    const groundShadowHalfW = hasFlyover ? Math.max(7.2, maxRoadW * 0.44) : 2.95
+    const groundShadowRibbon = buildVariableZRibbon(
+      span.map((s) => ({ frame: s.frame, z: 0.044 })),
+      -groundShadowHalfW,
+      groundShadowHalfW,
+      16,
+    )
+    if (groundShadowRibbon) {
+      group.add(new THREE.Mesh(tracker.trackGeo(groundShadowRibbon), materials.underShadow))
+    }
+  }
+
+  // Corridor boulevard avenue trees along elevated ground arterials
+  const avenueTrees: { x: number; y: number; angle: number; scale: number }[] = []
+  const treeStep = compact ? 52 : 34
+  for (let d = 24; d < sampler.totalLength - 24; d += treeStep) {
+    if (nearAnyStation(d, 38)) continue
+    const e = elevSampler.sampleAt(d)
+    if (e.metroZ <= 1.8) continue
+    const hasFly = e.roadFlyoverZ !== undefined && e.roadFlyoverZ > 2.0
+    const groundHalfW = hasFly
+      ? Math.max(13.2, e.roadWidthMeters * 0.78)
+      : Math.max(9.2, e.roadWidthMeters * 0.6)
+    const f = sampler.sampleAt(d)
+    for (const side of [-1, 1] as const) {
+      const lat = side * (groundHalfW + 2.35)
+      avenueTrees.push({
+        x: f.x + f.nx * lat,
+        y: f.y + f.ny * lat,
+        angle: ((d * 0.37 + side) % (Math.PI * 2)),
+        scale: 0.78 + ((Math.round(d + side * 7) % 5) * 0.08),
+      })
+    }
+  }
+  if (avenueTrees.length > 0) {
+    const dummy = new THREE.Object3D()
+    const trunkInst = new THREE.InstancedMesh(
+      pierGeos.avenueTrunk,
+      materials.avenueTrunk,
+      avenueTrees.length,
+    )
+    const canopyInst = new THREE.InstancedMesh(
+      pierGeos.avenueCanopy,
+      materials.avenueCanopy,
+      avenueTrees.length,
+    )
+    for (let i = 0; i < avenueTrees.length; i++) {
+      const t = avenueTrees[i]!
+      dummy.position.set(t.x, t.y, 0)
+      dummy.rotation.set(0, 0, t.angle)
+      dummy.scale.setScalar(t.scale)
+      dummy.updateMatrix()
+      trunkInst.setMatrixAt(i, dummy.matrix)
+      canopyInst.setMatrixAt(i, dummy.matrix)
+    }
+    trunkInst.instanceMatrix.needsUpdate = true
+    canopyInst.instanceMatrix.needsUpdate = true
+    trunkInst.computeBoundingSphere()
+    canopyInst.computeBoundingSphere()
+    group.add(trunkInst, canopyInst)
   }
 
   // 2. First elevated level: 4-lane road flyover + NJ crash barriers + winged box girder + lamps
@@ -660,6 +858,17 @@ export function buildCorridorInfrastructure(params: {
       if (topRail) group.add(new THREE.Mesh(tracker.trackGeo(topRail), materials.railBar))
     }
 
+    // Soft shadow band cast by upper 16m metro viaduct onto the 8m flyover asphalt deck
+    const flyoverShadowRibbon = buildVariableZRibbon(
+      span.map((s) => ({ frame: s.frame, z: (s.elev.roadFlyoverZ ?? 0.08) + 0.02 })),
+      -2.6,
+      2.6,
+      16,
+    )
+    if (flyoverShadowRibbon) {
+      group.add(new THREE.Mesh(tracker.trackGeo(flyoverShadowRibbon), materials.underShadow))
+    }
+
     // Collect flyover streetlamp positions on elevated flyover span
     const spanStart = span[0]!.frame.distMeters
     const spanEnd = span[span.length - 1]!.frame.distMeters
@@ -677,6 +886,71 @@ export function buildCorridorInfrastructure(params: {
           angle: f.angle,
         })
       }
+    }
+
+    // Overhead highway directional sign gantries on elevated flyover approaches
+    const gantrySites: { x: number; y: number; z: number; w: number; angle: number; nx: number; ny: number }[] = []
+    for (let d = spanStart + 120; d < spanEnd - 100; d += 320) {
+      if (nearAnyStation(d, 48)) continue
+      const e = elevSampler.sampleAt(d)
+      if (e.roadFlyoverZ === undefined || e.roadFlyoverZ < 4.5 || e.metroZ - e.roadFlyoverZ < 5.5) continue
+      const f = sampler.sampleAt(d)
+      gantrySites.push({
+        x: f.x,
+        y: f.y,
+        z: e.roadFlyoverZ,
+        w: deckHalfW * 2 - 0.6,
+        angle: f.angle,
+        nx: f.nx,
+        ny: f.ny,
+      })
+    }
+    if (gantrySites.length > 0) {
+      const gDummy = new THREE.Object3D()
+      const gPostInst = new THREE.InstancedMesh(
+        pierGeos.gantryPost,
+        materials.pole,
+        gantrySites.length * 2,
+      )
+      const gBeamInst = new THREE.InstancedMesh(
+        pierGeos.gantryBeam,
+        materials.pole,
+        gantrySites.length,
+      )
+      const gPanelInst = new THREE.InstancedMesh(
+        pierGeos.gantryPanel,
+        materials.gantrySign,
+        gantrySites.length * 2,
+      )
+      for (let i = 0; i < gantrySites.length; i++) {
+        const g = gantrySites[i]!
+        gDummy.rotation.set(0, 0, g.angle)
+        gDummy.scale.setScalar(1)
+        const halfSpan = g.w * 0.5
+        for (let sIdx = 0; sIdx < 2; sIdx++) {
+          const side = sIdx === 0 ? -1 : 1
+          gDummy.position.set(g.x + g.nx * side * halfSpan, g.y + g.ny * side * halfSpan, g.z + 2.3)
+          gDummy.updateMatrix()
+          gPostInst.setMatrixAt(i * 2 + sIdx, gDummy.matrix)
+
+          gDummy.position.set(
+            g.x + g.nx * side * (halfSpan * 0.52),
+            g.y + g.ny * side * (halfSpan * 0.52),
+            g.z + 4.45,
+          )
+          gDummy.updateMatrix()
+          gPanelInst.setMatrixAt(i * 2 + sIdx, gDummy.matrix)
+        }
+        gDummy.position.set(g.x, g.y, g.z + 4.45)
+        gDummy.scale.set(g.w, 1, 1)
+        gDummy.updateMatrix()
+        gBeamInst.setMatrixAt(i, gDummy.matrix)
+      }
+      for (const inst of [gPostInst, gBeamInst, gPanelInst]) {
+        inst.instanceMatrix.needsUpdate = true
+        inst.computeBoundingSphere()
+      }
+      group.add(gPostInst, gBeamInst, gPanelInst)
     }
   }
 

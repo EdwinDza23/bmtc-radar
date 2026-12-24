@@ -464,7 +464,20 @@ export function buildMetroNetworkTrackGeometries(
     if (encoded) {
       const decoded = decodePolyline(encoded)
       if (decoded.length >= 2) {
-        coords = decoded
+        const originLon = decoded[0]![0]
+        const originLat = decoded[0]![1]
+        const mLat = 111_320
+        const mLon = mLat * Math.cos((originLat * Math.PI) / 180)
+        const smoothedLocal = smoothMetroTrackPoints(
+          decoded.map(([lon, lat]) => ({
+            x: (lon - originLon) * mLon,
+            y: (lat - originLat) * mLat,
+          })),
+        )
+        coords =
+          smoothedLocal.length >= 2
+            ? smoothedLocal.map((p) => [originLon + p.x / mLon, originLat + p.y / mLat])
+            : decoded
         geometrySource = 'shape'
       }
     }
