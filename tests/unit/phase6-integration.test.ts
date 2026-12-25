@@ -99,7 +99,7 @@ describe('Phase 6 Unit Coverage: BMTC 3D, Camera Math & Error Boundaries', () =>
       orbitOffset: 0,
       orbitSpinDegrees: 0,
     })
-    assert.equal(chase.zoom, 19.45)
+    assert.equal(chase.zoom, 20.7)
     assert.equal(chase.pitch, 69)
 
     const orbit = computeRideCameraTarget({

@@ -53,6 +53,12 @@ export type MetroRoadTrafficSystem = {
     zAtDist: (d: number) => number
     widthMeters: number
     role: 'ground_arterial' | 'flyover_main' | 'flyover_ramp'
+    /** Lanes by distance right of the centreline; by default derived from the width. */
+    laneOffsets?: readonly { lat: number; dir: 1 | -1 }[]
+    /** Fills a lane of any length evenly instead of capping its vehicles. */
+    vehicleSpacingMeters?: number
+    /** Leaves buses out, for scenes that draw the real ones. */
+    withoutBuses?: boolean
   }) => void
   finalize: () => void
   update: (
@@ -218,21 +224,22 @@ export function createMetroTrafficSystem(params: {
   let tailInst: THREE.InstancedMesh | undefined
   let lastLighting: RideLightingMode = initialMode
 
-  const populateLaneVehicles = (lane: TrafficLane, seedVal: number) => {
+  const populateLaneVehicles = (
+    lane: TrafficLane,
+    seedVal: number,
+    spacing?: number,
+    withoutBuses = false,
+  ) => {
     if (lane.totalLength < 60) return
-    const spacingMeters = compact
-      ? lane.isFlyover
-        ? 110
-        : 130
-      : lane.isFlyover
-        ? 72
-        : 88
-    const count = Math.min(28, Math.max(2, Math.floor(lane.totalLength / spacingMeters)))
+    const spacingMeters = compact ? (lane.isFlyover ? 110 : 130) : lane.isFlyover ? 72 : 88
+    const count = spacing
+      ? Math.max(1, Math.floor(lane.totalLength / spacing))
+      : Math.min(28, Math.max(2, Math.floor(lane.totalLength / spacingMeters)))
     const rng = seededRand(seedVal)
     const step = lane.totalLength / count
     for (let i = 0; i < count; i++) {
       const roll = rng()
-      const isBus = !lane.isFlyover && roll > 0.86
+      const isBus = !withoutBuses && !lane.isFlyover && roll > 0.86
       const width = isBus ? 2.4 : roll > 0.55 ? 1.92 : 1.72
       const length = isBus ? 10.2 : roll > 0.55 ? 4.6 : roll < 0.16 ? 3.1 : 4.2
       const height = isBus ? 3.05 : roll > 0.55 ? 1.78 : 1.52
@@ -260,6 +267,8 @@ export function createMetroTrafficSystem(params: {
     speedMps: number
     isFlyover: boolean
     seedVal: number
+    vehicleSpacingMeters?: number
+    withoutBuses?: boolean
   }) => {
     if (params.samples.length < 3) return
     const cumDist = buildLaneCumDist(params.samples)
@@ -290,7 +299,7 @@ export function createMetroTrafficSystem(params: {
       maxY,
       vehicles: [],
     }
-    populateLaneVehicles(lane, params.seedVal)
+    populateLaneVehicles(lane, params.seedVal, params.vehicleSpacingMeters, params.withoutBuses)
     if (lane.vehicles.length > 0) lanes.push(lane)
   }
 
@@ -402,17 +411,21 @@ export function createMetroTrafficSystem(params: {
     zAtDist,
     widthMeters,
     role,
+    laneOffsets: customLanes,
+    vehicleSpacingMeters,
+    withoutBuses,
   }) => {
     const total = sampler.totalLength
     if (total < 60) return
     const step = 12
-    const laneOffsets: { lat: number; dir: 1 | -1 }[] =
-      widthMeters >= 14
+    const laneOffsets: readonly { lat: number; dir: 1 | -1 }[] =
+      customLanes ??
+      (widthMeters >= 14
         ? [
             { lat: -widthMeters * 0.24, dir: 1 },
             { lat: widthMeters * 0.24, dir: -1 },
           ]
-        : [{ lat: 0, dir: 1 }]
+        : [{ lat: 0, dir: 1 }])
 
     for (const cfg of laneOffsets) {
       const samples: TrafficLaneSample[] = []
@@ -439,6 +452,8 @@ export function createMetroTrafficSystem(params: {
         speedMps: role === 'ground_arterial' ? 9.2 : 13.0,
         isFlyover: role !== 'ground_arterial',
         seedVal: Math.round((anchor.x + anchor.y) * 1e6) + Math.round(cfg.lat * 19),
+        vehicleSpacingMeters,
+        withoutBuses,
       })
     }
   }
@@ -471,8 +486,10 @@ export function createMetroTrafficSystem(params: {
     if (lighting !== lastLighting) {
       lastLighting = lighting
       cabinMat.color.setHex(lighting === 'night' ? 0x162432 : 0x203242)
-      headlightMat.emissiveIntensity = lighting === 'night' ? 2.1 : lighting === 'sunset' ? 1.3 : 0.25
-      taillightMat.emissiveIntensity = lighting === 'night' ? 1.85 : lighting === 'sunset' ? 1.15 : 0.2
+      headlightMat.emissiveIntensity =
+        lighting === 'night' ? 2.1 : lighting === 'sunset' ? 1.3 : 0.25
+      taillightMat.emissiveIntensity =
+        lighting === 'night' ? 1.85 : lighting === 'sunset' ? 1.15 : 0.2
     }
 
     if (!bodyInst || !cabinInst || !headInst || !tailInst) return
@@ -497,7 +514,8 @@ export function createMetroTrafficSystem(params: {
 
       for (const v of lane.vehicles) {
         if (visibleCount >= cap) break
-        const rawTravel = (v.phaseMeters + timeSec * lane.speedMps * v.speedFactor) % lane.totalLength
+        const rawTravel =
+          (v.phaseMeters + timeSec * lane.speedMps * v.speedFactor) % lane.totalLength
         const dist = lane.direction === 1 ? rawTravel : lane.totalLength - rawTravel
         const pose = sampleLaneAt(lane, dist)
         const wx = offsetX + pose.x * scaleFactor

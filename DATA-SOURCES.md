@@ -10,7 +10,7 @@ The feed snapshot used to create this project lists 5,359 routes, 10,165 stops, 
 
 Vehicle positions are fetched from the community GTFS-Realtime endpoint at `https://maps.reclaim.city/bengaluru/rt/vehicle_positions.pb`. This is not a BMTC-operated endpoint. Feed timestamps and report age are displayed so a visitor can see when the data was refreshed.
 
-The map refreshes the feed every 20 seconds while the tab is visible. Where the feed reports a vehicle speed, the map advances that marker for up to 18 seconds between position reports. When speed is absent, it estimates speed and direction from consecutive reports. This makes marker motion easier to follow; positions between reports are estimates, not additional BMTC GPS fixes. The map groups stop points at city scale and reveals individual stop names as you zoom in.
+The map refreshes the feed every 20 seconds while the tab is visible. In a six-minute sample, a moving bus got a new GPS position about every 66 seconds (median). Between positions, the map draws each bus driving along its route's road to its latest reported position, so a drawn bus can trail the real one by about a minute. Its in-between position and the "km/h est." speed are estimates, not additional BMTC GPS fixes. In the 3D ride, the street, traffic, trees, and bus details are illustrative. The map groups stop points at city scale and reveals individual stop names as you zoom in.
 
 ## BMTC 2.0 and community alternatives
 
@@ -21,6 +21,14 @@ For data, this app uses the community-hosted GTFS-Realtime feed above and the st
 ## Base map
 
 The visual basemap is provided by CARTO using OpenStreetMap data. The MapLibre attribution control stays visible on the map.
+
+## Christmas Mode music
+
+The three songs in `public/audio/christmas/` are 2020 recordings by Starlifter and Roots in Blue of the United States Air Force Band of Mid-America. As works of the US federal government they are in the public domain, and the carols themselves are traditional or out of copyright. They were volume-matched and re-encoded to 128 kbps MP3.
+
+- [Jingle Bells](https://commons.wikimedia.org/wiki/File:Jingle_Bells_(2020)_-_Starlifter_and_Roots_in_Blue_-_United_States_Air_Force_Band_of_Mid-America.mp3)
+- [We Wish You a Merry Christmas](https://commons.wikimedia.org/wiki/File:We_Wish_You_a_Merry_Christmas_(2020)_-_Starlifter_and_Roots_in_Blue_-_United_States_Air_Force_Band_of_Mid-America.mp3)
+- [Joy to the World](https://commons.wikimedia.org/wiki/File:Joy_to_the_World_(2020)_-_Starlifter_and_Roots_in_Blue_-_United_States_Air_Force_Band_of_Mid-America.mp3)
 
 ## Namma Metro network and status
 

@@ -338,19 +338,22 @@ describe('Phase 2 Underground Metro Infrastructure', () => {
       assert.ok(res.tunnelMeshCount >= 10, `${track.lineId} expected continuous tunnel shell meshes`)
       assertFiniteGeometry(tunnelGroup, `${track.lineId}-tunnel`)
 
-      // Verify cutaway mode toggling updates roof transparency cleanly
-      tunnelCtrl.setCutawayMode('enclosed')
-      assert.equal(tunnelCtrl.materials.roofCutaway.transparent, false)
-      assert.equal(tunnelCtrl.materials.roofCutaway.opacity, 1.0)
-      assert.equal(tunnelCtrl.materials.roofCutaway.depthWrite, true)
-
-      tunnelCtrl.setCutawayMode('chase')
-      assert.equal(tunnelCtrl.materials.roofCutaway.transparent, true)
-      assert.ok(tunnelCtrl.materials.roofCutaway.opacity < 0.5)
-
-      tunnelCtrl.setCutawayMode('cutaway')
-      assert.equal(tunnelCtrl.materials.roofCutaway.transparent, true)
-      assert.ok(tunnelCtrl.materials.roofCutaway.opacity < 0.25)
+      // Shells are solid but drawn from inside only: enclosed in the cab, open from above
+      const { lining, stationRoof, stationWall, groundLid } = tunnelCtrl.materials
+      for (const shell of [lining, stationRoof, stationWall]) {
+        assert.equal(shell.side, THREE.BackSide)
+        assert.equal(shell.transparent, false)
+      }
+      assert.equal(groundLid.colorWrite, false)
+      const roofHits = (fromBelow: boolean) => {
+        const deep = samples.find((s) => s.elev.metroZ < -8)!
+        const origin = new THREE.Vector3(deep.frame.x, deep.frame.y, fromBelow ? deep.elev.metroZ + 1 : 30)
+        const ray = new THREE.Raycaster(origin, new THREE.Vector3(0, 0, fromBelow ? 1 : -1))
+        const shells = tunnelGroup.children.filter((c) => (c as THREE.Mesh).material === lining)
+        return ray.intersectObjects(shells, false).length
+      }
+      assert.ok(roofHits(true) > 0, `${track.lineId} roof must enclose the in-tunnel camera`)
+      assert.equal(roofHits(false), 0, `${track.lineId} roof must not hide the train from above`)
 
       // Verify zero elevated piers spawn inside underground segments
       buildCorridorInfrastructure({
@@ -391,8 +394,6 @@ describe('Phase 2 Underground Metro Infrastructure', () => {
     const sampler = buildLocalTrackSampler(purpleTrack.coords.slice(0, 8))
     const samples = [0, 10, 20, 30, 40, 50].map((d) => sampler.sampleAt(Math.min(sampler.totalLength, d)))
     const signGeo = tracker.trackGeo(new THREE.PlaneGeometry(3.6, 1.35))
-    const roofGeo = tracker.trackGeo(new THREE.PlaneGeometry(5.6, 2.1))
-    const coreGeo = tracker.trackGeo(new THREE.BoxGeometry(0.05, 5.64, 2.14))
     const dummyMat = tracker.trackMat(new THREE.MeshBasicMaterial())
 
     for (const layout of ['side', 'island'] as const) {
@@ -405,7 +406,6 @@ describe('Phase 2 Underground Metro Infrastructure', () => {
         materials: tunnelCtrl.materials,
         sharedGeos,
         samples,
-        centerSample: samples[2]!,
         stationZ: layout === 'island' ? -16.0 : -8.5,
         stationSpec: {
           stationId: 'majestic',
@@ -420,9 +420,6 @@ describe('Phase 2 Underground Metro Infrastructure', () => {
         tactileMat: dummyMat,
         signMatFront: dummyMat,
         signPlaneGeo: signGeo,
-        roofSignGeo: roofGeo,
-        roofSignCoreGeo: coreGeo,
-        sharedSignBackMat: dummyMat,
         pillarMat: dummyMat,
       })
       assertFiniteGeometry(stationGroup, `underground-station-${layout}`)
