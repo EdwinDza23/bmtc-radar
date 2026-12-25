@@ -37,6 +37,14 @@ Lines that are under construction, approved, planned or proposed are kept separa
 npm run data:import:planned
 ```
 
+The BMTC and the Metro ride run through the same 3D city. Its buildings, trees and streets are in `public/data/city/`. Rebuild them after a new line opens (it can take an hour), with [uv](https://docs.astral.sh/uv/) installed:
+
+```sh
+uv run scripts/build_city_tiles.py
+```
+
+The satellite photos under them need a licensed source in production. Set `VITE_SATELLITE_TILES` before building, as described in [DATA-SOURCES.md](DATA-SOURCES.md); without it the ride shows the same city over a plain street map.
+
 Switching between **BMTC Bus** and **Namma Metro** clears incompatible mode state, cancels stale asynchronous requests, and removes Metro MapLibre sources and layers when returning to BMTC.
 
 ## Page speed

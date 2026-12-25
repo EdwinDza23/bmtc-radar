@@ -5,13 +5,13 @@ import * as maplibregl from 'maplibre-gl'
 import type {
   GeoJSONSource,
   Map as MapInstance,
+  MapSourceDataEvent,
   StyleSpecification,
   SymbolLayerSpecification,
 } from 'maplibre-gl'
 import type { FeatureCollection, Point } from 'geojson'
 import type { Route, Stop, Vehicle } from './types'
 import {
-  advanceGeoPosition,
   applyRideZoom,
   carryRideCameraPose,
   clampRideZoomOffset,
@@ -32,6 +32,12 @@ import {
 } from './core/tracking'
 import type { TransportMode } from './core/transport-mode'
 import { decodePolyline } from './core/polyline'
+import {
+  CITY_ATTRIBUTION,
+  SATELLITE_ATTRIBUTION,
+  SATELLITE_MAX_ZOOM,
+  SATELLITE_TILES,
+} from './core/satellite-imagery'
 import type {
   MetroLine,
   MetroLineSegment,
@@ -68,11 +74,14 @@ import type { MetroLegTrackGeometry, MetroTrackingState } from './features/metro
 import { sampleTrackPolyline } from './features/metro/metro-tracking'
 import { createBusMotionEngine, type BusPose } from './features/bmtc/bus-motion'
 import { createBusRoads } from './features/bmtc/bus-roads'
-import { BUS_LANE_OFFSET_METERS } from './features/bmtc/bus-road-path'
 import type { BusRoad } from './features/bmtc/bus-road-scene'
+import { sharedCityStreets } from './features/city/city-streets'
+import { followLiveBuses, nearestBuses } from './features/bmtc/nearby-buses'
+import type { LiveBus } from './features/bmtc/bus-fleet3d'
+import { fetchVehicles } from './realtime'
 import { spreadFirstDraws } from './map-first-draws'
 import { yieldToMain } from './core/main-thread'
-import { serviceTypeFor, vehicleMarker, type ServiceType } from './vehicleMarkers'
+import { serviceTypeFor, vehicleMarker } from './vehicleMarkers'
 import { Button } from './components/ui/button'
 import { Compass, House, LocateFixed, Minus, Plus, RotateCcw } from 'lucide-react'
 
@@ -368,6 +377,20 @@ function distanceMeters(a: { lat: number; lon: number }, b: { lat: number; lon: 
   return 6_371_000 * 2 * Math.atan2(Math.sqrt(q), Math.sqrt(1 - q))
 }
 
+type BusLook = Omit<LiveBus, 'lat' | 'lon' | 'bearing' | 'speedMps'>
+
+/** Where the 3D rides draw these live buses now: in the kerb lane of the road they are on. */
+function placeBuses(
+  buses: readonly BusLook[],
+  motion: ReturnType<typeof createBusMotionEngine>,
+  nowMs: number,
+): LiveBus[] {
+  return buses.flatMap((bus) => {
+    const at = motion.poseAt(bus.id, nowMs)
+    return at ? [{ ...bus, ...sharedCityStreets().inLane(bus.id, at, nowMs) }] : []
+  })
+}
+
 function shortestAngle(degrees: number) {
   return (((degrees % 360) + 540) % 360) - 180
 }
@@ -390,14 +413,6 @@ function busMarkerIntervalMs(zoom: number) {
   if (zoom >= 14.5) return 80
   if (zoom >= UNCLUSTERED_ZOOM) return 200
   return zoom >= 12 ? 1000 : 4000
-}
-
-/** GPS positions run along the middle of the road; the 3D street shows its lanes. */
-function inBusLane<T extends { lat: number; lon: number; bearing: number }>(pose: T): T {
-  return {
-    ...pose,
-    ...advanceGeoPosition(pose.lat, pose.lon, pose.bearing - 90, BUS_LANE_OFFSET_METERS),
-  }
 }
 
 const BUS_CLUSTER_BADGE_ID = 'bus-cluster-badge'
@@ -653,6 +668,7 @@ export function MapCanvas({
   const routesById = useMemo(() => new Map(routes.map((route) => [route.id, route])), [routes])
   const busRoads = useMemo(() => createBusRoads(routes), [routes])
   const busRoadsRef = useRef(busRoads)
+  const describeBusRef = useRef<(vehicle: Vehicle) => BusLook>((vehicle) => ({ id: vehicle.id }))
   busRoadsRef.current = busRoads
   const [busMotion] = useState(() =>
     createBusMotionEngine({
@@ -689,6 +705,19 @@ export function MapCanvas({
     orbitInteractionUntilRef.current = 0
     zoomOffsetRef.current.wanted = 0
   }
+  const describeBus = (vehicle: Vehicle): BusLook => {
+    const route = routesById.get(vehicle.routeId)
+    const trip = busRoadsRef.current.tripOf(vehicle)
+    return {
+      id: vehicle.id,
+      service: serviceTypeFor(vehicle, route),
+      routeNumber: route?.number,
+      destination:
+        typeof trip === 'object' ? trip.pattern.headsign : route?.name.split('⇔').at(-1)?.trim(),
+    }
+  }
+  // A ride started from a shared link can begin before the bus routes are loaded
+  describeBusRef.current = describeBus
   callbacks.current = { onStop, onVehicle, onBusTelemetry }
   modeRef.current = mode
   metroCallbacksRef.current = {
@@ -744,7 +773,17 @@ export function MapCanvas({
     }
     spreadFirstDraws(map)
     mapRef.current = map
-    map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-left')
+    const attributionControl = new maplibregl.AttributionControl({ compact: true })
+    const origUpdateCompact = attributionControl._updateCompact
+    attributionControl._updateCompact = () => {
+      const hadCompact = attributionControl._container.classList.contains('maplibregl-compact')
+      origUpdateCompact()
+      if (!hadCompact && attributionControl._container.classList.contains('maplibregl-compact')) {
+        attributionControl._container.classList.remove('maplibregl-compact-show')
+        attributionControl._container.removeAttribute('open')
+      }
+    }
+    map.addControl(attributionControl, 'bottom-right')
     map.scrollZoom.enable()
     map.touchZoomRotate.enable()
     map.dragRotate.enable()
@@ -1119,12 +1158,69 @@ export function MapCanvas({
       )
     }
 
+    const show3DCity = activeRideCamera !== 'map'
+    if (show3DCity && !map.getSource('ride-city-credit')) {
+      // Draws nothing: the map only credits sources that a layer uses
+      map.addSource('ride-city-credit', {
+        type: 'geojson',
+        data: empty,
+        attribution: CITY_ATTRIBUTION,
+      })
+      map.addLayer({ id: 'ride-city-credit', type: 'fill', source: 'ride-city-credit' })
+    }
+    const showImagery = SATELLITE_TILES && show3DCity
+    if (showImagery && !map.getSource('ride-imagery')) {
+      map.addSource('ride-imagery', {
+        type: 'raster',
+        tiles: [SATELLITE_TILES!],
+        tileSize: 256,
+        maxzoom: SATELLITE_MAX_ZOOM,
+        attribution: SATELLITE_ATTRIBUTION,
+      })
+      const layers = map.getStyle().layers
+      const lastDrawn = layers.findLastIndex((l) => 'source-layer' in l && l.type !== 'symbol')
+      const above = layers[lastDrawn + 1]?.id
+      map.addLayer(
+        {
+          id: 'ride-imagery',
+          type: 'raster',
+          source: 'ride-imagery',
+          paint: { 'raster-fade-duration': 0 },
+        },
+        above,
+      )
+      map.moveLayer('ride-atmosphere-veil', above)
+    }
+    // Once the photo is there, the street map under it and the road names are not worth drawing.
+    // Its water stays: a source without a visible layer stops loading, and the city needs the
+    // map's buildings and streets where it has none of its own.
+    const covered = showImagery
+      ? map
+          .getStyle()
+          .layers.filter((l) => 'source-layer' in l && !/^(place_|watername_|water$)/.test(l.id))
+          .map(({ id }) => ({ id, visibility: map.getLayoutProperty(id, 'visibility') }))
+      : []
+    const hideCovered = (event: MapSourceDataEvent) => {
+      if (event.sourceId !== 'ride-imagery' || event.tile?.state !== 'loaded') return
+      map.off('sourcedata', hideCovered)
+      for (const { id } of covered) map.setLayoutProperty(id, 'visibility', 'none')
+    }
+    if (showImagery) map.on('sourcedata', hideCovered)
+
     return () => {
       if (mapRef.current === map) {
         try {
           map.setSky(undefined as never)
         } catch {
           // Ignore if style already disposed
+        }
+        map.off('sourcedata', hideCovered)
+        for (const { id, visibility } of covered) {
+          if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', visibility)
+        }
+        for (const id of ['ride-imagery', 'ride-city-credit']) {
+          if (map.getLayer(id)) map.removeLayer(id)
+          if (map.getSource(id)) map.removeSource(id)
         }
         if (map.getLayer('ride-atmosphere-veil')) map.removeLayer('ride-atmosphere-veil')
         for (const { id, opacity } of hiddenBuildings) {
@@ -1192,6 +1288,15 @@ export function MapCanvas({
       map.setPaintProperty('ride-atmosphere-veil', 'background-opacity', veilOpacity)
     }
 
+    if (map.getLayer('ride-imagery')) {
+      // The photo was taken near midday: dim it for the evening and at night
+      const [brightness, saturation] = { day: [1, 0], sunset: [0.8, -0.1], night: [0.27, -0.45] }[
+        activeRideLighting
+      ] as [number, number]
+      map.setPaintProperty('ride-imagery', 'raster-brightness-max', brightness)
+      map.setPaintProperty('ride-imagery', 'raster-saturation', saturation)
+    }
+
     // Synchronize basemap surface, parks, water, and roads with Day/Sunset/Night during a 3D ride
     const styleLayers = map.getStyle()?.layers ?? []
     const savedPaint: {
@@ -1232,13 +1337,14 @@ export function MapCanvas({
                 roadCase: '#8e7f72',
               }
             : {
-                bg: '#e6e5df',
-                park: '#c3dcb7',
-                residential: '#deddd6',
-                water: '#a5cde0',
-                minorRoad: '#f6f5f1',
-                majorRoad: '#ffffff',
-                roadCase: '#b6b1a7',
+                // Earth and asphalt under the realistic city, where there is no satellite photo
+                bg: '#b3ab9a',
+                park: '#8d9f74',
+                residential: '#ada593',
+                water: '#7f9aa3',
+                minorRoad: '#9b9890',
+                majorRoad: '#8d8b86',
+                roadCase: '#7d786e',
               }
 
       setAndSave('background', 'background-color', palette.bg)
@@ -1350,8 +1456,7 @@ export function MapCanvas({
     if (!ready || !map || mode !== 'bmtc' || !ride) return
     let cancelled = false
     let road: (BusRoad & { id: string }) | undefined
-    let nearby: { id: string; service: ServiceType; routeNumber?: string; destination?: string }[] =
-      []
+    let nearby: BusLook[] = []
     let lastNearbyMs = -Infinity
 
     if (map.getLayer('bmtc-ride-bus')) {
@@ -1382,47 +1487,29 @@ export function MapCanvas({
                     stops: trip.pattern.stopIds.flatMap((id) => busStopsRef.current?.get(id) ?? []),
                   }
                 }
-                const describe = (vehicle: Vehicle) => {
-                  const route = routesById.get(vehicle.routeId)
-                  const itsTrip = busRoadsRef.current.tripOf(vehicle)
-                  return {
-                    service: serviceTypeFor(vehicle, route),
-                    routeNumber: route?.number,
-                    destination:
-                      typeof itsTrip === 'object'
-                        ? itsTrip.pattern.headsign
-                        : route?.name.split('⇔').at(-1)?.trim(),
-                  }
-                }
                 const now = performance.now()
                 if (now - lastNearbyMs > 1_000) {
                   lastNearbyMs = now
-                  nearby = vehiclesRef.current
-                    .flatMap((vehicle) => {
-                      const at = busMotion.poseAt(vehicle.id, now)
-                      if (!at || vehicle.id === pose.id) return []
-                      const distance = distanceMeters(at, pose)
-                      // Two buses reported at one spot would be drawn inside each other
-                      return distance < 15 || distance > 450 ? [] : [{ vehicle, distance }]
-                    })
-                    .sort((a, b) => a.distance - b.distance)
-                    .slice(0, 10)
-                    .map(({ vehicle }) => ({ id: vehicle.id, ...describe(vehicle) }))
+                  nearby = nearestBuses(vehiclesRef.current, busMotion, pose, {
+                    radius: 450,
+                    most: 10,
+                    nowMs: now,
+                    except: pose.id,
+                  }).map(describeBusRef.current)
                 }
                 return {
-                  ...inBusLane(pose),
-                  ...(tracked && describe(tracked.vehicle)),
+                  ...sharedCityStreets().inLane(pose.id, pose, now),
+                  ...(tracked && describeBusRef.current(tracked.vehicle)),
                   camera: currentRide.camera,
                   lighting: currentRide.lighting,
                   christmasMode: christmasModeRef.current,
                   road: road ?? (trip === 'loading' ? 'loading' : undefined),
-                  others: nearby.flatMap((bus) => {
-                    const at = busMotion.poseAt(bus.id, now)
-                    return at ? [{ ...bus, ...inBusLane(at) }] : []
-                  }),
+                  others: placeBuses(nearby, busMotion, now),
+                  recorded: typeof mapTimestampRef.current === 'number',
                 }
               },
               () => !cancelled && setRideLayerState('error'),
+              SATELLITE_TILES,
             ),
           )
           setRideLayerState((state) => (state === 'error' ? state : 'ready'))
@@ -1507,6 +1594,27 @@ export function MapCanvas({
       return
     }
 
+    const liveBuses = followLiveBuses({
+      load: fetchVehicles,
+      roads: () => busRoadsRef.current,
+    })
+    let nearbyBuses: BusLook[] = []
+    let lastNearbyMs = -Infinity
+    const busesAround = (place?: { lat: number; lon: number }): LiveBus[] => {
+      const now = performance.now()
+      if (place && now - lastNearbyMs > 1_000) {
+        lastNearbyMs = now
+        liveBuses.lookAround(place, now)
+        nearbyBuses = nearestBuses(liveBuses.vehicles(), liveBuses.motion, place, {
+          radius: 450,
+          most: 8,
+          nowMs: now,
+        }).map(describeBusRef.current)
+      }
+      liveBuses.motion.settle(now)
+      return placeBuses(nearbyBuses, liveBuses.motion, now)
+    }
+
     let cancelled = false
     const linesById = new Map(metro.lines.map((item) => [item.id, item]))
     const stationsById = new Map(metro.stations.map((item) => [item.id, item]))
@@ -1536,6 +1644,7 @@ export function MapCanvas({
               stationsById,
               map,
               isDark: mapTheme === 'dark',
+              imagery: SATELLITE_TILES,
               getRideState: () => {
                 const currentRide = metroRideRef.current
                 if (!currentRide) return undefined
@@ -1566,6 +1675,7 @@ export function MapCanvas({
                     focusOrigin: { lat: selected.lat, lon: selected.lon },
                     christmasMode: christmasModeRef.current,
                     sceneLiftMeters: metroSceneLiftRef.current,
+                    buses: busesAround(selected),
                     trains: activeList.map((t) => {
                       const tNext = t.record.nextStationId
                         ? stationsById.get(t.record.nextStationId)?.name
@@ -1620,6 +1730,7 @@ export function MapCanvas({
                   destinationLabel: legDestName ?? 'NAMMA METRO',
                   christmasMode: christmasModeRef.current,
                   sceneLiftMeters: metroSceneLiftRef.current,
+                  buses: busesAround(leadCar),
                   trains:
                     extraFleetTrains.length > 0
                       ? [
@@ -1654,6 +1765,7 @@ export function MapCanvas({
 
     return () => {
       cancelled = true
+      liveBuses.stop()
       if (mapRef.current === map) {
         if (map.getLayer('metro-ride-3d')) map.removeLayer('metro-ride-3d')
         setRideLayerState('idle')
@@ -2010,7 +2122,7 @@ export function MapCanvas({
           )
         }
         camera = rideRef.current?.vehicleId === bmtcId ? rideRef.current.camera : undefined
-        point = camera && camera !== 'map' ? inBusLane(pose) : pose
+        point = camera && camera !== 'map' ? sharedCityStreets().inLane(bmtcId, pose, now) : pose
         windowSide = rideRef.current?.windowSide ?? 'right'
         cabForward = 6.0
         windowLateral = 1.4

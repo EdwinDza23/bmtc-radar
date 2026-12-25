@@ -314,6 +314,15 @@ export function RidePanel({
   if (!visible) {
     return (
       <div className="ride-minimal-dock">
+        <Button
+          className="ride-show-controls"
+          variant="default"
+          onClick={onShow}
+          aria-label="Show ride controls"
+          title="Show ride controls (H)"
+        >
+          <Eye size={15} /> Show controls
+        </Button>
         {!isFleetMetro && (
           <Button
             className="ride-minimal-btn"
@@ -332,15 +341,6 @@ export function RidePanel({
             )}
           </Button>
         )}
-        <Button
-          className="ride-show-controls"
-          variant="default"
-          onClick={onShow}
-          aria-label="Show ride controls"
-          title="Show ride controls (H)"
-        >
-          <Eye size={15} /> Show controls
-        </Button>
       </div>
     )
   }
@@ -482,6 +482,16 @@ export function RidePanel({
             <div className="ride-identity-text">
               <strong>{titleText}</strong>
               <span>{subtitleText}</span>
+              {camera !== 'map' && (
+                <span className="ride-traffic-note">
+                  {isMetro
+                    ? 'Buses marked “Live” are real'
+                    : time === null
+                      ? 'BMTC buses are live'
+                      : 'BMTC buses follow recorded GPS'}
+                  {' · other traffic is simulated'}
+                </span>
+              )}
             </div>
           </div>
         </div>

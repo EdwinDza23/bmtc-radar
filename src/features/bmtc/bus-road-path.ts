@@ -6,9 +6,6 @@ const METERS_PER_DEG_LON = METERS_PER_DEG_LAT * Math.cos((REF_LAT * Math.PI) / 1
 /** Roads bend at points; looking this far either way turns a bus through a corner, not at it. */
 const HEADING_REACH_METERS = 7
 
-/** Buses keep to the left lane, this far from the road's centreline. */
-export const BUS_LANE_OFFSET_METERS = 5.1
-
 export type MapPoint = { x: number; y: number }
 
 export function toMapPoint(lat: number, lon: number): MapPoint {
