@@ -1,6 +1,13 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
+import './maplibre.css'
+import './gl'
 import * as maplibregl from 'maplibre-gl'
-import type { GeoJSONSource, Map as MapInstance, SymbolLayerSpecification } from 'maplibre-gl'
+import type {
+  GeoJSONSource,
+  Map as MapInstance,
+  StyleSpecification,
+  SymbolLayerSpecification,
+} from 'maplibre-gl'
 import type { FeatureCollection, Point } from 'geojson'
 import type { Route, Stop, Vehicle } from './types'
 import {
@@ -62,6 +69,8 @@ import { createBusMotionEngine, type BusPose } from './features/bmtc/bus-motion'
 import { createBusRoads } from './features/bmtc/bus-roads'
 import { BUS_LANE_OFFSET_METERS } from './features/bmtc/bus-road-path'
 import type { BusRoad } from './features/bmtc/bus-road-scene'
+import { spreadFirstDraws } from './map-first-draws'
+import { yieldToMain } from './core/main-thread'
 import { serviceTypeFor, vehicleMarker, type ServiceType } from './vehicleMarkers'
 import { Button } from './components/ui/button'
 import { Compass, House, LocateFixed, Minus, Plus, RotateCcw } from 'lucide-react'
@@ -186,6 +195,141 @@ const METRO_2D_RIDE_HIDE_LAYERS = [
 
 const empty: FeatureCollection = { type: 'FeatureCollection', features: [] }
 
+/** CARTO's style with the app's own sources and layers on top; bus icons follow once drawn. */
+/**
+ * CARTO's style with the app's own sources and layers on top. Adding them to the finished map one at
+ * a time makes MapLibre serialize the whole style for each. Bus icons follow once they are drawn.
+ */
+function withAppLayers(style: StyleSpecification, isDark: boolean): StyleSpecification {
+  return {
+    ...style,
+    sources: {
+      ...style.sources,
+      stops: { type: 'geojson', data: empty },
+      vehicles: {
+        type: 'geojson',
+        data: empty,
+        cluster: true,
+        clusterRadius: 44,
+        clusterMaxZoom: 12,
+      },
+      'route-vehicles': { type: 'geojson', data: empty },
+      'active-route': { type: 'geojson', data: empty },
+      'user-location': { type: 'geojson', data: empty },
+    },
+    layers: [
+      // Country and ocean names and the like, which only show further out than the map goes
+      ...style.layers.filter((layer) => (layer.maxzoom ?? Infinity) > MIN_ZOOM),
+      {
+        id: 'route-casing',
+        type: 'line',
+        source: 'active-route',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': isDark ? '#0e1714' : '#fffdf9',
+          'line-width': 9,
+          'line-opacity': 0.9,
+        },
+      },
+      {
+        id: 'route-line',
+        type: 'line',
+        source: 'active-route',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': isDark ? '#28c495' : '#168567',
+          'line-width': 5,
+          'line-opacity': 0.94,
+        },
+      },
+      // Stops are background detail: they appear only once streets are readable.
+      {
+        id: 'stop-dots',
+        type: 'circle',
+        source: 'stops',
+        minzoom: 13.5,
+        paint: {
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 13.5, 2.5, 17, 6],
+          'circle-color': isDark ? '#13241e' : '#fffdf9',
+          'circle-stroke-color': isDark ? '#4fc49c' : '#558d77',
+          'circle-stroke-width': 1.4,
+        },
+      },
+      {
+        id: 'stop-labels',
+        type: 'symbol',
+        source: 'stops',
+        minzoom: 14.2,
+        maxzoom: 19,
+        layout: {
+          'text-field': ['get', 'stopName'],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 14.2, 9, 16.5, 11],
+          'text-offset': [0, 1.15],
+          'text-anchor': 'top',
+          'text-optional': true,
+          'text-max-width': 10,
+        },
+        paint: {
+          'text-color': isDark ? '#cde5da' : '#345447',
+          'text-halo-color': isDark ? '#0e1714' : '#fffdf9',
+          'text-halo-width': 1.4,
+        },
+      },
+      {
+        id: 'vehicle-clusters',
+        type: 'symbol',
+        source: 'vehicles',
+        filter: ['has', 'point_count'],
+        layout: {
+          'icon-image': BUS_CLUSTER_BADGE_ID,
+          'icon-text-fit': 'both',
+          'icon-allow-overlap': true,
+          'text-field': ['get', 'point_count_abbreviated'],
+          'text-size': ['step', ['get', 'point_count'], 12, 25, 13, 75, 15],
+          'text-allow-overlap': true,
+          'symbol-sort-key': ['get', 'point_count'],
+        },
+        paint: { 'text-color': '#ffffff' },
+      },
+      {
+        id: 'route-vehicle-halo',
+        type: 'circle',
+        source: 'route-vehicles',
+        paint: {
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 12, 15, 20, 18, 27],
+          'circle-color': isDark ? '#28c495' : '#168567',
+          'circle-opacity': 0.24,
+          'circle-stroke-color': isDark ? '#28c495' : '#168567',
+          'circle-stroke-width': 2,
+        },
+      },
+      {
+        id: 'user-ring',
+        type: 'circle',
+        source: 'user-location',
+        paint: {
+          'circle-radius': 13,
+          'circle-color': '#2e79d4',
+          'circle-opacity': 0.13,
+          'circle-stroke-width': 1,
+          'circle-stroke-color': '#2e79d4',
+        },
+      },
+      {
+        id: 'user-dot',
+        type: 'circle',
+        source: 'user-location',
+        paint: {
+          'circle-radius': 5,
+          'circle-color': '#2e79d4',
+          'circle-stroke-width': 2,
+          'circle-stroke-color': '#ffffff',
+        },
+      },
+    ],
+  }
+}
+
 function mapPadding(map: MapInstance, sidebarCollapsed: boolean) {
   const canvas = map.getCanvas()
   if (canvas.clientWidth <= 700) {
@@ -214,16 +358,24 @@ function shortestAngle(degrees: number) {
   return (((degrees % 360) + 540) % 360) - 180
 }
 
+/** Just before the stop layers appear, so their data is there in time. */
+const STOPS_LOAD_ZOOM = 12.5
 /** Buses are grouped below this zoom, so every bus must be in the data there. */
 const UNCLUSTERED_ZOOM = 13
+/** The whole of Bengaluru; the map cannot be zoomed out further. */
+const MIN_ZOOM = 9
 /** From here on a bus visibly leaves the road when it cuts a corner. */
 const BUS_ROADS_ZOOM = 13.5
 
-/** The closer the view, the more pixels a bus covers per second. */
+/**
+ * The closer the view, the more pixels a bus covers per second. Every update sends all buses in view
+ * to the map's worker, so far out, where they need seconds to cross a pixel, it can wait longer.
+ */
 function busMarkerIntervalMs(zoom: number) {
   if (zoom >= 16) return 40
   if (zoom >= 14.5) return 80
-  return zoom >= UNCLUSTERED_ZOOM ? 200 : 500
+  if (zoom >= UNCLUSTERED_ZOOM) return 200
+  return zoom >= 12 ? 1000 : 4000
 }
 
 /** GPS positions run along the middle of the road; the 3D street shows its lanes. */
@@ -273,7 +425,8 @@ function createBusClusterBadge(isDark: boolean): {
   const canvas = document.createElement('canvas')
   canvas.width = width * pixelRatio
   canvas.height = height * pixelRatio
-  const context = canvas.getContext('2d')
+  // Drawn once and read straight back: on a GPU canvas that read stalls the page for 0.3 s
+  const context = canvas.getContext('2d', { willReadFrequently: true })
   if (!context) throw new Error('Could not render bus cluster badge')
 
   context.scale(pixelRatio, pixelRatio)
@@ -342,7 +495,7 @@ async function loadVectorMarker(name: string): Promise<ImageData> {
   await image.decode()
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = 128
-  const context = canvas.getContext('2d')
+  const context = canvas.getContext('2d', { willReadFrequently: true })
   if (!context) throw new Error('Could not render bus marker image')
   context.drawImage(image, 0, 0, 128, 128)
   return context.getImageData(0, 0, 128, 128)
@@ -415,6 +568,7 @@ export function MapCanvas({
   const followPausedByPanRef = useRef(false)
   const vehiclesRef = useRef(vehicles)
   const syncVehiclesRef = useRef<(() => void) | null>(null)
+  const highlightedShownRef = useRef(false)
   const trackedVehicleIdRef = useRef(ride?.vehicleId ?? followVehicleId)
   const highlightRouteRef = useRef(highlightRouteId)
   const lastTrackedVehicleRef = useRef<{ id: string; vehicle: Vehicle } | undefined>(undefined)
@@ -561,16 +715,20 @@ export function MapCanvas({
         zoom: viewRef.current?.zoom ?? 11,
         bearing: viewRef.current?.bearing ?? 0,
         pitch: viewRef.current?.pitch ?? 0,
-        minZoom: 9,
+        minZoom: MIN_ZOOM,
         maxZoom: 18,
         attributionControl: false,
         cooperativeGestures: false,
+        // CARTO's published styles are known to be valid; checking them delays the first map frame
+        validateStyle: false,
+        transformStyle: (_, style) => withAppLayers(style, mapTheme === 'dark'),
       })
     } catch (error) {
       console.warn('Map WebGL initialization failed:', error)
       setMapInitError(true)
       return
     }
+    spreadFirstDraws(map)
     mapRef.current = map
     map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-left')
     map.scrollZoom.enable()
@@ -590,104 +748,10 @@ export function MapCanvas({
     map.on('style.load', () => {
       if (mapRef.current !== map || loadedMapRef.current === map) return
       const isDark = mapTheme === 'dark'
-      map.addSource('stops', { type: 'geojson', data: empty })
-      map.addSource('vehicles', {
-        type: 'geojson',
-        data: empty,
-        cluster: true,
-        clusterRadius: 44,
-        clusterMaxZoom: 12,
-      })
-      map.addSource('route-vehicles', { type: 'geojson', data: empty })
-      map.addSource('active-route', { type: 'geojson', data: empty })
-      map.addSource('user-location', { type: 'geojson', data: empty })
-      map.addLayer({
-        id: 'route-casing',
-        type: 'line',
-        source: 'active-route',
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': isDark ? '#0e1714' : '#fffdf9',
-          'line-width': 9,
-          'line-opacity': 0.9,
-        },
-      })
-      map.addLayer({
-        id: 'route-line',
-        type: 'line',
-        source: 'active-route',
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': isDark ? '#28c495' : '#168567',
-          'line-width': 5,
-          'line-opacity': 0.94,
-        },
-      })
       const busBadge = createBusClusterBadge(isDark)
       if (!map.hasImage(BUS_CLUSTER_BADGE_ID)) {
         map.addImage(BUS_CLUSTER_BADGE_ID, busBadge.image, busBadge.metadata)
       }
-      // Stops are background detail: they appear only once streets are readable.
-      map.addLayer({
-        id: 'stop-dots',
-        type: 'circle',
-        source: 'stops',
-        minzoom: 13.5,
-        paint: {
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 13.5, 2.5, 17, 6],
-          'circle-color': isDark ? '#13241e' : '#fffdf9',
-          'circle-stroke-color': isDark ? '#4fc49c' : '#558d77',
-          'circle-stroke-width': 1.4,
-        },
-      })
-      map.addLayer({
-        id: 'stop-labels',
-        type: 'symbol',
-        source: 'stops',
-        minzoom: 14.2,
-        maxzoom: 19,
-        layout: {
-          'text-field': ['get', 'stopName'],
-          'text-size': ['interpolate', ['linear'], ['zoom'], 14.2, 9, 16.5, 11],
-          'text-offset': [0, 1.15],
-          'text-anchor': 'top',
-          'text-optional': true,
-          'text-max-width': 10,
-        },
-        paint: {
-          'text-color': isDark ? '#cde5da' : '#345447',
-          'text-halo-color': isDark ? '#0e1714' : '#fffdf9',
-          'text-halo-width': 1.4,
-        },
-      })
-      map.addLayer({
-        id: 'vehicle-clusters',
-        type: 'symbol',
-        source: 'vehicles',
-        filter: ['has', 'point_count'],
-        layout: {
-          'icon-image': BUS_CLUSTER_BADGE_ID,
-          'icon-text-fit': 'both',
-          'icon-allow-overlap': true,
-          'text-field': ['get', 'point_count_abbreviated'],
-          'text-size': ['step', ['get', 'point_count'], 12, 25, 13, 75, 15],
-          'text-allow-overlap': true,
-          'symbol-sort-key': ['get', 'point_count'],
-        },
-        paint: { 'text-color': '#ffffff' },
-      })
-      map.addLayer({
-        id: 'route-vehicle-halo',
-        type: 'circle',
-        source: 'route-vehicles',
-        paint: {
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 12, 15, 20, 18, 27],
-          'circle-color': isDark ? '#28c495' : '#168567',
-          'circle-opacity': 0.24,
-          'circle-stroke-color': isDark ? '#28c495' : '#168567',
-          'circle-stroke-width': 2,
-        },
-      })
       const bindVehicleLayerEvents = (layerId: string) => {
         map.on('click', layerId, (event) => {
           if (modeRef.current !== 'bmtc') return
@@ -810,30 +874,6 @@ export function MapCanvas({
             fadeOtherBuses(map, Boolean(highlightRouteRef.current) && !rideRef.current)
           }
         })
-      map.addLayer({
-        id: 'user-ring',
-        type: 'circle',
-        source: 'user-location',
-        paint: {
-          'circle-radius': 13,
-          'circle-color': '#2e79d4',
-          'circle-opacity': 0.13,
-          'circle-stroke-width': 1,
-          'circle-stroke-color': '#2e79d4',
-        },
-      })
-      map.addLayer({
-        id: 'user-dot',
-        type: 'circle',
-        source: 'user-location',
-        paint: {
-          'circle-radius': 5,
-          'circle-color': '#2e79d4',
-          'circle-stroke-width': 2,
-          'circle-stroke-color': '#ffffff',
-        },
-      })
-
       const clearBusClusterTooltip = () => {
         if (hoveredBusClusterId.current === null) return
         hoveredBusClusterId.current = null
@@ -2441,17 +2481,30 @@ export function MapCanvas({
   ])
 
   useEffect(() => {
-    if (!ready || !mapRef.current) return
-    const source = mapRef.current.getSource('stops') as GeoJSONSource | undefined
-    source?.setData(
-      mode === 'bmtc'
-        ? pointCollection(stops, (stop) => ({
-            stopId: stop.id,
-            stopName: stop.name,
-            routeCount: stop.routes.length,
-          }))
-        : empty,
-    )
+    const map = mapRef.current
+    if (!ready || !map) return
+    const source = map.getSource('stops') as GeoJSONSource | undefined
+    if (mode !== 'bmtc') {
+      source?.setData(empty)
+      return
+    }
+    // No stop is drawn on the city view, so thousands of them are only sent once someone zooms in
+    const showStops = () => {
+      if (map.getZoom() < STOPS_LOAD_ZOOM) return
+      map.off('zoom', showStops)
+      source?.setData(
+        pointCollection(stops, (stop) => ({
+          stopId: stop.id,
+          stopName: stop.name,
+          routeCount: stop.routes.length,
+        })),
+      )
+    }
+    map.on('zoom', showStops)
+    showStops()
+    return () => {
+      map.off('zoom', showStops)
+    }
   }, [mode, ready, stops])
 
   useEffect(() => {
@@ -2478,14 +2531,14 @@ export function MapCanvas({
       syncVehiclesRef.current = null
       return
     }
-    const vehicleProperties = (vehicle: Vehicle) => {
+    /** A bus where it is drawn now; `vehicle` is its last report, unchanged between ticks. */
+    type DrawnBus = { id: string; lat: number; lon: number; bearing?: number; vehicle: Vehicle }
+    const vehicleProperties = ({ bearing, vehicle }: DrawnBus) => {
       const route = routesById.get(vehicle.routeId)
       return {
         vehicleId: vehicle.id,
-        routeId: vehicle.routeId,
-        tripId: vehicle.tripId,
         routeNumber: route?.number ?? '',
-        bearing: vehicle.bearing ?? 0,
+        bearing: bearing ?? 0,
         marker: vehicleMarker(vehicle, route),
       }
     }
@@ -2507,10 +2560,10 @@ export function MapCanvas({
       const view = map.getZoom() >= UNCLUSTERED_ZOOM ? map.getBounds() : undefined
       const marginLat = view ? (view.getNorth() - view.getSouth()) * 0.2 : 0
       const marginLon = view ? (view.getEast() - view.getWest()) * 0.2 : 0
-      const moving: Vehicle[] = []
+      const moving: DrawnBus[] = []
       for (const vehicle of all) {
         const pose = busMotion.poseAt(vehicle.id, now)
-        const { lat, lon } = pose ?? vehicle
+        const { lat, lon, bearing } = pose ?? vehicle
         if (
           view &&
           (lat < view.getSouth() - marginLat ||
@@ -2519,22 +2572,35 @@ export function MapCanvas({
             lon > view.getEast() + marginLon)
         )
           continue
-        moving.push(pose ? { ...vehicle, lat, lon, bearing: pose.bearing } : vehicle)
+        moving.push({ id: vehicle.id, lat, lon, bearing, vehicle })
       }
-      const setBuses = (sourceId: string, buses: Vehicle[]) => {
+      const setBuses = (sourceId: string, buses: DrawnBus[]) => {
         const source = mapRef.current?.getSource(sourceId) as GeoJSONSource | undefined
         source?.setData(pointCollection(buses, vehicleProperties))
       }
-      const isHighlighted = (vehicle: Vehicle) =>
+      const isHighlighted = ({ vehicle }: DrawnBus) =>
         vehicle.id === trackedId || vehicle.routeId === highlightRouteRef.current
-      setBuses('route-vehicles', moving.filter(isHighlighted))
+      const highlighted = moving.filter(isHighlighted)
+      if (highlighted.length || highlightedShownRef.current) setBuses('route-vehicles', highlighted)
+      highlightedShownRef.current = highlighted.length > 0
       setBuses(
         'vehicles',
-        moving.filter((vehicle) => !isHighlighted(vehicle)),
+        moving.filter((bus) => !isHighlighted(bus)),
       )
     }
-    syncVehiclesRef.current = update
-    update()
+    let queued = false
+    let stopped = false
+    /** Several effects ask for this at once when the map gets ready; sending every bus is not cheap. */
+    const queueUpdate = () => {
+      if (queued) return
+      queued = true
+      void yieldToMain().then(() => {
+        queued = false
+        if (!stopped) update()
+      })
+    }
+    syncVehiclesRef.current = queueUpdate
+    queueUpdate()
     let frame = 0
     let lastUpdate = performance.now()
     let wasClose = false
@@ -2551,6 +2617,7 @@ export function MapCanvas({
     frame = requestAnimationFrame(animate)
     document.addEventListener('visibilitychange', update)
     return () => {
+      stopped = true
       syncVehiclesRef.current = null
       cancelAnimationFrame(frame)
       document.removeEventListener('visibilitychange', update)
@@ -2853,3 +2920,5 @@ export function MapCanvas({
     </div>
   )
 }
+
+export default MapCanvas

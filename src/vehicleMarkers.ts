@@ -11,7 +11,7 @@ export const serviceTypes: { id: ServiceType; label: string }[] = [
   { id: 'ksrtc', label: 'KSRTC' },
 ]
 
-export function serviceTypeFor(vehicle: Vehicle, route?: Route): ServiceType {
+function findServiceType(vehicle: Vehicle, route?: Route): ServiceType {
   const routeNumber = route?.number.trim() ?? ''
   const serviceText = `${vehicle.routeId} ${vehicle.tripId} ${routeNumber} ${route?.name ?? ''}`
 
@@ -20,6 +20,17 @@ export function serviceTypeFor(vehicle: Vehicle, route?: Route): ServiceType {
   if (/\bvajra\b/i.test(serviceText) || /^v[-\s]?\d/i.test(routeNumber)) return 'vajra'
   if (/\b(?:electric|ev)\b/i.test(serviceText)) return 'electric'
   return 'ordinary'
+}
+
+/** The map asks for every bus several times a second, and the answer only depends on the report. */
+const knownServiceTypes = new WeakMap<Vehicle, { route?: Route; service: ServiceType }>()
+
+export function serviceTypeFor(vehicle: Vehicle, route?: Route): ServiceType {
+  const known = knownServiceTypes.get(vehicle)
+  if (known && known.route === route) return known.service
+  const service = findServiceType(vehicle, route)
+  knownServiceTypes.set(vehicle, { route, service })
+  return service
 }
 
 export function vehicleMarker(vehicle: Vehicle, route?: Route): VehicleMarker {

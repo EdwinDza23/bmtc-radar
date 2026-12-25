@@ -19,6 +19,8 @@ npm run data:import
 
 The importer writes `public/data/network.json`, a compact route-shape file at `public/data/shapes.json`, and small lazy-loaded pattern shards under `public/data/patterns/`. The source archive is ignored by Git; the derived snapshot is kept with the app so route search works offline.
 
+The app itself loads two smaller files that `npm run data:pack` makes from `network.json`: `public/data/bus/routes.json` for the first screen and `public/data/bus/stops.json` after it. `data:import` runs this step for you.
+
 ### Metro GTFS and planned network data
 
 Place the Bengaluru Metro GTFS archive at `public/data/metro-source.zip` (ignored by Git) and run:
@@ -30,6 +32,12 @@ npm run data:import:metro
 The Metro importer (`scripts/import_metro_gtfs.py`) validates required and optional GTFS tables, consolidates interchange stations, verifies line operational status against `scripts/metro_status.json`, and atomically writes `network.json`, `shapes.json`, `schedules.json`, `fares-gtfs.json`, and `validation-report.json` under `public/data/metro/`.
 
 Verified official future/planned corridor metadata (without fabricated coordinates or opening dates) is kept separately in `public/data/metro/planned-network.json`. Switching between **BMTC Bus** and **Namma Metro** clears incompatible mode state, cancels stale asynchronous requests, and removes Metro MapLibre sources and layers when returning to BMTC.
+
+## Page speed
+
+Measure with Lighthouse against a production build (`npm run build`, then `npm run preview`). `npm run dev` serves unbundled, unminified code and always scores far lower.
+
+`src/map-shaders.json` lists the shaders the opening map needs, so they compile in a worker while the map downloads. After updating `maplibre-gl` or changing the map's style or layers, run `npm run build` and `npm run map:shaders`; a unit test fails if the file belongs to another MapLibre version.
 
 ## Live positions
 
