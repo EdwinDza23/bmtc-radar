@@ -485,14 +485,14 @@ function computeBaseRideCameraTarget(params: BaseRideCameraParams): RideCameraTa
       })
     }
     if (mode === 'metro') {
-      // Close, dramatic rear three-quarter view keeping the 50m consist prominent above the bottom HUD.
+      // Close, dramatic rear three-quarter view keeping the 125m consist prominent above the bottom HUD.
       const narrowPullback = viewportWidth !== undefined && viewportWidth < 520 ? 0.38 : 0
       const chaseCenterOffset = consistMidOffsetMeters * 0.92
       const midGeo = advanceGeoPosition(point.lat, point.lon, heading, chaseCenterOffset)
       const gradePitchDeg = (pitchRad * 180) / Math.PI
       return {
         center: [midGeo.lon, midGeo.lat],
-        zoom: 19.72 - narrowPullback,
+        zoom: 19.35 - narrowPullback,
         bearing: shortestAngleDelta(heading + 32 + lookYaw),
         pitch: clampNumber(67 - gradePitchDeg * 0.65 + lookPitch, 28, 76),
         fov: 46,

@@ -1,0 +1,567 @@
+{
+  "lastVerifiedAt": "2026-12-25",
+  "lines": [
+    {
+      "id": "blue",
+      "name": "Blue Line (Phase 2A & 2B)",
+      "shortName": "B",
+      "color": "#0072CE",
+      "textColor": "#FFFFFF",
+      "status": "UNDER_CONSTRUCTION",
+      "operationalNote": "Test trains have run between Central Silk Board and KR Pura since November 2026. Opening dates are targets and can move.",
+      "corridor": "Central Silk Board – KR Pura – Kempegowda International Airport",
+      "lengthKm": 58.19,
+      "verifiedStationCount": 29,
+      "expectedOpening": "Target: mid-2027 to KR Pura, mid-2028 to the airport",
+      "source": "JICA, November 2026",
+      "sourceUrl": "https://www.jica.go.jp/english/overseas/india/information/press/2026/1587234_70871.html",
+      "lastVerifiedAt": "2026-12-25",
+      "osmWays": "^Namma Metro - Phase 2[AB]$",
+      "stations": [
+        {
+          "osm": 9953937121,
+          "name": "Central Silk Board"
+        },
+        {
+          "osm": 9918955262,
+          "name": "HSR Layout"
+        },
+        {
+          "osm": 9918955261,
+          "name": "Agara"
+        },
+        {
+          "osm": 9918955260,
+          "name": "Ibbalur"
+        },
+        {
+          "osm": 9918955259,
+          "name": "Bellandur"
+        },
+        {
+          "osm": 9918955258,
+          "name": "Kadubeesanahalli"
+        },
+        {
+          "osm": 9918955257,
+          "name": "Kodibisanahalli"
+        },
+        {
+          "osm": 9918955256,
+          "name": "Marathahalli"
+        },
+        {
+          "osm": 9918955255,
+          "name": "ISRO"
+        },
+        {
+          "osm": 9918955254,
+          "name": "Doddanekundi"
+        },
+        {
+          "osm": 9918955253,
+          "name": "DRDO Sports Complex"
+        },
+        {
+          "osm": 9918955252,
+          "name": "Sarasvathi Nagara"
+        },
+        {
+          "osm": 4548677812,
+          "name": "KR Pura"
+        },
+        {
+          "osm": 9919651249,
+          "name": "Kasturinagar"
+        },
+        {
+          "osm": 9919651248,
+          "name": "Horamavu"
+        },
+        {
+          "osm": 9919651247,
+          "name": "HRBR Layout"
+        },
+        {
+          "osm": 9919651246,
+          "name": "Kalyan Nagar"
+        },
+        {
+          "osm": 9919651245,
+          "name": "HBR Layout"
+        },
+        {
+          "osm": 9919651244,
+          "name": "Nagawara"
+        },
+        {
+          "osm": 9919651243,
+          "name": "Veerannapalya"
+        },
+        {
+          "osm": 9919651242,
+          "name": "Kempapura"
+        },
+        {
+          "osm": 9919651220,
+          "name": "Hebbal"
+        },
+        {
+          "osm": 9919741631,
+          "name": "Kodigehalli"
+        },
+        {
+          "osm": 11023074908,
+          "name": "Jakkur Cross"
+        },
+        {
+          "osm": 9919741629,
+          "name": "Yelahanka"
+        },
+        {
+          "osm": 9919741628,
+          "name": "Bagalur Cross"
+        },
+        {
+          "osm": 9919741626,
+          "name": "Doddajala"
+        },
+        {
+          "osm": 9919741625,
+          "name": "Airport City"
+        },
+        {
+          "osm": 9919741624,
+          "name": "KIAL Terminals"
+        }
+      ]
+    },
+    {
+      "id": "orange",
+      "name": "Orange Line (Phase 3, Corridor 1)",
+      "shortName": "O",
+      "color": "#E67E22",
+      "textColor": "#000000",
+      "status": "APPROVED",
+      "operationalNote": "Approved by the Union Cabinet on 16 August 2024. No main construction contract was confirmed on the date checked. The line colour is not official yet.",
+      "corridor": "JP Nagar 4th Phase – Kempapura",
+      "lengthKm": 32.15,
+      "structure": "Elevated",
+      "verifiedStationCount": 22,
+      "expectedOpening": "Target: May 2031",
+      "source": "The Metro Rail Guy, February 2026",
+      "sourceUrl": "https://themetrorailguy.com/bangalore-metro-phase-3-information-map/",
+      "lastVerifiedAt": "2026-12-25",
+      "osmWays": "^ORR-West Line",
+      "stations": [
+        {
+          "osm": 9906325547,
+          "name": "JP Nagar 4th Phase"
+        },
+        {
+          "osm": 10121124395,
+          "name": "JP Nagar 5th Phase"
+        },
+        {
+          "osm": 10121124396,
+          "name": "JP Nagar"
+        },
+        {
+          "osm": 10121124393,
+          "name": "Kadirenahalli"
+        },
+        {
+          "osm": 10121124394,
+          "name": "Kamakya Junction"
+        },
+        {
+          "osm": 10121124391,
+          "name": "Hosakerehalli"
+        },
+        {
+          "osm": 10121124392,
+          "name": "Dwaraka Nagar"
+        },
+        {
+          "osm": 10121124389,
+          "name": "Mysuru Road"
+        },
+        {
+          "osm": 10121124390,
+          "name": "Nagarbhavi Circle"
+        },
+        {
+          "osm": 10121124387,
+          "name": "Vinayaka Layout"
+        },
+        {
+          "osm": 10121124388,
+          "name": "Papireddy Palya"
+        },
+        {
+          "osm": 10121124414,
+          "name": "BDA Complex Nagarbhavi"
+        },
+        {
+          "osm": 10121124402,
+          "name": "Sumanahalli Cross"
+        },
+        {
+          "osm": 10121124412,
+          "name": "Chowdeshwari Nagar"
+        },
+        {
+          "osm": 10121124413,
+          "name": "Freedom Fighter's Colony"
+        },
+        {
+          "osm": 10121124410,
+          "name": "Kanteerava Nagar"
+        },
+        {
+          "osm": 12565499188,
+          "name": "Peenya"
+        },
+        {
+          "osm": 10121124386,
+          "name": "Muthyalanagar"
+        },
+        {
+          "osm": 10121124409,
+          "name": "BEL Circle"
+        },
+        {
+          "osm": 10121124407,
+          "name": "Nagashetty Halli"
+        },
+        {
+          "osm": 10121124408,
+          "name": "Hebbal"
+        },
+        {
+          "osm": 10121124406,
+          "name": "Kempapura"
+        }
+      ]
+    },
+    {
+      "id": "silver",
+      "name": "Silver Line (Phase 3, Corridor 2)",
+      "shortName": "S",
+      "color": "#7D8791",
+      "textColor": "#FFFFFF",
+      "status": "APPROVED",
+      "operationalNote": "Approved by the Union Cabinet on 16 August 2024 together with Corridor 1. The line colour is not official yet.",
+      "corridor": "Hosahalli – Kadabagere",
+      "lengthKm": 12.5,
+      "structure": "Elevated",
+      "verifiedStationCount": 9,
+      "expectedOpening": "Target: May 2031",
+      "source": "The Metro Rail Guy, February 2026",
+      "sourceUrl": "https://themetrorailguy.com/bangalore-metro-phase-3-information-map/",
+      "lastVerifiedAt": "2026-12-25",
+      "osmWays": "^(Hosahalli-Kadabagere Line|ORR-West Line)",
+      "stations": [
+        {
+          "osm": 10121124385,
+          "name": "Hosahalli"
+        },
+        {
+          "osm": 10121124404,
+          "name": "KHB Colony"
+        },
+        {
+          "osm": 10121124405,
+          "name": "Kamakshi Palya"
+        },
+        {
+          "osm": 10121124402,
+          "name": "Sumanahalli Cross"
+        },
+        {
+          "osm": 10121124403,
+          "name": "Sunkadakatte"
+        },
+        {
+          "osm": 10121124400,
+          "name": "Herohalli"
+        },
+        {
+          "osm": 10121124401,
+          "name": "Byadarahalli"
+        },
+        {
+          "osm": 10121124398,
+          "name": "Kamath Layout"
+        },
+        {
+          "osm": 10121124399,
+          "name": "Kadabagere"
+        }
+      ]
+    },
+    {
+      "id": "red",
+      "name": "Red Line (Phase 3A)",
+      "shortName": "R",
+      "color": "#D64545",
+      "textColor": "#FFFFFF",
+      "status": "PLANNED",
+      "operationalNote": "Approved by Karnataka in December 2024 and still waiting for central approval. Reports give 27 or 28 stations; the line colour is not official yet.",
+      "corridor": "Hebbal – Sarjapura",
+      "lengthKm": 37.8,
+      "verifiedStationCount": null,
+      "expectedOpening": "Target: April 2033",
+      "source": "Wikipedia, citing the revised 2026 project report",
+      "sourceUrl": "https://en.wikipedia.org/wiki/Red_Line_(Namma_Metro)",
+      "lastVerifiedAt": "2026-12-25",
+      "osmWays": "^Red Line \\(Sarjapur",
+      "stations": [
+        {
+          "osm": 10219972637,
+          "name": "Hebbal"
+        },
+        {
+          "osm": 10219972638,
+          "name": "Ganga Nagar"
+        },
+        {
+          "osm": 10219972640,
+          "name": "Mekhri Circle"
+        },
+        {
+          "osm": 10219972641,
+          "name": "Palace Guttahalli"
+        },
+        {
+          "osm": 10219972642,
+          "name": "Bengaluru Golf Course"
+        },
+        {
+          "osm": 10219972643,
+          "name": "Basaveshwara Circle"
+        },
+        {
+          "osm": 10219972644,
+          "name": "KR Circle"
+        },
+        {
+          "osm": 10219972645,
+          "name": "Town Hall"
+        },
+        {
+          "osm": 13200335182,
+          "name": "Shanthi Nagar"
+        },
+        {
+          "osm": 10219972647,
+          "name": "NIMHANS"
+        },
+        {
+          "osm": 10219972648,
+          "name": "Dairy Circle"
+        },
+        {
+          "osm": 10219972650,
+          "name": "Koramangala 2nd Block"
+        },
+        {
+          "osm": 10219972651,
+          "name": "Koramangala 3rd Block"
+        },
+        {
+          "osm": 10219972652,
+          "name": "Jakkasandra"
+        },
+        {
+          "osm": 10219972653,
+          "name": "Agara"
+        },
+        {
+          "osm": 10219972654,
+          "name": "Ibbalur"
+        },
+        {
+          "osm": 10219972655,
+          "name": "Bellandur Gate"
+        },
+        {
+          "osm": 10219972656,
+          "name": "Kaikondrahalli"
+        },
+        {
+          "osm": 14028380523,
+          "name": "Doddakanelli"
+        },
+        {
+          "osm": 10219972658,
+          "name": "Carmelaram"
+        },
+        {
+          "osm": 10219972661,
+          "name": "Ambedkar Nagar"
+        },
+        {
+          "osm": 10219972662,
+          "name": "Muthanallur Cross"
+        },
+        {
+          "osm": 10219972663,
+          "name": "Dommasandra"
+        },
+        {
+          "osm": 10219972664,
+          "name": "Sompura"
+        },
+        {
+          "osm": 13200335181,
+          "name": "Kada Agrahara Road"
+        },
+        {
+          "osm": 10219972665,
+          "name": "Sarjapura"
+        },
+        {
+          "osm": 14056230004,
+          "name": "Sarjapura Terminal"
+        }
+      ]
+    },
+    {
+      "id": "proposed-dommasandra",
+      "name": "Dommasandra – Katamanallur Gate",
+      "shortName": "DK",
+      "color": "#64748B",
+      "textColor": "#FFFFFF",
+      "status": "PROPOSED",
+      "operationalNote": "A tender for the detailed project report was issued in December 2026. The route has not been approved, so it is not drawn on the map.",
+      "corridor": "Dommasandra – Whitefield – Katamanallur Gate",
+      "lengthKm": 21,
+      "verifiedStationCount": null,
+      "expectedOpening": null,
+      "source": "Metro Rail News, December 2026",
+      "sourceUrl": "https://metrorailnews.in/namma-metro-88-km-corridors-airport-links/",
+      "lastVerifiedAt": "2026-12-25",
+      "stations": []
+    },
+    {
+      "id": "proposed-vellara",
+      "name": "Vellara Junction – Varthur Kodi",
+      "shortName": "VV",
+      "color": "#64748B",
+      "textColor": "#FFFFFF",
+      "status": "PROPOSED",
+      "operationalNote": "A tender for the detailed project report was issued in December 2026. The route has not been approved, so it is not drawn on the map.",
+      "corridor": "Vellara Junction – Old Airport Road – Varthur Kodi",
+      "lengthKm": 17,
+      "verifiedStationCount": null,
+      "expectedOpening": null,
+      "source": "Metro Rail News, December 2026",
+      "sourceUrl": "https://metrorailnews.in/namma-metro-88-km-corridors-airport-links/",
+      "lastVerifiedAt": "2026-12-25",
+      "stations": []
+    },
+    {
+      "id": "proposed-nagawara-airport",
+      "name": "Nagawara – Airport",
+      "shortName": "NA",
+      "color": "#64748B",
+      "textColor": "#FFFFFF",
+      "status": "PROPOSED",
+      "operationalNote": "A tender for the feasibility study was issued in December 2026. The route has not been approved, so it is not drawn on the map.",
+      "corridor": "Nagawara – Kempegowda International Airport",
+      "lengthKm": 25,
+      "verifiedStationCount": null,
+      "expectedOpening": null,
+      "source": "Metro Rail News, December 2026",
+      "sourceUrl": "https://metrorailnews.in/namma-metro-88-km-corridors-airport-links/",
+      "lastVerifiedAt": "2026-12-25",
+      "stations": []
+    },
+    {
+      "id": "proposed-katamanallur-airport",
+      "name": "Katamanallur Gate – Airport",
+      "shortName": "KA",
+      "color": "#64748B",
+      "textColor": "#FFFFFF",
+      "status": "PROPOSED",
+      "operationalNote": "A tender for the feasibility study was issued in December 2026. The route has not been approved, so it is not drawn on the map.",
+      "corridor": "Katamanallur Gate – Kempegowda International Airport",
+      "lengthKm": 25,
+      "verifiedStationCount": null,
+      "expectedOpening": null,
+      "source": "Metro Rail News, December 2026",
+      "sourceUrl": "https://metrorailnews.in/namma-metro-88-km-corridors-airport-links/",
+      "lastVerifiedAt": "2026-12-25",
+      "stations": []
+    }
+  ],
+  "segments": [
+    {
+      "id": "pink-underground",
+      "lineId": "pink",
+      "name": "Pink Line – Underground section",
+      "corridor": "Dairy Circle – Nagawara",
+      "status": "UNDER_CONSTRUCTION",
+      "lengthKm": 13.76,
+      "structure": "Underground",
+      "expectedOpening": "Target: mid-2027",
+      "operationalNote": "Test trains have run on this section since 5 December 2026. It carries no passengers yet.",
+      "source": "Metro Rail News",
+      "sourceUrl": "https://metrorailnews.in/projects/bengaluru-metro-pink-line/",
+      "lastVerifiedAt": "2026-12-25",
+      "osmWays": "^Pink Line \\(Nagawara",
+      "startsAtStation": "tavarekere",
+      "stations": [
+        {
+          "osm": 4969383807,
+          "name": "Dairy Circle"
+        },
+        {
+          "osm": 1578382496,
+          "name": "Lakkasandra"
+        },
+        {
+          "osm": 4969391953,
+          "name": "Langford Town"
+        },
+        {
+          "osm": 1578382785,
+          "name": "Rashtriya Military School"
+        },
+        {
+          "osm": 4698518654,
+          "name": "MG Road"
+        },
+        {
+          "osm": 1579059716,
+          "name": "Shivajinagar"
+        },
+        {
+          "osm": 13800769520,
+          "name": "Cantonment"
+        },
+        {
+          "osm": 13800769513,
+          "name": "Pottery Town"
+        },
+        {
+          "osm": 1578382143,
+          "name": "Tannery Road"
+        },
+        {
+          "osm": 1579059713,
+          "name": "Venkateshpura"
+        },
+        {
+          "osm": 1579059710,
+          "name": "Kadugundanahalli"
+        },
+        {
+          "osm": 4975616695,
+          "name": "Nagawara"
+        }
+      ]
+    }
+  ]
+}

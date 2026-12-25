@@ -10,8 +10,9 @@ const SCREENSHOT_DIR = resolve(
 )
 mkdirSync(SCREENSHOT_DIR, { recursive: true })
 
-// Exact moment pink-MF-T01 enters SG Palya (tavarekere) platform_dwell (09:04:00 IST Tue 2026-12-22)
-const DWELL_START_MS = 1797910440000
+// Moment pink-MF-T01 enters SG Palya (tavarekere) platform_dwell (09:07:20 IST Tue 2026-12-22). It
+// follows from the turnaround times in DEFAULT_METRO_TERMINAL_TIMING
+const DWELL_START_MS = 1797910640000
 
 const emptyMapStyle = JSON.stringify({
   version: 8,
@@ -129,7 +130,7 @@ try {
   console.log('DWELL CARD:', cardTextDwell)
   assert.match(cardTextDwell, /Reversing/i)
   assert.match(cardTextDwell, /Terminal dwell/i)
-  assert.match(cardTextDwell, /GO · Direction 0/i)
+  assert.match(cardTextDwell, /Outbound/i)
   await page.waitForTimeout(1600)
   await page.screenshot({ path: `${SCREENSHOT_DIR}/tr-2d-terminal-dwell.png` })
 
@@ -159,7 +160,7 @@ try {
   await page.waitForTimeout(2200)
   await page.screenshot({ path: `${SCREENSHOT_DIR}/tr-3d-dwell-chase.png` })
 
-  // 5. Jump to mid-crossover_out (+39s): Chase & Orbit showing 3-car train on scissors crossover!
+  // 5. Jump to mid-crossover_out (+39s): Chase & Orbit showing six-car train on scissors crossover!
   await page.evaluate(() => window.__jumpSimOffsetSec(39))
   await page.waitForTimeout(2800)
   await page.screenshot({ path: `${SCREENSHOT_DIR}/tr-3d-crossover-chase.png` })
@@ -174,13 +175,13 @@ try {
   await page.waitForTimeout(1200)
   await page.screenshot({ path: `${SCREENSHOT_DIR}/tr-3d-crossover-orbit.png` })
 
-  // 6. Jump to reversing_pause after cab switch (+59s)
-  await page.evaluate(() => window.__jumpSimOffsetSec(59))
+  // 6. Jump to reversing_pause after cab switch (+68s)
+  await page.evaluate(() => window.__jumpSimOffsetSec(68))
   await page.waitForTimeout(2600)
   await page.screenshot({ path: `${SCREENSHOT_DIR}/tr-3d-cab-switch-orbit.png` })
 
-  // 7. Jump to active RETURN journey on opposite track (+135s)
-  await page.evaluate(() => window.__jumpSimOffsetSec(135))
+  // 7. Jump to active RETURN journey on opposite track (+165s)
+  await page.evaluate(() => window.__jumpSimOffsetSec(165))
   await page.waitForTimeout(2600)
   await wakeHud(page)
   await ridePanel.getByRole('radio', { name: 'Chase camera' }).click()
@@ -198,7 +199,7 @@ try {
   await page.waitForTimeout(1500)
   const cardTextReturn = (await page.locator('.metro-fleet-card').innerText()).replace(/\s+/g, ' ')
   console.log('RETURN CARD:', cardTextReturn)
-  assert.match(cardTextReturn, /RETURN · Direction 1/i)
+  assert.match(cardTextReturn, /Return/i)
   assert.match(cardTextReturn, /Kalena Agrahara/i)
   await page.screenshot({ path: `${SCREENSHOT_DIR}/tr-2d-return-card.png` })
 

@@ -325,6 +325,14 @@ describe('Metro Follow timeline, map layers, and mode switching', () => {
   })
 })
 
+function assertSixCarSpacing(cars: readonly { lat: number; lon: number }[]) {
+  assert.equal(cars.length, 6)
+  for (let i = 1; i < cars.length; i++) {
+    const gap = geoDistanceMeters(cars[i - 1]!, cars[i]!)
+    assert.ok(gap > 18 && gap < 21.5, `Expected ~20.8m car spacing, got ${gap.toFixed(2)}m`)
+  }
+}
+
 describe('Metro 3D Ride camera math, consist orientation, and Three.js disposal', () => {
   it('computes all 7 distinct camera targets, smooth damping, and multi-car consist poses', () => {
     const res = calculateMetroRoutes(realNetwork, realSchedules, 'indiranagar', 'mg_road', {
@@ -438,29 +446,15 @@ describe('Metro 3D Ride camera math, consist orientation, and Three.js disposal'
     )
     assert.ok(damped.bearing > 358 || damped.bearing < 4, `Expected shortest-arc wrap, got ${damped.bearing}`)
 
-    // 3-car articulated consist stays ordered along the track
-    const cars = estimator.getConsistCarsAt(midTime, 3, 16.5)
-    assert.equal(cars.length, 3)
-    const carGap = geoDistanceMeters(cars[0]!, cars[1]!)
-    assert.ok(carGap > 10 && carGap < 22, `Expected ~16.5m car spacing, got ${carGap.toFixed(1)}m`)
-
-    // Departure consist extrapolation: trailing cars must NOT stack at distance 0
-    const depCars = estimator.getConsistCarsAt(estimator.journeyStartSec!, 3, 16.5)
-    assert.equal(depCars.length, 3)
-    const depGap01 = geoDistanceMeters(depCars[0]!, depCars[1]!)
-    const depGap12 = geoDistanceMeters(depCars[1]!, depCars[2]!)
-    assert.ok(
-      depGap01 > 15 && depGap01 < 18,
-      `Expected ~16.5m departure spacing car0-car1, got ${depGap01.toFixed(2)}m`,
-    )
-    assert.ok(
-      depGap12 > 15 && depGap12 < 18,
-      `Expected ~16.5m departure spacing car1-car2, got ${depGap12.toFixed(2)}m`,
-    )
-    assert.ok(
-      Math.abs(depCars[0]!.bearing - depCars[1]!.bearing) < 2,
-      'Expected trailing cars aligned with entry tangent at departure',
-    )
+    // Six cars stay ordered around the tracked position, also where they reach past the leg's start
+    for (const at of [midTime, estimator.journeyStartSec!]) {
+      const cars = estimator.getConsistCarsAt(at)
+      assertSixCarSpacing(cars)
+      const middle = estimator.estimateAt(at).position!
+      const toLead = geoDistanceMeters(middle, cars[0]!)
+      const toTail = geoDistanceMeters(middle, cars[5]!)
+      assert.ok(Math.abs(toLead - 52) < 3 && Math.abs(toTail - 52) < 3)
+    }
 
     // Metro 3-camera foundation: Chase (default), Front (clear of nose), Orbit (centered on middle)
     const metroChase = computeRideCameraTarget({
@@ -498,14 +492,14 @@ describe('Metro 3D Ride camera math, consist orientation, and Three.js disposal'
       cabForwardMeters: 9.0,
       baseElevationMeters: 4.68,
     })
-    assert.equal(metroChase.zoom, 19.72)
+    assert.equal(metroChase.zoom, 19.35)
     assert.equal(metroChase.pitch, 67)
     assert.ok(metroFront.fov === 54 && metroFront.pitch > 80)
     assert.equal(metroOrbit.zoom, 19.4)
     assert.equal(metroOrbit.pitch, 56)
   })
 
-  it('maintains 3-car separation across interchange leg transitions', () => {
+  it('maintains car separation across interchange leg transitions', () => {
     const res = calculateMetroRoutes(realNetwork, realSchedules, 'mg_road', 'yeshwanthpur', {
       dateStr: WEEKDAY_DATE,
       timeSec: MORNING_SEC,
@@ -520,13 +514,9 @@ describe('Metro 3D Ride camera math, consist orientation, and Three.js disposal'
       dateStr: WEEKDAY_DATE,
     })
     const leg1Start = journey.legs[1]!.departureSec!
-    const carsAtInterchange = estimator.getConsistCarsAt(leg1Start, 3, 16.5)
-    assert.equal(carsAtInterchange.length, 3)
+    const carsAtInterchange = estimator.getConsistCarsAt(leg1Start)
     assert.equal(carsAtInterchange[0]!.lineId, 'green')
-    const gap01 = geoDistanceMeters(carsAtInterchange[0]!, carsAtInterchange[1]!)
-    const gap12 = geoDistanceMeters(carsAtInterchange[1]!, carsAtInterchange[2]!)
-    assert.ok(gap01 > 15 && gap01 < 18, `Expected ~16.5m spacing at interchange, got ${gap01.toFixed(2)}m`)
-    assert.ok(gap12 > 15 && gap12 < 18, `Expected ~16.5m spacing at interchange, got ${gap12.toFixed(2)}m`)
+    assertSixCarSpacing(carsAtInterchange)
   })
 
   it('disposes Three.js geometries, materials, and textures on remove and notifies on WebGL init failure', () => {

@@ -9,10 +9,11 @@ import {
   type MetroLiveTrainRecord,
   type MetroTrainFeedProvider,
 } from '../../src/features/metro/metro-live.ts'
+import { getMetroMotionSpec } from '../../src/features/metro/metro-line-profiles.ts'
+import { buildTrackSpeedLimits, planSegmentRun } from '../../src/features/metro/metro-motion.ts'
 import { createMetroScheduleProvider } from '../../src/features/metro/metro-schedule-provider.ts'
 import {
   buildCumulativeDistances,
-  interpolateSegmentMotion,
   sampleTrackPolyline,
 } from '../../src/features/metro/metro-tracking.ts'
 import type {
@@ -207,7 +208,7 @@ describe('createMetroScheduleProvider', () => {
       `Expected train ~2.1m from centerline on left-hand track, got ${centerErr.toFixed(2)}m`,
     )
 
-    // Verify trapezoidal interpolation matches interpolateSegmentMotion directly
+    // The map shows exactly the planned run for this line and hop
     const st1 = realNetwork.stations.find((s) => s.id === pattern.stationIds[1]!)!
     let bestIdx = 0
     let bestDist = Infinity
@@ -219,7 +220,13 @@ describe('createMetroScheduleProvider', () => {
       }
     }
     const segLen = cumDist[bestIdx]!
-    const expectedMotion = interpolateSegmentMotion(midHopSec - dep0, arr1 - dep0, segLen)
+    const motion = getMetroMotionSpec(pattern.lineId)
+    const expectedMotion = planSegmentRun({
+      lengthMeters: segLen,
+      durationSec: arr1 - dep0,
+      motion,
+      limits: buildTrackSpeedLimits(coords, cumDist, motion),
+    }).sampleAt(midHopSec - dep0)
     const expectedSample = sampleTrackPolyline(coords, cumDist, expectedMotion.distMeters)
     assert.ok(
       geoDistanceMeters(

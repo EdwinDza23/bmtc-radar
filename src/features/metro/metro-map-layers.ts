@@ -7,7 +7,9 @@ import {
   offsetGeoPolyline,
 } from './metro-track-geometry.ts'
 import {
+  DEFAULT_METRO_FILTERS,
   getLineRenderStyle,
+  getLineStatusLabel,
   isLineVisible,
   isStationJourneyEnabled,
   matchesMetroNetworkFilter,
@@ -16,6 +18,7 @@ import type {
   MetroLine,
   MetroLineSegment,
   MetroNetworkFilterCategory,
+  MetroPlannedSegment,
   MetroShapesMap,
   MetroStation,
 } from './metro.types.ts'
@@ -28,6 +31,7 @@ export const METRO_SOURCE_IDS = [
   'metro-selected-line',
   'metro-journey-route',
   'metro-stations',
+  'metro-future-stations',
   'metro-journey-stops',
   'metro-fleet-trains',
   'metro-train-marker',
@@ -36,14 +40,18 @@ export const METRO_SOURCE_IDS = [
 export const METRO_LAYER_IDS = [
   'metro-lines-casing',
   'metro-lines-proposed',
-  'metro-lines-approved-planned',
+  'metro-lines-planned',
+  'metro-lines-approved',
   'metro-lines-under-construction',
   'metro-lines-suspended',
   'metro-lines-operational',
   'metro-selected-line-casing',
   'metro-selected-line-core',
+  'metro-selected-line-future',
   'metro-journey-casing',
   'metro-journey-line',
+  'metro-future-stations-circles',
+  'metro-future-station-labels',
   'metro-station-selected-ring',
   'metro-station-interchange-halo',
   'metro-stations-circles',
@@ -78,10 +86,14 @@ export const METRO_INTERACTIVE_STATION_LAYERS = [
 export const METRO_INTERACTIVE_LINE_LAYERS = [
   'metro-lines-operational',
   'metro-lines-under-construction',
-  'metro-lines-approved-planned',
+  'metro-lines-approved',
+  'metro-lines-planned',
   'metro-lines-proposed',
   'metro-lines-suspended',
   'metro-selected-line-core',
+  'metro-selected-line-future',
+  // A future station opens its corridor; it is not a station anyone can travel from
+  'metro-future-stations-circles',
 ] as const
 
 export type MetroMapHost = {
@@ -219,15 +231,28 @@ export function buildMetroSelectedLineGeoJson(
   lines: readonly MetroLine[],
   shapes: MetroShapesMap,
   selectedLineId: string,
+  activeFilters: readonly MetroNetworkFilterCategory[] = DEFAULT_METRO_FILTERS,
 ): FeatureCollection<LineString> {
   if (!selectedLineId) return { type: 'FeatureCollection', features: [] }
   const line = lines.find((candidate) => candidate.id === selectedLineId)
   if (!line || !isLineVisible(line)) return { type: 'FeatureCollection', features: [] }
 
   const paths = getLineDirectionalTrackPaths(line, shapes)
+  const segments = getVisiblePlannedSegments(line, activeFilters)
   return {
     type: 'FeatureCollection',
-    features: paths.map((track) => ({
+    features: [
+      ...paths.map((track) => ({ ...track, status: line.status })),
+      ...segments.flatMap((segment) =>
+        (segment.coordinates ?? []).map((coords, i) => ({
+          coords,
+          trackId: `${segment.id}-${i}`,
+          status: segment.status,
+          direction: undefined,
+          trackRole: undefined,
+        })),
+      ),
+    ].map((track) => ({
       type: 'Feature',
       id: `selected-${track.trackId}`,
       geometry: { type: 'LineString', coordinates: track.coords },
@@ -237,10 +262,53 @@ export function buildMetroSelectedLineGeoJson(
         ...(track.direction ? { direction: track.direction } : {}),
         ...(track.trackRole ? { trackRole: track.trackRole } : {}),
         color: line.color,
-        renderStyle: getLineRenderStyle(line.status),
+        renderStyle: getLineRenderStyle(track.status),
       },
     })),
   }
+}
+
+function getVisiblePlannedSegments(
+  line: MetroLine,
+  activeFilters: readonly MetroNetworkFilterCategory[],
+): MetroPlannedSegment[] {
+  return (line.plannedSegments ?? []).filter(
+    (segment) => segment.isVisible && matchesMetroNetworkFilter(segment.status, activeFilters),
+  )
+}
+
+/** Stations of lines that are not open: their own source, so they never act as real stations. */
+export function buildMetroFutureStationsGeoJson(
+  lines: readonly MetroLine[],
+  activeFilters: readonly MetroNetworkFilterCategory[],
+  selectedLineId = '',
+  hasSelectedJourney = false,
+): FeatureCollection<Point> {
+  const features = lines.filter(isLineVisible).flatMap((line) => {
+    const isSelected = line.id === selectedLineId
+    const showLine = isSelected || matchesMetroNetworkFilter(line.status, activeFilters)
+    const groups = [
+      ...(showLine ? [{ status: line.status, stations: line.plannedStations ?? [] }] : []),
+      ...getVisiblePlannedSegments(line, activeFilters),
+    ]
+    return groups.flatMap(({ status, stations }) =>
+      stations.map(
+        (station): Feature<Point> => ({
+          type: 'Feature',
+          id: station.id,
+          geometry: { type: 'Point', coordinates: [station.lon, station.lat] },
+          properties: {
+            lineId: line.id,
+            name: station.name,
+            labelText: `${station.name}\n(${getLineStatusLabel(status).toLowerCase()})`,
+            color: line.color,
+            dimmed: hasSelectedJourney || (Boolean(selectedLineId) && !isSelected),
+          },
+        }),
+      ),
+    )
+  })
+  return { type: 'FeatureCollection', features }
 }
 
 export function buildMetroStationsGeoJson(
@@ -296,6 +364,7 @@ export function getMetroLinesBounds(
   lines: readonly MetroLine[],
   shapes: MetroShapesMap,
   targetLineId?: string,
+  activeFilters: readonly MetroNetworkFilterCategory[] = DEFAULT_METRO_FILTERS,
 ): [number, number, number, number] | null {
   const subset = targetLineId ? lines.filter((line) => line.id === targetLineId) : lines
   let minLon = Infinity
@@ -306,7 +375,12 @@ export function getMetroLinesBounds(
 
   for (const line of subset) {
     if (!isLineVisible(line)) continue
-    for (const path of getLineCoordinatePaths(line, shapes)) {
+    const isShown = targetLineId || matchesMetroNetworkFilter(line.status, activeFilters)
+    const paths = [
+      ...(isShown ? getLineCoordinatePaths(line, shapes) : []),
+      ...getVisiblePlannedSegments(line, activeFilters).flatMap((s) => s.coordinates ?? []),
+    ]
+    for (const path of paths) {
       for (const [lon, lat] of path) {
         found = true
         if (lon < minLon) minLon = lon
@@ -642,6 +716,9 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
   const labelColor = isDark ? '#e6f3ec' : '#1b3027'
   const labelHalo = isDark ? '#0e1714' : '#fffdf9'
   const selectedRingColor = isDark ? '#7ce2bc' : '#104938'
+  const isInService = ['in', ['get', 'renderStyle'], ['literal', ['operational', 'suspended']]]
+  // A solid outline would make a selected line that is not open look like a running one
+  const selectedCasingColor = ['case', isInService, selectedRingColor, casingColor]
 
   const layerDefs: Record<string, unknown>[] = [
     {
@@ -669,16 +746,29 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
       },
     },
     {
-      id: 'metro-lines-approved-planned',
+      id: 'metro-lines-planned',
       type: 'line',
       source: 'metro-lines',
-      filter: ['==', ['get', 'renderStyle'], 'approved_planned'],
+      filter: ['==', ['get', 'renderStyle'], 'planned'],
       layout: { 'line-cap': 'butt', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
         'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.6, 14, 3.8, 17, 4.8],
-        'line-dasharray': [1.8, 2.6],
-        'line-opacity': ['case', ['get', 'dimmed'], 0.28, 0.72],
+        'line-dasharray': [1.6, 2.4],
+        'line-opacity': ['case', ['get', 'dimmed'], 0.28, 0.76],
+      },
+    },
+    {
+      id: 'metro-lines-approved',
+      type: 'line',
+      source: 'metro-lines',
+      filter: ['==', ['get', 'renderStyle'], 'approved'],
+      layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.9, 14, 4.2, 17, 5.4],
+        'line-dasharray': [4.6, 1.8],
+        'line-opacity': ['case', ['get', 'dimmed'], 0.32, 0.86],
       },
     },
     {
@@ -726,7 +816,7 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
       source: 'metro-selected-line',
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
-        'line-color': selectedRingColor,
+        'line-color': selectedCasingColor,
         'line-width': ['interpolate', ['linear'], ['zoom'], 10, 8.5, 14, 11.5, 17, 14],
         'line-opacity': 0.9,
       },
@@ -735,11 +825,24 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
       id: 'metro-selected-line-core',
       type: 'line',
       source: 'metro-selected-line',
+      filter: isInService,
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
         'line-width': ['interpolate', ['linear'], ['zoom'], 10, 4.5, 14, 6.5, 17, 8],
         'line-opacity': 1,
+      },
+    },
+    {
+      id: 'metro-selected-line-future',
+      type: 'line',
+      source: 'metro-selected-line',
+      filter: ['!', isInService],
+      layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 4.5, 14, 6.5, 17, 8],
+        'line-dasharray': [2.2, 1.2],
       },
     },
     {
@@ -762,6 +865,41 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
         'line-color': ['get', 'color'],
         'line-width': ['interpolate', ['linear'], ['zoom'], 10, 5.2, 14, 7.5, 17, 9.5],
         'line-opacity': 1,
+      },
+    },
+    {
+      // Small hollow markers, unlike the filled ones of stations in service
+      id: 'metro-future-stations-circles',
+      type: 'circle',
+      source: 'metro-future-stations',
+      minzoom: 9.5,
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 2.2, 13, 3.8, 17, 5.4],
+        'circle-color': stationFill,
+        'circle-opacity': ['case', ['get', 'dimmed'], 0.3, 0.55],
+        'circle-stroke-color': ['get', 'color'],
+        'circle-stroke-width': 1.3,
+        'circle-stroke-opacity': ['case', ['get', 'dimmed'], 0.35, 0.9],
+      },
+    },
+    {
+      id: 'metro-future-station-labels',
+      type: 'symbol',
+      source: 'metro-future-stations',
+      minzoom: 11.8,
+      layout: {
+        'text-field': ['get', 'labelText'],
+        'text-size': ['interpolate', ['linear'], ['zoom'], 11.8, 9.5, 15.5, 11],
+        'text-offset': [0, 1],
+        'text-anchor': 'top',
+        'text-optional': true,
+        'text-max-width': 11,
+      },
+      paint: {
+        'text-color': labelColor,
+        'text-opacity': ['case', ['get', 'dimmed'], 0.4, 0.78],
+        'text-halo-color': labelHalo,
+        'text-halo-width': 1.4,
       },
     },
     {
@@ -1079,12 +1217,15 @@ export function ensureMetroLayers(map: MetroMapHost, isDark: boolean): void {
 
   if (map.setPaintProperty) {
     map.setPaintProperty('metro-lines-casing', 'line-color', casingColor)
-    map.setPaintProperty('metro-selected-line-casing', 'line-color', selectedRingColor)
+    map.setPaintProperty('metro-selected-line-casing', 'line-color', selectedCasingColor as never)
     map.setPaintProperty('metro-journey-casing', 'line-color', casingColor)
     map.setPaintProperty('metro-station-selected-ring', 'circle-stroke-color', selectedRingColor)
     map.setPaintProperty('metro-station-interchange-halo', 'circle-color', stationFill)
     map.setPaintProperty('metro-station-interchange-halo', 'circle-stroke-color', labelColor)
     map.setPaintProperty('metro-stations-circles', 'circle-color', stationFill)
+    map.setPaintProperty('metro-future-stations-circles', 'circle-color', stationFill)
+    map.setPaintProperty('metro-future-station-labels', 'text-color', labelColor)
+    map.setPaintProperty('metro-future-station-labels', 'text-halo-color', labelHalo)
     map.setPaintProperty('metro-station-interchange-labels', 'text-color', labelColor)
     map.setPaintProperty('metro-station-interchange-labels', 'text-halo-color', labelHalo)
     map.setPaintProperty('metro-station-labels', 'text-color', labelColor)
@@ -1109,6 +1250,7 @@ export function updateMetroLayerData(
     lines?: FeatureCollection<LineString>
     selectedLine?: FeatureCollection<LineString>
     stations?: FeatureCollection<Point>
+    futureStations?: FeatureCollection<Point>
     journeyRoute?: FeatureCollection<LineString>
     journeyStops?: FeatureCollection<Point>
     fleetTrains?: FeatureCollection<Point>
@@ -1125,6 +1267,7 @@ export function updateMetroLayerData(
   if (payload.lines) setGeoJson('metro-lines', payload.lines)
   if (payload.selectedLine) setGeoJson('metro-selected-line', payload.selectedLine)
   if (payload.stations) setGeoJson('metro-stations', payload.stations)
+  if (payload.futureStations) setGeoJson('metro-future-stations', payload.futureStations)
   if (payload.journeyRoute) setGeoJson('metro-journey-route', payload.journeyRoute)
   if (payload.journeyStops) setGeoJson('metro-journey-stops', payload.journeyStops)
   if (payload.fleetTrains) setGeoJson('metro-fleet-trains', payload.fleetTrains)

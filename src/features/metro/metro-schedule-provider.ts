@@ -20,10 +20,11 @@ import type {
   MetroTrainTrackRole,
 } from './metro-live.ts'
 import { loadMetroInfrastructure, loadMetroNetwork, loadMetroSchedules, loadMetroShapes } from './metro-network.ts'
+import { getMetroCarOffsets, getMetroMotionSpec } from './metro-line-profiles.ts'
+import { createTrackRuns, planSegmentRun, type MetroSegmentRun } from './metro-motion.ts'
 import { getActiveMetroServiceIds, getIstDateAndTimeSec } from './metro-routing.ts'
 import {
   buildCumulativeDistances,
-  interpolateSegmentMotion,
   nearestCoordIndexRange,
   sampleTrackPolyline,
 } from './metro-tracking.ts'
@@ -65,9 +66,9 @@ export type MetroScheduleProviderOptions = {
 
 export const DEFAULT_METRO_TERMINAL_TIMING: MetroTerminalTimingConfig = {
   platformDwellSec: 25,
-  crossoverOutSec: 28,
+  crossoverOutSec: 38,
   reversingPauseSec: 8,
-  crossoverInSec: 28,
+  crossoverInSec: 38,
   returnDwellSec: 25,
 }
 
@@ -77,7 +78,12 @@ type CachedPatternTrack = {
   cumDistMeters: number[]
   totalLengthMeters: number
   stationDistMeters: number[]
+  runAt: ReturnType<typeof createTrackRuns>
 }
+
+/** Track kept on both sides of a terminal so every car of a stopped train lies on rails. */
+const CONSIST_REACH_METERS = 80
+const CROSSOVER_MAX_KMH = 30
 
 type CachedCrossoverTrack = {
   layout: MetroTerminalTrackLayout
@@ -94,7 +100,8 @@ type CachedCrossoverTrack = {
   /** Outgoing track head appended to inCoords so lead cars stay straight on departure rails. */
   inWithPocketCoords: [number, number][]
   inWithPocketCumDist: number[]
-  inPocketOffsetMeters: number
+  outRun: MetroSegmentRun
+  inRun: MetroSegmentRun
   timing: MetroTerminalTimingConfig
   totalDurationSec: number
 }
@@ -238,6 +245,12 @@ function buildPatternTrackCache(
       cumDistMeters,
       totalLengthMeters,
       stationDistMeters,
+      runAt: createTrackRuns({
+        coords,
+        cumDistMeters,
+        stationDistMeters,
+        motion: getMetroMotionSpec(pattern.lineId),
+      }),
     })
   }
 
@@ -338,11 +351,14 @@ function computeTrainPositionOnTrack(params: {
       if (templateEvalSec >= dep && templateEvalSec < nextArr) {
         const segStartDist = track.stationDistMeters[i] ?? 0
         const segEndDist = track.stationDistMeters[i + 1] ?? segStartDist
-        const segLen = Math.max(0, segEndDist - segStartDist)
-        const motion = interpolateSegmentMotion(templateEvalSec - dep, nextArr - dep, segLen)
+        // The feed has no dwell (arrival = departure), so the stop is taken out of the run that
+        // follows; at the first station the terminal turnaround already provides one
+        const run = track.runAt(i, nextArr - dep, i > 0 && arr === dep)
+        const elapsedSec = templateEvalSec - dep
+        const motion = run.sampleAt(elapsedSec)
         distMeters = segStartDist + motion.distMeters
         speedKmh = motion.speedKmh
-        status = templateEvalSec === dep ? 'AT_STATION' : 'IN_PROGRESS'
+        status = elapsedSec === 0 || elapsedSec < run.dwellSec ? 'AT_STATION' : 'IN_PROGRESS'
         currentStationId = stationIds[i]
         previousStationId = i > 0 ? stationIds[i - 1] : stationIds[i]
         nextStationId = stationIds[i + 1]
@@ -487,7 +503,7 @@ function buildCachedCrossover(
   const approachLead = buildTailSliceBeforeEnd(
     incomingTrack.coords,
     incomingTrack.cumDistMeters,
-    45,
+    CONSIST_REACH_METERS,
   )
   const outWithApproachCoords = [...approachLead, ...outCoords]
   const outWithApproachCumDist = buildCumulativeDistances(outWithApproachCoords)
@@ -497,11 +513,10 @@ function buildCachedCrossover(
   const outHeadTail = buildHeadSliceFromStart(
     outgoingTrack.coords,
     outgoingTrack.cumDistMeters,
-    45,
+    CONSIST_REACH_METERS,
   )
   const inWithPocketCoords = [...inCoords, ...outHeadTail]
   const inWithPocketCumDist = buildCumulativeDistances(inWithPocketCoords)
-  const inPocketOffsetMeters = 0
 
   const timing: MetroTerminalTimingConfig = {
     platformDwellSec: Math.max(0, layout.platformDwellSec ?? baseTiming.platformDwellSec),
@@ -509,6 +524,12 @@ function buildCachedCrossover(
     reversingPauseSec: Math.max(0, layout.reversingPauseSec ?? baseTiming.reversingPauseSec),
     crossoverInSec: Math.max(6, baseTiming.crossoverInSec),
     returnDwellSec: Math.max(0, baseTiming.returnDwellSec),
+  }
+
+  const motion = {
+    ...getMetroMotionSpec(layout.lineId),
+    maxSpeedKmh: CROSSOVER_MAX_KMH,
+    platformEntryKmh: undefined,
   }
 
   return {
@@ -524,7 +545,16 @@ function buildCachedCrossover(
     outApproachOffsetMeters,
     inWithPocketCoords,
     inWithPocketCumDist,
-    inPocketOffsetMeters,
+    outRun: planSegmentRun({
+      lengthMeters: outTotalLengthMeters,
+      durationSec: timing.crossoverOutSec,
+      motion,
+    }),
+    inRun: planSegmentRun({
+      lengthMeters: inTotalLengthMeters,
+      durationSec: timing.crossoverInSec,
+      motion,
+    }),
     timing,
     totalDurationSec: totalTimingSec(timing),
   }
@@ -533,24 +563,15 @@ function buildCachedCrossover(
 function sampleConsistOnPolyline(
   coords: readonly [number, number][],
   cumDist: readonly number[],
-  leadDistMeters: number,
+  middleDistMeters: number,
   lineId: string,
-  carCount = 3,
-  carSpacingMeters = 16.5,
 ): MetroTrainConsistCarPose[] {
-  const cars: MetroTrainConsistCarPose[] = []
-  for (let i = 0; i < carCount; i++) {
-    const sampled = sampleTrackPolyline(coords, cumDist, leadDistMeters - i * carSpacingMeters, {
+  return getMetroCarOffsets(lineId).map((offset) => {
+    const { lat, lon, bearing } = sampleTrackPolyline(coords, cumDist, middleDistMeters + offset, {
       allowExtrapolation: true,
     })
-    cars.push({
-      lat: sampled.lat,
-      lon: sampled.lon,
-      bearing: sampled.bearing,
-      lineId,
-    })
-  }
-  return cars
+    return { lat, lon, bearing, lineId }
+  })
 }
 
 function lerpBearingSmooth(fromDeg: number, toDeg: number, u: number): number {
@@ -654,11 +675,7 @@ function evaluateCrossoverPhase(params: {
     reversalPhase = 'crossover_out'
     trackRole = 'crossover'
     status = 'IN_PROGRESS'
-    const motion = interpolateSegmentMotion(
-      elapsedInTurnSec - tDwellEnd,
-      timing.crossoverOutSec,
-      crossover.outTotalLengthMeters,
-    )
+    const motion = crossover.outRun.sampleAt(elapsedInTurnSec - tDwellEnd)
     const sample = sampleTrackPolyline(
       crossover.outWithApproachCoords,
       crossover.outWithApproachCumDist,
@@ -667,7 +684,7 @@ function evaluateCrossoverPhase(params: {
     lat = sample.lat
     lon = sample.lon
     bearing = sample.bearing
-    speedKmh = Math.min(30, motion.speedKmh)
+    speedKmh = motion.speedKmh
     consistCars = sampleConsistOnPolyline(
       crossover.outWithApproachCoords,
       crossover.outWithApproachCumDist,
@@ -678,7 +695,7 @@ function evaluateCrossoverPhase(params: {
     nextStationId = terminalId
     nextStopDistanceMeters = Math.max(0, crossover.outTotalLengthMeters - motion.distMeters)
   } else if (elapsedInTurnSec < tPauseEnd) {
-    // 3. Reversing pocket stop & active cab changeover (zero positional jump of 3-car body!)
+    // 3. Reversing pocket stop & active cab changeover (no car moves)
     reversalPhase = 'reversing_pause'
     trackRole = 'crossover'
     status = 'AT_STATION'
@@ -717,7 +734,7 @@ function evaluateCrossoverPhase(params: {
       tripId = outgoingTripId
       progressPercentage = 0
       nextStationId = terminalId
-      nextStopDistanceMeters = Math.max(0, crossover.inTotalLengthMeters - 33)
+      nextStopDistanceMeters = crossover.inTotalLengthMeters
       consistCars = newCabCars
     } else {
       progressPercentage = 100
@@ -726,17 +743,12 @@ function evaluateCrossoverPhase(params: {
       consistCars = physicalCarsOut
     }
 
-    // Smoothly glide camera/marker reference from old lead cab (s = tail) to new lead cab (s = tail - 33m)
-    // while all 3 physical carbody meshes remain stationary on the opposite rail.
-    const eased = 0.5 * (1 - Math.cos(Math.PI * u))
-    const oldCab = physicalCarsOut[0]!
-    const newCab = newCabCars[0]!
-    lat = oldCab.lat + (newCab.lat - oldCab.lat) * eased
-    lon = oldCab.lon + (newCab.lon - oldCab.lon) * eased
+    // The train stands still: only the end it is driven from, and so its heading, changes
+    lat = apexSampleOut.lat
+    lon = apexSampleOut.lon
     bearing = lerpBearingSmooth(apexSampleOut.bearing, apexSampleIn.bearing, u)
   } else if (elapsedInTurnSec < tInEnd) {
     // 4. Straight return approach from reversing pocket back into terminal platform on opposite track
-    // Start lead cab at the exact position of the old trailing car (33m from apex) for 0m discontinuity!
     reversalPhase = 'crossover_in'
     direction = outgoingDir
     trackRole = 'crossover'
@@ -745,32 +757,25 @@ function evaluateCrossoverPhase(params: {
     shapeId = outgoingTrack.pattern.shapeId
     tripId = outgoingTripId
     status = 'IN_PROGRESS'
-    const startLeadOffset = Math.min(33, Math.max(0, crossover.inTotalLengthMeters - 10))
-    const travelLen = Math.max(1, crossover.inTotalLengthMeters - startLeadOffset)
-    const motion = interpolateSegmentMotion(
-      elapsedInTurnSec - tPauseEnd,
-      timing.crossoverInSec,
-      travelLen,
-    )
-    const leadDist = startLeadOffset + motion.distMeters
+    const motion = crossover.inRun.sampleAt(elapsedInTurnSec - tPauseEnd)
     const sample = sampleTrackPolyline(
       crossover.inWithPocketCoords,
       crossover.inWithPocketCumDist,
-      crossover.inPocketOffsetMeters + leadDist,
+      motion.distMeters,
     )
     lat = sample.lat
     lon = sample.lon
     bearing = sample.bearing
-    speedKmh = Math.min(30, motion.speedKmh)
+    speedKmh = motion.speedKmh
     consistCars = sampleConsistOnPolyline(
       crossover.inWithPocketCoords,
       crossover.inWithPocketCumDist,
-      crossover.inPocketOffsetMeters + leadDist,
+      motion.distMeters,
       lineId,
     )
     progressPercentage = 0
     nextStationId = terminalId
-    nextStopDistanceMeters = Math.max(0, crossover.inTotalLengthMeters - leadDist)
+    nextStopDistanceMeters = Math.max(0, crossover.inTotalLengthMeters - motion.distMeters)
   } else {
     // 5. Boarding dwell on opposite directional platform before departing on full return trip
     reversalPhase = 'return_dwell'

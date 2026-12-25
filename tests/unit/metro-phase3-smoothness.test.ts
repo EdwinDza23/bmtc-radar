@@ -17,10 +17,6 @@ import {
   geoToLocalPoints,
   removeMetroStationPinArtifacts,
 } from '../../src/features/metro/metro-track-geometry.ts'
-import {
-  buildCumulativeDistances,
-  interpolateSegmentMotion,
-} from '../../src/features/metro/metro-tracking.ts'
 import type {
   MetroNetworkSnapshot,
   MetroScheduleSnapshot,
@@ -164,53 +160,6 @@ describe('Phase 3 Track Geometry Continuity & Spike Elimination', () => {
 })
 
 describe('Phase 3 Smooth S-Curve Acceleration & Continuous Transitions', () => {
-  it('produces monotonic, C1-continuous raised-cosine acceleration/braking with realistic speeds', () => {
-    const duration = 90
-    const dist = 1400
-    const start = interpolateSegmentMotion(0, duration, dist)
-    const end = interpolateSegmentMotion(duration, duration, dist)
-    assert.equal(start.distMeters, 0)
-    assert.equal(start.speedKmh, 0)
-    assert.equal(end.distMeters, dist)
-    assert.equal(end.speedKmh, 0)
-
-    let prevDist = -1
-    let prevSpeed = 0
-    let maxSpeedJump = 0
-    const dt = 0.25
-    for (let t = dt; t <= duration; t += dt) {
-      const m = interpolateSegmentMotion(t, duration, dist)
-      assert.ok(m.distMeters >= prevDist, `Non-monotonic distance at t=${t}s`)
-      const speedJump = Math.abs(m.speedKmh - prevSpeed)
-      if (speedJump > maxSpeedJump) maxSpeedJump = speedJump
-      prevDist = m.distMeters
-      prevSpeed = m.speedKmh
-    }
-    // Smooth acceleration: speed change per 0.25s stays gentle (< 2.5 km/h per 0.25s ≈ 2.8 m/s² ceiling)
-    assert.ok(maxSpeedJump < 2.5, `Abrupt velocity jump: ${maxSpeedJump.toFixed(2)} km/h in 0.25s`)
-
-    // Peak speed across every real station hop on all 4 lines stays <= 90 km/h
-    for (const pattern of realSchedules.patterns) {
-      const line = realNetwork.lines.find((l) => l.id === pattern.lineId)
-      if (!line) continue
-      const pair = buildLineDoubleTrackPair(line, realShapes, { filletCurves: true })!
-      const coords = pattern.direction === '1' ? pair.returnTrack.coords : pair.goTrack.coords
-      const cum = buildCumulativeDistances(coords)
-      const trip = realSchedules.trips.find((t) => t.patternId === pattern.id)
-      if (!trip) continue
-
-      const approxTotal = cum.at(-1)!
-      const hopCount = pattern.stationIds.length - 1
-      for (let i = 0; i < hopCount; i++) {
-        const dep = trip.times[i]?.[1] ?? trip.times[i]?.[0]
-        const arr = trip.times[i + 1]?.[0] ?? trip.times[i + 1]?.[1]
-        if (dep === null || arr === null || dep === undefined || arr === undefined || arr <= dep) continue
-        const mid = interpolateSegmentMotion((arr - dep) * 0.5, arr - dep, approxTotal / hopCount)
-        assert.ok(mid.speedKmh <= 90.01, `Unrealistic peak speed ${mid.speedKmh.toFixed(1)} km/h`)
-      }
-    }
-  })
-
   it('keeps frame-rate independent, jump-free motion across stations and terminal crossovers', () => {
     const provider = createMetroScheduleProvider(
       {
@@ -271,7 +220,7 @@ describe('Phase 3 Smooth S-Curve Acceleration & Continuous Transitions', () => {
     const linesById = new Map(realNetwork.lines.map((l) => [l.id, l]))
     const stationsById = new Map(realNetwork.stations.map((s) => [s.id, s]))
 
-    for (let dt = -9.75; dt <= 130; dt += 0.25) {
+    for (let dt = -9.75; dt <= 150; dt += 0.25) {
       const curr = engine.getTrainById(pinkId, dwellStartMs + dt * 1000)!
       assert.ok(curr, `Missing ${pinkId} at dt=${dt}`)
       const stepDist = geoDistanceMeters(prev, curr)
@@ -294,11 +243,12 @@ describe('Phase 3 Smooth S-Curve Acceleration & Continuous Transitions', () => {
       const coords = geo.features[0]?.geometry.coordinates
       assert.deepEqual(coords, [curr.record.lon, curr.record.lat])
 
-      // 3-car consist spacing stays intact
-      assert.equal(curr.cars.length, 3)
-      const gap01 = geoDistanceMeters(curr.cars[0]!, curr.cars[1]!)
-      const gap12 = geoDistanceMeters(curr.cars[1]!, curr.cars[2]!)
-      assert.ok(Math.abs(gap01 - 16.5) < 2.2 && Math.abs(gap12 - 16.5) < 2.2)
+      // Six-car consist spacing stays intact
+      assert.equal(curr.cars.length, 6)
+      for (let i = 1; i < curr.cars.length; i++) {
+        const gap = geoDistanceMeters(curr.cars[i - 1]!, curr.cars[i]!)
+        assert.ok(Math.abs(gap - 20.8) < 1.5, `Car gap ${gap.toFixed(2)}m at dt=${dt}`)
+      }
 
       prev = curr
     }

@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Info, X } from 'lucide-react'
 import { ToggleGroup, ToggleGroupItem } from '../../../components/ui/toggle-group'
-import { METRO_NETWORK_FILTERS, matchesMetroNetworkFilter } from '../metro-network'
+import {
+  DEFAULT_METRO_FILTERS,
+  METRO_NETWORK_FILTERS,
+  matchesMetroNetworkFilter,
+} from '../metro-network'
 import type { MetroLine, MetroNetworkFilterCategory } from '../metro.types'
 import { MetroLegend, MetroLineSwatch } from './metro-status-ui'
 
@@ -14,6 +18,7 @@ type Props = {
 export function MetroNetworkFilters({ lines, activeFilters, onFiltersChange }: Props) {
   const [legendOpen, setLegendOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
+  const showsAll = activeFilters.length === METRO_NETWORK_FILTERS.length
 
   useEffect(() => {
     if (!legendOpen) return
@@ -61,6 +66,19 @@ export function MetroNetworkFilters({ lines, activeFilters, onFiltersChange }: P
         </div>
       )}
       <div className="service-filter metro-network-filter">
+        <button
+          type="button"
+          className={`metro-legend-trigger${showsAll ? ' is-active' : ''}`}
+          onClick={() =>
+            onFiltersChange(
+              showsAll ? [...DEFAULT_METRO_FILTERS] : METRO_NETWORK_FILTERS.map(({ id }) => id),
+            )
+          }
+          aria-pressed={showsAll}
+          aria-label="Show lines of every status"
+        >
+          All
+        </button>
         <div className="metro-filter-scroll">
           <ToggleGroup
             type="multiple"

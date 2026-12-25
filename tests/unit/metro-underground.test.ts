@@ -273,13 +273,9 @@ describe('Phase 2 Underground Metro Infrastructure', () => {
 
     const fwdCars = fwdEst.getConsistCarsAt(
       (fwdEst.journeyStartSec! + fwdEst.journeyEndSec!) * 0.5,
-      3,
-      16.5,
     )
     const revCars = revEst.getConsistCarsAt(
       (revEst.journeyStartSec! + revEst.journeyEndSec!) * 0.5,
-      3,
-      16.5,
     )
     assert.ok(fwdCars[0]!.zMeters! < -5.0, 'Forward train should be deep inside Green tunnel')
     assert.ok(revCars[0]!.zMeters! < -5.0, 'Return train should be deep inside Green tunnel')

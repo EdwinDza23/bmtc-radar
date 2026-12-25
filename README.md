@@ -31,7 +31,13 @@ npm run data:import:metro
 
 The Metro importer (`scripts/import_metro_gtfs.py`) validates required and optional GTFS tables, consolidates interchange stations, verifies line operational status against `scripts/metro_status.json`, and atomically writes `network.json`, `shapes.json`, `schedules.json`, `fares-gtfs.json`, and `validation-report.json` under `public/data/metro/`.
 
-Verified official future/planned corridor metadata (without fabricated coordinates or opening dates) is kept separately in `public/data/metro/planned-network.json`. Switching between **BMTC Bus** and **Namma Metro** clears incompatible mode state, cancels stale asynchronous requests, and removes Metro MapLibre sources and layers when returning to BMTC.
+Lines that are under construction, approved, planned or proposed are kept separately in `public/data/metro/planned-network.json` and are never used for journeys. Edit their facts in `scripts/planned_corridors.json`, then rebuild the file with routes and stations from OpenStreetMap:
+
+```sh
+npm run data:import:planned
+```
+
+Switching between **BMTC Bus** and **Namma Metro** clears incompatible mode state, cancels stale asynchronous requests, and removes Metro MapLibre sources and layers when returning to BMTC.
 
 ## Page speed
 

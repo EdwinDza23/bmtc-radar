@@ -2,17 +2,24 @@ export type MetroLineStatus =
   | 'OPERATIONAL'
   | 'PARTIALLY_OPERATIONAL'
   | 'UNDER_CONSTRUCTION'
-  | 'APPROVED_PLANNED'
+  | 'APPROVED'
+  | 'PLANNED'
   | 'PROPOSED'
   | 'TEMPORARILY_SUSPENDED'
   | 'INACTIVE'
   | 'DATA_UNAVAILABLE'
 
 export type MetroNetworkFilterCategory =
-  'OPERATIONAL' | 'UNDER_CONSTRUCTION' | 'APPROVED_PLANNED' | 'PROPOSED'
+  'OPERATIONAL' | 'UNDER_CONSTRUCTION' | 'APPROVED' | 'PLANNED' | 'PROPOSED'
 
 export type MetroLineRenderStyle =
-  'operational' | 'under_construction' | 'approved_planned' | 'proposed' | 'suspended' | 'hidden'
+  | 'operational'
+  | 'under_construction'
+  | 'approved'
+  | 'planned'
+  | 'proposed'
+  | 'suspended'
+  | 'hidden'
 
 export type MetroAgency = {
   id: string
@@ -39,13 +46,31 @@ export type MetroLineDirection = {
   stationIds: string[]
 }
 
+/**
+ * A station that is not open. Deliberately not a MetroStation, so it cannot reach routing, search,
+ * fares or interchanges.
+ */
+export type MetroPlannedStation = {
+  id: string
+  name: string
+  lat: number
+  lon: number
+  /** Closest operational station within walking distance. */
+  nearby?: { stationId: string; meters: number }
+}
+
 export type MetroPlannedSegment = {
   id: string
   lineId: string
   name: string
   corridor?: string
   status: MetroLineStatus
+  operationalNote?: string
+  lengthKm?: number
+  structure?: string
+  expectedOpening?: string | null
   coordinates?: [number, number][][] | null
+  stations: MetroPlannedStation[]
   isVisible: boolean
   isJourneyEnabled: boolean
   source: string
@@ -65,6 +90,9 @@ export type MetroLine = {
   verifiedStationCount?: number | null
   expectedOpening?: string | null
   coordinates?: [number, number][][] | null
+  lengthKm?: number
+  structure?: string
+  plannedStations?: MetroPlannedStation[]
   dataOrigin?: 'gtfs' | 'planned'
   plannedSegments?: MetroPlannedSegment[]
   gtfsRouteIds: string[]
@@ -181,8 +209,10 @@ export type MetroPlannedLine = {
   corridor?: string
   verifiedStationCount?: number | null
   expectedOpening?: string | null
+  lengthKm?: number
+  structure?: string
   coordinates?: [number, number][][] | null
-  stations: MetroStation[]
+  stations: MetroPlannedStation[]
   isVisible: boolean
   isJourneyEnabled: boolean
   source: string

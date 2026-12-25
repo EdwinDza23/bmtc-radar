@@ -62,7 +62,7 @@ export type MetroTerminalTrackLayout = {
   outgoingTrackId: string
   incomingOffsetMeters: number
   outgoingOffsetMeters: number
-  /** Total reversing tail length beyond terminal station (fits full 3-car consist + S-curve). */
+  /** Where the middle of the train stops in the reversing tail, measured from the station. */
   tailLengthMeters: number
   /** Length of the cosine-eased S-curve crossover between GO and RETURN tracks. */
   crossoverLengthMeters: number
@@ -86,14 +86,17 @@ export type MetroLineTerminalLayouts = {
   end: MetroTerminalTrackLayout
 }
 
-/** Default reversing tail length beyond a terminal platform (m) — fits 3-car consist (~50m) + smooth crossover. */
-export const METRO_TERMINAL_TAIL_LENGTH_METERS = 104
+/** Straight track past the station pin before the crossover: half a six-car platform. */
+export const METRO_TERMINAL_CROSSOVER_START_METERS = 66
+
+/** Where the middle of a six-car train stops to reverse, with its rear clear of the crossover (m). */
+export const METRO_TERMINAL_TAIL_LENGTH_METERS = 190
 
 /** Default cosine S-curve crossover transition length (m) — max turnout angle ~5.9 deg across 4.2m spacing. */
 export const METRO_TERMINAL_CROSSOVER_LENGTH_METERS = 58
 
-/** Extra rail/viaduct deck margin beyond the reversing apex to the end-of-track buffer stop (m). */
-export const METRO_TERMINAL_BUFFER_CLEARANCE_METERS = 16
+/** From the middle of the reversing train to the buffer stop: half a train plus a 16 m margin. */
+export const METRO_TERMINAL_BUFFER_CLEARANCE_METERS = 79
 
 /** Standard gauge rail offset from a track's centerline (1.435m / 2). */
 export const METRO_RAIL_HALF_GAUGE_METERS = 0.72
@@ -404,6 +407,53 @@ export function smoothMetroCenterlinePoints(rawPoints: readonly LocalTrackPoint[
 }
 
 /**
+ * Puts the vertices that cleaning dropped back onto the cleaned line, without moving it. GTFS
+ * draws a vertex at every station, and callers find a station by its nearest vertex: on a long
+ * straight with no vertices, two stations would otherwise land on the same point.
+ */
+function restoreVerticesOnLine(
+  line: readonly LocalTrackPoint[],
+  raw: readonly LocalTrackPoint[],
+): LocalTrackPoint[] {
+  const MAX_OFFSET_METERS = 25
+  const MIN_GAP_METERS = 3
+  const extra: LocalTrackPoint[][] = line.map(() => [])
+  for (const p of raw) {
+    let best = MAX_OFFSET_METERS
+    let bestSeg = -1
+    let bestT = 0
+    for (let i = 0; i < line.length - 1; i++) {
+      const a = line[i]!
+      const dx = line[i + 1]!.x - a.x
+      const dy = line[i + 1]!.y - a.y
+      const lenSq = dx * dx + dy * dy
+      if (lenSq < 1e-6) continue
+      const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq))
+      const d = Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t))
+      if (d < best) {
+        best = d
+        bestSeg = i
+        bestT = t
+      }
+    }
+    if (bestSeg < 0) continue
+    const a = line[bestSeg]!
+    const b = line[bestSeg + 1]!
+    const at = { x: a.x + (b.x - a.x) * bestT, y: a.y + (b.y - a.y) * bestT }
+    const isClear = [a, b, ...extra[bestSeg]!].every(
+      (q) => Math.hypot(q.x - at.x, q.y - at.y) >= MIN_GAP_METERS,
+    )
+    if (isClear) extra[bestSeg]!.push(at)
+  }
+  return line.flatMap((a, i) => [
+    a,
+    ...extra[i]!.sort(
+      (p, q) => Math.hypot(p.x - a.x, p.y - a.y) - Math.hypot(q.x - a.x, q.y - a.y),
+    ),
+  ])
+}
+
+/**
  * Generates a parallel offset polyline in local meters using miter-clamped vertex bisectors.
  * Positive `lateralOffsetMeters` shifts right relative to polyline direction (nx = dy, ny = -dx).
  * Negative `lateralOffsetMeters` shifts left (Indian left-hand running convention).
@@ -607,9 +657,12 @@ export function buildLineDoubleTrackPair(
   if (usesSharedCenterline) {
     const ref = rawGo[0]!
     const localRaw = geoToLocalPoints(rawGo, ref)
-    const centerlineLocal = filletCurves
-      ? smoothMetroCenterlinePoints(localRaw)
-      : removeMetroStationPinArtifacts(localRaw)
+    const centerlineLocal = restoreVerticesOnLine(
+      filletCurves
+        ? smoothMetroCenterlinePoints(localRaw)
+        : removeMetroStationPinArtifacts(localRaw),
+      localRaw,
+    )
     const goLocal = offsetLocalPolyline(centerlineLocal, -halfSpacing)
     const returnLocalForward = offsetLocalPolyline(centerlineLocal, +halfSpacing)
 
@@ -675,6 +728,7 @@ function buildCosineCrossoverLocal(params: {
   rightNormal: LocalTrackPoint
   fromOffset: number
   toOffset: number
+  crossoverStart: number
   crossoverLength: number
   tailLength: number
   curveSteps?: number
@@ -685,17 +739,20 @@ function buildCosineCrossoverLocal(params: {
     rightNormal,
     fromOffset,
     toOffset,
+    crossoverStart,
     crossoverLength,
     tailLength,
     curveSteps = 16,
   } = params
-  const crossLen = Math.max(12, Math.min(tailLength, crossoverLength))
-  const outLocal: LocalTrackPoint[] = []
+  const crossLen = Math.max(12, Math.min(tailLength - crossoverStart, crossoverLength))
+  const outLocal: LocalTrackPoint[] = [
+    { x: origin.x + rightNormal.x * fromOffset, y: origin.y + rightNormal.y * fromOffset },
+  ]
 
   // Cosine S-curve: zero slope at both ends ensures C1 tangent continuity with both main tracks.
   for (let i = 0; i <= curveSteps; i++) {
     const u = i / curveSteps
-    const s = u * crossLen
+    const s = crossoverStart + u * crossLen
     const blend = 0.5 * (1 - Math.cos(Math.PI * u))
     const lat = fromOffset + (toOffset - fromOffset) * blend
     outLocal.push({
@@ -703,7 +760,7 @@ function buildCosineCrossoverLocal(params: {
       y: origin.y + tangent.y * s + rightNormal.y * lat,
     })
   }
-  if (tailLength > crossLen + 0.5) {
+  if (tailLength > crossoverStart + crossLen + 0.5) {
     outLocal.push({
       x: origin.x + tangent.x * tailLength + rightNormal.x * toOffset,
       y: origin.y + tangent.y * tailLength + rightNormal.y * toOffset,
@@ -744,7 +801,7 @@ function buildSingleTerminalLayout(params: {
   const crossoverLengthMeters = Math.max(
     28,
     Math.min(
-      tailLengthMeters - 12,
+      tailLengthMeters - METRO_TERMINAL_CROSSOVER_START_METERS,
       spec?.crossoverLengthMeters ?? METRO_TERMINAL_CROSSOVER_LENGTH_METERS,
     ),
   )
@@ -790,6 +847,7 @@ function buildSingleTerminalLayout(params: {
     rightNormal: { x: nx, y: ny },
     fromOffset: -halfSpacing,
     toOffset: +halfSpacing,
+    crossoverStart: METRO_TERMINAL_CROSSOVER_START_METERS,
     crossoverLength: crossoverLengthMeters,
     tailLength: tailLengthMeters,
   })
@@ -799,6 +857,7 @@ function buildSingleTerminalLayout(params: {
     rightNormal: { x: nx, y: ny },
     fromOffset: +halfSpacing,
     toOffset: -halfSpacing,
+    crossoverStart: METRO_TERMINAL_CROSSOVER_START_METERS,
     crossoverLength: crossoverLengthMeters,
     tailLength: tailLengthMeters,
   })

@@ -384,7 +384,8 @@ export function MetroSidebar({
         />
       )}
 
-      <div className="panel-scroll">
+      {/* Keyed so that opening a line or station starts at its top, not where the list was */}
+      <div className="panel-scroll" key={selectedStation?.id ?? selectedLine?.id ?? 'home'}>
         {loading && !network ? (
           <section className="landing-panel">
             <span className="eyebrow">NAMMA METRO</span>
@@ -511,7 +512,7 @@ export function MetroSidebar({
                         {line.verifiedStationCount != null ? (
                           <span>{line.verifiedStationCount} stations</span>
                         ) : (
-                          <span>No map geometry yet</span>
+                          line.lengthKm && <span>{line.lengthKm} km</span>
                         )}
                       </small>
                     </span>
@@ -590,8 +591,8 @@ export function MetroSidebar({
             <div className="data-note">
               <MetroLineSwatch renderStyle="operational" color="#168567" width={20} />
               <span>
-                Operational routes come from India GTFS; future corridors come from verified BMRCL
-                publications without fabricated coordinates.
+                Running lines come from India GTFS. Future lines come from published project
+                reports, with routes and stations mapped by © OpenStreetMap contributors.
               </span>
             </div>
           </section>

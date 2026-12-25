@@ -33,9 +33,9 @@ function garlandZ(y: number, yStart: number): number {
 function buildCarDecor(kind: CarKind, tracker: ThreeResourceTracker) {
   const solids = createFestiveSolidBuilder()
   const lights = createFestiveLightBuilder()
-  // Same body extents as the consist: the cab car's nose tapers past y = 4.65
-  const yStart = -7.7
-  const swags = kind === 'cab' ? 8 : 10
+  // Same body extents as the consist: the cab car's nose tapers past y = 8.9
+  const yStart = -10.01
+  const swags = kind === 'cab' ? 12 : 13
   const yEnd = yStart + swags * SWAG_METERS
 
   for (const side of [-1, 1]) {
@@ -65,10 +65,10 @@ function buildCarDecor(kind: CarKind, tracker: ThreeResourceTracker) {
 
   if (kind === 'cab') {
     // Wreath and bow on the nose, below the windshield and between the headlights
-    const tilt = Math.atan2(0.24, 0.5)
+    const tilt = Math.atan2(0.19, 0.82)
     const place = (geometry: THREE.BufferGeometry) => {
       geometry.rotateX(-tilt)
-      return geometry.translate(0, 8.3, 1.8)
+      return geometry.translate(0, 10.56, 1.6)
     }
     const ring = new THREE.TorusGeometry(0.33, 0.085, 6, 16)
     ring.rotateX(Math.PI / 2)
@@ -85,7 +85,7 @@ function buildCarDecor(kind: CarKind, tracker: ThreeResourceTracker) {
       berry.set(0.33 * Math.cos(angle), 0.1, 0.33 * Math.sin(angle))
       berry.applyAxisAngle(new THREE.Vector3(1, 0, 0), -tilt)
       const color = i % 2 === 0 ? 0xffd66b : 0xff3b30
-      lights.add(berry.x, berry.y + 8.3, berry.z + 1.8, color, 0.045, (i * 0.37) % 1)
+      lights.add(berry.x, berry.y + 10.56, berry.z + 1.6, color, 0.045, (i * 0.37) % 1)
     }
   }
 

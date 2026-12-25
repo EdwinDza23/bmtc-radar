@@ -227,7 +227,7 @@ describe('Phase 2 GO -> RETURN -> GO Terminal Reversal Simulation', () => {
           if (tr.reversalPhase === 'crossover_out' || tr.reversalPhase === 'crossover_in') {
             assert.ok(tr.speedKmh <= 30.1, `${trainId} exceeded crossover turnout speed: ${tr.speedKmh}`)
           }
-          assert.ok(tr.consistCars && tr.consistCars.length === 3)
+          assert.ok(tr.consistCars && tr.consistCars.length === 6)
         } else {
           // On main running line: verify exact parallel track adherence
           const ownCoords = tr.direction === '1' ? pair.returnTrack.coords : pair.goTrack.coords
@@ -357,7 +357,7 @@ describe('Phase 2 GO -> RETURN -> GO Terminal Reversal Simulation', () => {
       { filletCurves: true },
     )!
 
-    for (let s = -10; s <= 130; s += 1) {
+    for (let s = -10; s <= 150; s += 1) {
       const nowMs = dwellStartMs + s * 1000
       const snap = provider.getTrainsAt(nowMs)
       engine.updateSnapshot({
@@ -370,11 +370,11 @@ describe('Phase 2 GO -> RETURN -> GO Terminal Reversal Simulation', () => {
       const sampled = engine.sampleAt(nowMs, 1 / 6)
       const tr = sampled.find((t) => t.record.id === targetId)
       assert.ok(tr, `Motion engine dropped reversing train at s=${s}`)
-      assert.equal(tr.cars.length, 3)
-
-      const car01 = geoDistanceMeters(tr.cars[0]!, tr.cars[1]!)
-      const car12 = geoDistanceMeters(tr.cars[1]!, tr.cars[2]!)
-      maxCarGap = Math.max(maxCarGap, Math.abs(car01 - 16.5), Math.abs(car12 - 16.5))
+      assert.equal(tr.cars.length, 6)
+      for (let i = 1; i < tr.cars.length; i++) {
+        const gap = geoDistanceMeters(tr.cars[i - 1]!, tr.cars[i]!)
+        maxCarGap = Math.max(maxCarGap, Math.abs(gap - 20.8))
+      }
 
       if (tr.record.reversalPhase === 'crossover_out') {
         const dGo = distanceToPolylineMeters(tr.lat, tr.lon, pinkPair.goTrack.coords)
@@ -404,7 +404,7 @@ describe('Phase 2 GO -> RETURN -> GO Terminal Reversal Simulation', () => {
     }
 
     assert.ok(sawCrossoverOffset, 'Expected train to physically traverse crossover tail off the main track')
-    assert.ok(maxCarGap < 2.5, `3-car consist spacing drifted by ${maxCarGap.toFixed(2)}m during reversal`)
+    assert.ok(maxCarGap < 1.5, `Six-car consist spacing drifted by ${maxCarGap.toFixed(2)}m during reversal`)
 
     // Verify 3D layer builds extended terminal tails & scissors crossover rails cleanly and disposes
     const tracks = buildMetroNetworkTrackGeometries(realNetwork, realShapes, realInfra)
