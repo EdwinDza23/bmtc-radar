@@ -32,6 +32,10 @@ The three songs in `public/audio/christmas/` are 2020 recordings by Starlifter a
 
 ## Namma Metro network and status
 
-Operational Bengaluru Metro lines, stations, interchanges, and shapes are imported from the `india_gtfs` Bengaluru Metro feed (`karnataka/bengaluru/metro.zip`) and validated against `scripts/metro_status.json` (`BMRCL Official`). Planned and future corridors (`public/data/metro/planned-network.json`) are stored separately from GTFS operational data and carry source attribution and verification dates without fabricated coordinates, station counts, or opening dates.
+Operational Bengaluru Metro lines, stations, interchanges, and shapes are imported from the `india_gtfs` Bengaluru Metro feed (`karnataka/bengaluru/metro.zip`) and validated against `scripts/metro_status.json` (`BMRCL Official`).
+
+Lines that are not open are kept apart in `public/data/metro/planned-network.json`, built by `scripts/import_planned_corridors.ts` from `scripts/planned_corridors.json`. Names, lengths, station counts, statuses and target dates come from the published report named next to each line, with the date it was checked. Routes and station positions are © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), under the Open Database License (ODbL). They show the mapped plan, not a surveyed one, and can change. A corridor that OpenStreetMap does not map is listed without a route.
+
+History, train and speed facts for the open lines are in `src/features/metro/metro-line-profiles.ts`. Each one is marked as published, reported or our own estimate, and links to its source where there is one. Train positions and speeds in the app are simulated from the timetable. They are not BMRCL telemetry.
 
 Station-to-station Metro base fare slabs (`public/data/metro/fares-gtfs.json`) are combined with versioned ticketing policies in `public/data/metro/fares.json` verified against [BMRCL Official Tickets](https://english.bmrc.co.in/tickets/). Displayed Metro fares are estimates and TrainRadar does not issue Metro tickets.

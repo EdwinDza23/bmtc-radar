@@ -5,13 +5,18 @@ import {
   CheckCircle2,
   ChevronDown,
   CircleDot,
-  ExternalLink,
   Info,
   Route as RouteIcon,
   X,
 } from 'lucide-react'
-import { getLineRenderStyle, getLineStatusMessage, isLineJourneyEnabled } from '../metro-network'
+import {
+  getLineRenderStyle,
+  getLineStatusLabel,
+  getLineStatusMessage,
+  isLineJourneyEnabled,
+} from '../metro-network'
 import type { MetroLine, MetroStation } from '../metro.types'
+import { MetroFutureStations, MetroLineProfileFacts, MetroSourceLink } from './metro-line-facts'
 import { MetroLineSwatch, MetroStatusBadge } from './metro-status-ui'
 
 type Props = {
@@ -94,11 +99,13 @@ export function MetroLineDetail({
                 ? 'Solid operational line'
                 : line.status === 'UNDER_CONSTRUCTION'
                   ? 'Dashed alignment'
-                  : line.status === 'APPROVED_PLANNED'
-                    ? 'Light dashed alignment'
-                    : line.status === 'PROPOSED'
-                      ? 'Dotted alignment'
-                      : 'Service interrupted'}
+                  : line.status === 'APPROVED'
+                    ? 'Long dashed alignment'
+                    : line.status === 'PLANNED'
+                      ? 'Light dashed alignment'
+                      : line.status === 'PROPOSED'
+                        ? 'Not drawn on the map'
+                        : 'Service interrupted'}
             </span>
           </span>
         </div>
@@ -132,7 +139,7 @@ export function MetroLineDetail({
                 {line.plannedSegments
                   .map(
                     (seg) =>
-                      `${seg.corridor || seg.name} (${seg.status.replace(/_/g, ' ').toLowerCase()})`,
+                      `${seg.corridor || seg.name} (${getLineStatusLabel(seg.status).toLowerCase()})`,
                   )
                   .join('; ')}
               </strong>
@@ -145,7 +152,7 @@ export function MetroLineDetail({
             </div>
           )}
           <div className="fact-row">
-            <span>Verified stations</span>
+            <span>{journeyEnabled ? 'Verified stations' : 'Stations planned'}</span>
             <strong>
               {verifiedStationCount !== null
                 ? line.status === 'PARTIALLY_OPERATIONAL'
@@ -154,6 +161,18 @@ export function MetroLineDetail({
                 : 'Not yet verified'}
             </strong>
           </div>
+          {line.lengthKm && (
+            <div className="fact-row">
+              <span>Planned length</span>
+              <strong>{line.lengthKm} km</strong>
+            </div>
+          )}
+          {line.structure && (
+            <div className="fact-row">
+              <span>Structure</span>
+              <strong>{line.structure}</strong>
+            </div>
+          )}
           {line.expectedOpening && (
             <div className="fact-row">
               <span>Expected opening</span>
@@ -164,14 +183,7 @@ export function MetroLineDetail({
             <span>Source</span>
             <strong>
               {line.sourceUrl ? (
-                <a
-                  href={line.sourceUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="metro-source-link"
-                >
-                  {line.source} <ExternalLink size={11} />
-                </a>
+                <MetroSourceLink href={line.sourceUrl}>{line.source}</MetroSourceLink>
               ) : (
                 line.source
               )}
@@ -189,6 +201,8 @@ export function MetroLineDetail({
             <span>{line.operationalNote}</span>
           </div>
         )}
+
+        <MetroLineProfileFacts lineId={line.id} />
 
         {line.directions.length > 1 && (
           <label className="direction-select">
@@ -267,15 +281,50 @@ export function MetroLineDetail({
               })}
             </ol>
           </>
+        ) : line.plannedStations?.length ? (
+          <MetroFutureStations
+            title="Stations on this line"
+            status={line.status}
+            color={line.color}
+            stations={line.plannedStations}
+            stationsById={stationsById}
+            linesById={linesById}
+          />
         ) : (
           <div className="empty-card metro-empty-geometry">
             <RouteIcon size={18} />
             <span>
-              Verified station coordinates and map alignment are not yet published in this dataset
-              for {line.name}.
+              No reliable route or station positions are published for {line.name}, so it is not
+              drawn on the map.
             </span>
           </div>
         )}
+
+        {line.plannedSegments?.map((segment) => (
+          <div key={segment.id} className="metro-planned-segment">
+            <MetroFutureStations
+              title={segment.name}
+              status={segment.status}
+              color={line.color}
+              stations={segment.stations}
+              stationsById={stationsById}
+              linesById={linesById}
+            />
+            <p className="metro-planned-segment-facts">
+              {[
+                segment.structure,
+                segment.lengthKm && `${segment.lengthKm} km`,
+                segment.expectedOpening,
+                segment.operationalNote,
+              ]
+                .filter(Boolean)
+                .join(' · ')}{' '}
+              {segment.sourceUrl && (
+                <MetroSourceLink href={segment.sourceUrl}>{segment.source}</MetroSourceLink>
+              )}
+            </p>
+          </div>
+        ))}
       </section>
     </>
   )

@@ -118,6 +118,7 @@ try {
     await page.waitForTimeout(2500)
 
     // Verify 2D journey markers are hidden in 3D Ride (checking canvas doesn't error and RidePanel active)
+    await wakeHud(page)
     await ridePanel.getByRole('button', { name: '2×', exact: true }).click()
     await page.waitForTimeout(1800)
     await page.screenshot({ path: `${SCREENSHOT_DIR}/phase3-desktop-green-yeshwanthpur-day-chase.png` })

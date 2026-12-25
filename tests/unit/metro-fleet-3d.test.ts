@@ -44,7 +44,7 @@ describe('Phase 4 Metro Fleet Motion, Model Reuse & 3D Integration', () => {
     shapes: realShapes,
   })
 
-  it('tracks multiple live-scheduled trains smoothly along shapes with 3-car consist geometry', async () => {
+  it('tracks multiple live-scheduled trains smoothly along shapes with six-car consist geometry', async () => {
     const fleet = createMetroLiveFleet({ provider })
     const t0 = istMs(2026, 12, 22, 9, 0, 0)
     const snap0 = await fleet.update(t0)
@@ -63,15 +63,15 @@ describe('Phase 4 Metro Fleet Motion, Model Reuse & 3D Integration', () => {
     const initialSample = engine.sampleAt(t0, 0)
     assert.equal(initialSample.length, snap0.trains.length)
 
-    // Verify all 4 lines are represented and every train has 3 properly spaced cars
+    // Verify all 4 lines are represented and every train has six properly spaced cars
     const lines = new Set(initialSample.map((t) => t.record.lineId))
     assert.deepEqual([...lines].sort(), ['green', 'pink', 'purple', 'yellow'])
     for (const train of initialSample) {
-      assert.equal(train.cars.length, 3)
-      const d01 = geoDistanceMeters(train.cars[0]!, train.cars[1]!)
-      const d12 = geoDistanceMeters(train.cars[1]!, train.cars[2]!)
-      assert.ok(d01 >= 12 && d01 <= 18, `Expected ~16.5m car spacing (chord >= 12m), got ${d01.toFixed(1)}m`)
-      assert.ok(d12 >= 12 && d12 <= 18, `Expected ~16.5m car spacing (chord >= 12m), got ${d12.toFixed(1)}m`)
+      assert.equal(train.cars.length, 6)
+      for (let i = 1; i < train.cars.length; i++) {
+        const gap = geoDistanceMeters(train.cars[i - 1]!, train.cars[i]!)
+        assert.ok(gap >= 18 && gap <= 21.5, `Expected ~20.8m car spacing, got ${gap.toFixed(1)}m`)
+      }
     }
 
     // Advance 2 seconds and verify smooth intermediate interpolation without jumps

@@ -3185,10 +3185,15 @@ a:focus-visible {
   background: #e3f0fc;
   border-color: #b7d7f7;
 }
-.metro-status-badge.status-approved_planned {
+.metro-status-badge.status-approved {
   color: #7c3f07;
   background: #fceee1;
   border-color: #f2cca8;
+}
+.metro-status-badge.status-planned {
+  color: #5a3a86;
+  background: #f0eafa;
+  border-color: #d5c5ee;
 }
 .metro-status-badge.status-proposed {
   color: #6b2639;
@@ -3217,10 +3222,15 @@ a:focus-visible {
   background: rgba(0, 114, 206, 0.2);
   border-color: rgba(153, 204, 255, 0.3);
 }
-.dark .metro-status-badge.status-approved_planned {
+.dark .metro-status-badge.status-approved {
   color: #f8be8b;
   background: rgba(230, 126, 34, 0.2);
   border-color: rgba(248, 190, 139, 0.3);
+}
+.dark .metro-status-badge.status-planned {
+  color: #cdb5f2;
+  background: rgba(124, 88, 180, 0.22);
+  border-color: rgba(205, 181, 242, 0.3);
 }
 .dark .metro-status-badge.status-proposed {
   color: #f4a5b9;
@@ -3313,6 +3323,56 @@ a:focus-visible {
 .metro-operational-note svg {
   flex: none;
   margin-top: 1px;
+}
+.metro-line-profile {
+  margin-top: 12px;
+}
+.metro-line-profile details {
+  border-bottom: 1px solid var(--border);
+}
+.metro-line-profile summary {
+  padding: 11px 0;
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.metro-line-profile h2 {
+  margin: 8px 0 0;
+  color: var(--foreground);
+  font-size: 11.5px;
+}
+.metro-line-profile p,
+.metro-planned-segment-facts {
+  margin: 8px 0 12px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.metro-fact-confidence {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  font-weight: 500;
+}
+.metro-fact-confidence.is-assumed {
+  color: #8a5a12;
+}
+.dark .metro-fact-confidence.is-assumed {
+  color: #f0c987;
+}
+.metro-planned-segment {
+  margin-top: 18px;
+}
+.stop-timeline.is-future li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 6px 7px 0;
+}
+.stop-timeline.is-future .timeline-dot {
+  border-style: dashed;
 }
 .metro-empty-geometry {
   margin-top: 14px;

@@ -204,7 +204,8 @@ try {
     await page.mouse.down()
     await page.mouse.move(790, 490)
     await page.mouse.up()
-    await trainCard.getByRole('button', { name: 'Reset camera to train' }).click()
+    await trainCard.getByRole('button', { name: 'More train actions' }).click()
+    await trainCard.getByRole('menuitem', { name: 'Reset camera to train' }).click()
     await page.waitForTimeout(600)
 
     // Switch between trains in 2D

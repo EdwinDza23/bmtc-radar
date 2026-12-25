@@ -128,8 +128,8 @@ describe('Phase 2 Bengaluru Multi-Level Metro Infrastructure', () => {
     assert.ok(Math.abs((revBtm.roadFlyoverZ ?? 0) - (btm.roadFlyoverZ ?? 0)) < 0.25)
 
     // Consist cars carry realistic elevated zMeters
-    const cars = forwardEst.getConsistCarsAt(forwardEst.journeyStartSec! + 240, 3, 16.5)
-    assert.equal(cars.length, 3)
+    const cars = forwardEst.getConsistCarsAt(forwardEst.journeyStartSec! + 240)
+    assert.equal(cars.length, 6)
     assert.ok(cars[0]!.zMeters! > 14 && cars[0]!.zMeters! < 20)
   })
 

@@ -45,6 +45,7 @@ import {
   METRO_INTERACTIVE_TRAIN_LAYERS,
   buildMetroFleetGeoJson,
   buildMetroJourneyGeoJson,
+  buildMetroFutureStationsGeoJson,
   buildMetroLinesGeoJson,
   buildMetroSelectedLineGeoJson,
   buildMetroStationsGeoJson,
@@ -175,14 +176,18 @@ const BMTC_LAYER_IDS = [
 const METRO_2D_RIDE_HIDE_LAYERS = [
   'metro-lines-casing',
   'metro-lines-proposed',
-  'metro-lines-approved-planned',
+  'metro-lines-planned',
+  'metro-lines-approved',
   'metro-lines-under-construction',
   'metro-lines-suspended',
   'metro-lines-operational',
   'metro-selected-line-casing',
   'metro-selected-line-core',
+  'metro-selected-line-future',
   'metro-journey-casing',
   'metro-journey-line',
+  'metro-future-stations-circles',
+  'metro-future-station-labels',
   'metro-station-selected-ring',
   'metro-station-interchange-labels',
   'metro-station-labels',
@@ -342,6 +347,15 @@ function mapPadding(map: MapInstance, sidebarCollapsed: boolean) {
     }
   }
   return { top: 76, bottom: 100, left: sidebarCollapsed ? 82 : 456, right: 108 }
+}
+
+/** The driver's cab, just ahead of the nose of the leading car. */
+const METRO_CAB_FORWARD_METERS = 11.2
+
+/** Front and window views ride in a real car; every other view frames the middle of the train. */
+function metroCameraCar<T>(camera: RideCamera | undefined, cars: readonly T[]): T | undefined {
+  if (camera === 'front') return cars[0]
+  return camera === 'window' ? cars[2] : undefined
 }
 
 function distanceMeters(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
@@ -1789,9 +1803,7 @@ export function MapCanvas({
       let baseElev = 0
       let trackPitchRad = 0
       let tunnelTail: RideTunnelTail | undefined
-      let consistMidOffset = -14
       let cabForward = 8.4
-      let windowCoachOffset = -16.5
       let windowLateral = 1.66
       let travelDistance = 0
       let isMoving = false
@@ -1891,20 +1903,21 @@ export function MapCanvas({
           }
 
           if (live.state.trackingSource === 'UNAVAILABLE' || !live.state.position) return
-          point = live.state.position
+          const anchorCar = metroCameraCar(camera, live.cars)
+          point = anchorCar ?? live.state.position
           const activeLegTrack = journeyTracks[live.state.activeLegIndex]
           const legElevSample = activeLegTrack?.elevationSampler?.sampleAt(
             live.state.activeLegDistanceMeters,
           )
           baseElev =
-            live.cars[0]?.zMeters ??
+            anchorCar?.zMeters ??
             (legElevSample
               ? legElevSample.metroZ + 0.18
               : activeLegTrack?.grade === 'elevated'
                 ? 10.18
                 : 0.36)
-          trackPitchRad = live.cars[0]?.pitchRad ?? legElevSample?.pitchRad ?? 0
-          const tailCar = live.cars[2]
+          trackPitchRad = anchorCar?.pitchRad ?? legElevSample?.pitchRad ?? 0
+          const tailCar = live.cars.at(-1)
           if (tailCar?.zMeters !== undefined) {
             tunnelTail = {
               lat: tailCar.lat,
@@ -1914,8 +1927,7 @@ export function MapCanvas({
               pitchRad: tailCar.pitchRad ?? 0,
             }
           }
-          consistMidOffset = -16.5
-          cabForward = 9.0
+          cabForward = METRO_CAB_FORWARD_METERS
           travelDistance = live.state.activeLegDistanceMeters
           isMoving = live.state.status === 'IN_PROGRESS'
           nextKey = `metro:${metroJourneyId}:${camera ?? 'follow'}`
@@ -1927,19 +1939,16 @@ export function MapCanvas({
 
           camera = metroFleetRideRef.current ? rideCam : undefined
           windowSide = metroRideRef.current?.windowSide ?? 'right'
-          point = {
-            lat: targetTrain.lat,
-            lon: targetTrain.lon,
-            bearing: targetTrain.bearing,
-          }
+          const anchor = metroCameraCar(camera, targetTrain.cars) ?? targetTrain
+          point = { lat: anchor.lat, lon: anchor.lon, bearing: anchor.bearing }
           const lineTrack = networkTracks.find((t) => t.lineId === targetTrain.record.lineId)
           const fleetElevSample = lineTrack
             ? sampleTrackElevationAtGeo(
                 lineTrack.coords,
                 lineTrack.cumDistMeters,
                 lineTrack.elevationSampler,
-                targetTrain.lon,
-                targetTrain.lat,
+                anchor.lon,
+                anchor.lat,
               )
             : undefined
           baseElev = fleetElevSample
@@ -1955,14 +1964,18 @@ export function MapCanvas({
               lineTrack.cumDistMeters,
               fleetElevSample.distMeters,
             ).bearing
-            const sameDir =
-              Math.abs(shortestAngleDelta((targetTrain.bearing ?? trackBearing) - trackBearing)) <=
-              90
+            const sameDir = Math.abs(shortestAngleDelta(anchor.bearing - trackBearing)) <= 90
             trackPitchRad = sameDir ? fleetElevSample.pitchRad : -fleetElevSample.pitchRad
-            const tailCar = targetTrain.cars[2]
-            const tailElev = lineTrack.elevationSampler?.sampleAt(
-              fleetElevSample.distMeters + (sameDir ? -33 : 33),
-            )
+            const tailCar = targetTrain.cars.at(-1)
+            const tailElev =
+              tailCar &&
+              sampleTrackElevationAtGeo(
+                lineTrack.coords,
+                lineTrack.cumDistMeters,
+                lineTrack.elevationSampler,
+                tailCar.lon,
+                tailCar.lat,
+              )
             if (tailCar && tailElev) {
               tunnelTail = {
                 lat: tailCar.lat,
@@ -1973,8 +1986,7 @@ export function MapCanvas({
               }
             }
           }
-          consistMidOffset = -16.5
-          cabForward = 9.0
+          cabForward = METRO_CAB_FORWARD_METERS
           travelDistance = targetTrain.distMeters ?? 0
           isMoving = targetTrain.record.status === 'IN_PROGRESS'
           nextKey = `metro-fleet:${targetTrain.record.id}:${camera ?? 'follow'}`
@@ -2000,9 +2012,7 @@ export function MapCanvas({
         camera = rideRef.current?.vehicleId === bmtcId ? rideRef.current.camera : undefined
         point = camera && camera !== 'map' ? inBusLane(pose) : pose
         windowSide = rideRef.current?.windowSide ?? 'right'
-        consistMidOffset = 0
         cabForward = 6.0
-        windowCoachOffset = 0
         windowLateral = 1.4
         isMoving = pose.speedMps > 0.5
         busTravelMeters += pose.speedMps * dtSec
@@ -2088,9 +2098,9 @@ export function MapCanvas({
         windowSide,
         baseElevationMeters: baseElev,
         pitchRad: trackPitchRad,
-        consistMidOffsetMeters: consistMidOffset,
+        consistMidOffsetMeters: 0,
         cabForwardMeters: cabForward,
-        windowCoachOffsetMeters: windowCoachOffset,
+        windowCoachOffsetMeters: 0,
         windowLateralMeters: windowLateral,
         viewportWidth: map.getCanvas().clientWidth || 1280,
         viewportHeight: map.getCanvas().clientHeight || 800,
@@ -2235,7 +2245,18 @@ export function MapCanvas({
         metro.selectedLineId,
         Boolean(metro.selectedJourney),
       ),
-      selectedLine: buildMetroSelectedLineGeoJson(metro.lines, metro.shapes, metro.selectedLineId),
+      selectedLine: buildMetroSelectedLineGeoJson(
+        metro.lines,
+        metro.shapes,
+        metro.selectedLineId,
+        metro.activeFilters,
+      ),
+      futureStations: buildMetroFutureStationsGeoJson(
+        metro.lines,
+        metro.activeFilters,
+        metro.selectedLineId,
+        Boolean(metro.selectedJourney),
+      ),
       stations: buildMetroStationsGeoJson(
         metro.stations,
         linesById,
@@ -2463,7 +2484,12 @@ export function MapCanvas({
     }
     if (metro.selectedStationId || lastFocusedMetroLineRef.current === metro.selectedLineId) return
     lastFocusedMetroLineRef.current = metro.selectedLineId
-    const bounds = getMetroLinesBounds(metro.lines, metro.shapes, metro.selectedLineId)
+    const bounds = getMetroLinesBounds(
+      metro.lines,
+      metro.shapes,
+      metro.selectedLineId,
+      metro.activeFilters,
+    )
     if (!bounds) return
     map.fitBounds(bounds, {
       padding: mapPadding(map, sidebarCollapsed),
@@ -2471,6 +2497,7 @@ export function MapCanvas({
       duration: 750,
     })
   }, [
+    metro?.activeFilters,
     metro?.lines,
     metro?.selectedLineId,
     metro?.selectedStationId,
@@ -2864,7 +2891,12 @@ export function MapCanvas({
               const map = mapRef.current
               if (!map) return
               if (mode === 'metro' && metro) {
-                const metroBounds = getMetroLinesBounds(metro.lines, metro.shapes)
+                const metroBounds = getMetroLinesBounds(
+                  metro.lines,
+                  metro.shapes,
+                  undefined,
+                  metro.activeFilters,
+                )
                 if (metroBounds) {
                   map.fitBounds(metroBounds, {
                     padding: mapPadding(map, sidebarCollapsed),

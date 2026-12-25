@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Compass,
   Construction,
+  FileCheck2,
   HelpCircle,
 } from 'lucide-react'
 import { getLineRenderStyle, getLineStatusLabel } from '../metro-network'
@@ -22,13 +23,15 @@ export function MetroLineSwatch({
   const dashArray =
     renderStyle === 'under_construction'
       ? '6 3.5'
-      : renderStyle === 'approved_planned'
-        ? '4 4'
-        : renderStyle === 'proposed'
-          ? '1.5 3.5'
-          : renderStyle === 'suspended'
-            ? '4 2.5'
-            : undefined
+      : renderStyle === 'approved'
+        ? '9 3'
+        : renderStyle === 'planned'
+          ? '4 4'
+          : renderStyle === 'proposed'
+            ? '1.5 3.5'
+            : renderStyle === 'suspended'
+              ? '4 2.5'
+              : undefined
 
   return (
     <svg
@@ -47,9 +50,7 @@ export function MetroLineSwatch({
         strokeWidth={renderStyle === 'proposed' ? 2.4 : 2.8}
         strokeLinecap={renderStyle === 'proposed' ? 'round' : 'butt'}
         strokeDasharray={dashArray}
-        strokeOpacity={
-          renderStyle === 'approved_planned' ? 0.72 : renderStyle === 'proposed' ? 0.68 : 1
-        }
+        strokeOpacity={renderStyle === 'planned' ? 0.76 : renderStyle === 'proposed' ? 0.68 : 1}
       />
     </svg>
   )
@@ -64,13 +65,15 @@ export function MetroStatusBadge({ status }: { status: MetroLineStatus }) {
         ? AlertTriangle
         : status === 'UNDER_CONSTRUCTION'
           ? Construction
-          : status === 'APPROVED_PLANNED'
-            ? CalendarClock
-            : status === 'PROPOSED'
-              ? Compass
-              : status === 'TEMPORARILY_SUSPENDED'
-                ? Ban
-                : HelpCircle
+          : status === 'APPROVED'
+            ? FileCheck2
+            : status === 'PLANNED'
+              ? CalendarClock
+              : status === 'PROPOSED'
+                ? Compass
+                : status === 'TEMPORARILY_SUSPENDED'
+                  ? Ban
+                  : HelpCircle
 
   return (
     <span className={`metro-status-badge status-${status.toLowerCase()}`}>
@@ -94,8 +97,9 @@ const LEGEND_ITEMS: {
     split: true,
   },
   { status: 'UNDER_CONSTRUCTION', color: '#0072CE', availability: 'Not journey-enabled' },
-  { status: 'APPROVED_PLANNED', color: '#E67E22', availability: 'Not journey-enabled' },
-  { status: 'PROPOSED', color: '#D64545', availability: 'Alignment not confirmed' },
+  { status: 'APPROVED', color: '#E67E22', availability: 'Not built yet' },
+  { status: 'PLANNED', color: '#D64545', availability: 'Waiting for approval' },
+  { status: 'PROPOSED', color: '#64748B', availability: 'Being studied, listed only' },
   { status: 'TEMPORARILY_SUSPENDED', color: '#C14343', availability: 'Service unavailable' },
 ]
 

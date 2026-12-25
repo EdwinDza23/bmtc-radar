@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import type { ThreeResourceTracker } from '../../core/ride3d-utils.ts'
+import { METRO_LINE_PROFILES, type MetroTrainVariant } from './metro-line-profiles.ts'
 
 export type Vec3 = [number, number, number]
 
@@ -193,11 +194,23 @@ class MetroSolid {
 
 type Vec2 = [number, number]
 
+/** Car body for a 20.8 m pitch; y runs along the car, forward positive. */
+const CAR_HALF_BODY = 10.05
+const GANGWAY_Y = 10.25
+const CAB_BULKHEAD_Y = 8.9
+const CAB_LAMP_Y = 10.54
+
+/** Cars built per train; a line with fewer would need its spare cars hidden. */
+const CONSIST_CARS = Math.max(
+  ...Object.values(METRO_LINE_PROFILES).map((profile) => profile.consist.cars),
+)
+
 function buildShell(
   s: MetroSolid,
   sections: [y: number, halfW: number, topZ: number, baseZ: number][],
   capStart: boolean,
   capEnd: boolean,
+  surround?: MetroMaterialSlot,
 ) {
   const rings = sections.map(([y, w, top, base]): Vec3[] => [
     [-w * 0.82, y, base], // 0: bottom-left bevel
@@ -223,9 +236,7 @@ function buildShell(
           ? 'dark'
           : i === 1 || i === 10
             ? 'dark'
-            : i >= 3 && i <= 8
-              ? 'roof'
-              : 'body'
+            : (surround ?? (i >= 3 && i <= 8 ? 'roof' : 'body'))
       const shade = i === 0 ? 0.72 : i === 1 || i === 10 ? 0.84 : 1
       s.face(slot, a[i]!, b[i]!, b[j]!, a[j]!, shade)
     }
@@ -247,11 +258,11 @@ function buildShell(
 
 function addBogiesAndUnderframe(s: MetroSolid) {
   // Continuous structural underframe sill
-  s.box('dark', 0, 0, 0.66, 2.38, 15.2, 0.22, 0.84)
+  s.box('dark', 0, 0, 0.66, 2.38, 19.5, 0.22, 0.84)
 
   // Underfloor traction inverter, compressor & battery modules between bogies
   for (let i = -1; i <= 1; i++) {
-    const y = i * 1.7
+    const y = i * 2.6
     s.box('dark', 0, y, 0.48, 2.22, 1.48, 0.38, 0.85)
     for (const side of [-1, 1]) {
       s.box('metal', side * 1.12, y, 0.48, 0.04, 1.32, 0.24, 0.94)
@@ -259,7 +270,7 @@ function addBogiesAndUnderframe(s: MetroSolid) {
   }
 
     // Twin Metro bogies with visible steel wheels, axles, primary suspension & 3rd-rail collector shoes
-  for (const bogieY of [-4.95, 4.95]) {
+  for (const bogieY of [-7.1, 7.1]) {
     s.box('dark', 0, bogieY, 0.5, 2.08, 3.3, 0.28, 0.9)
     for (const side of [-1, 1]) {
       // Sideframe & primary suspension dampers outside 1.44m wheelset
@@ -362,7 +373,7 @@ function addSideBodyDetails(
     wall('dark', centerY, 2.48, len - 0.28, 0.96, 0.026, 0.9)
 
     // Vertical body panel separation seams
-    for (const seamY of [-7.78, -3.78, 0, 3.78, 7.78]) {
+    for (const seamY of [-5, 0, 5]) {
       if (seamY > yStart + 0.15 && seamY < yEnd - 0.15) {
         wall('dark', seamY, 2.08, 0.025, 2.26, 0.018, 0.85)
       }
@@ -372,13 +383,14 @@ function addSideBodyDetails(
     const bayEdges: [number, number][] = []
     const sortedDoors = [...doorCenters].sort((a, b) => a - b)
     let cursor = yStart + 0.28
-    for (const dc of sortedDoors) {
+    for (const dc of [...sortedDoors, ...(hasCabSideDoorAt ? [hasCabSideDoorAt] : [])].sort(
+      (a, b) => a - b,
+    )) {
       const doorLeft = dc - 0.72
       if (doorLeft - cursor > 0.35) bayEdges.push([cursor, doorLeft])
       cursor = dc + 0.72
     }
-    const endCap = hasCabSideDoorAt !== undefined ? hasCabSideDoorAt - 0.42 : yEnd - 0.28
-    if (endCap - cursor > 0.35) bayEdges.push([cursor, endCap])
+    if (yEnd - 0.28 - cursor > 0.35) bayEdges.push([cursor, yEnd - 0.28])
 
     for (const [b0, b1] of bayEdges) {
       const bayLen = b1 - b0
@@ -393,7 +405,7 @@ function addSideBodyDetails(
       }
     }
 
-    // Double sliding passenger doors (4 per side on middle car, 3 + cab door on driving cars)
+    // Double sliding passenger doors
     for (const dc of sortedDoors) {
       wall('dark', dc, 1.96, 1.38, 2.16, 0.028, 0.9)
       for (const leaf of [-1, 1]) {
@@ -417,120 +429,103 @@ function addSideBodyDetails(
   }
 }
 
-function addAerodynamicCabNose(s: MetroSolid, dir: 1 | -1, isLead: boolean) {
-  // Aerodynamic nose sections from main body bulkhead (4.65) to rounded nose tip (8.36)
-  const rawRows: [number, number, number, number][] = [
-    [4.65, 1.45, 3.88, 0.64],
-    [5.65, 1.42, 3.74, 0.64],
-    [6.7, 1.34, 3.3, 0.64],
-    [7.58, 1.2, 2.58, 0.66],
-    [8.14, 1.02, 1.9, 0.7],
-    [8.36, 0.84, 1.46, 0.78],
-  ]
-  const rows: [number, number, number, number][] =
-    dir === 1
-      ? rawRows
-      : [...rawRows].reverse().map(([y, w, t, b]) => [-y, w, t, b])
+/** Cab front from the bulkhead to the nose tip: [y, half width, top, base]. */
+const CAB_FRONT: [number, number, number, number][] = [
+  [CAB_BULKHEAD_Y, 1.45, 3.88, 0.64],
+  [9.55, 1.43, 3.78, 0.64],
+  [9.95, 1.39, 3.42, 0.64],
+  [10.25, 1.33, 2.6, 0.64],
+  [10.44, 1.26, 1.78, 0.68],
+  [10.5, 1.22, 1.62, 0.72],
+]
 
-  buildShell(s, rows, dir === -1, dir === 1)
+/**
+ * Illustrative cab front, drawn from service photos rather than drawings. Every family has a black
+ * windscreen mask; what differs is the surround: line-coloured on the Phase 1 trains, black on
+ * the Yellow Line trains, bare steel with a sweeping stripe on the Pink Line trains.
+ */
+function addCabFront(s: MetroSolid, dir: 1 | -1, isLead: boolean, variant: MetroTrainVariant) {
+  const surround = variant === 'rotem' ? 'stripe' : variant === 'crrc' ? 'dark' : 'body'
+  const mirror = (rows: typeof CAB_FRONT): typeof CAB_FRONT =>
+    dir === 1 ? rows : [...rows].reverse().map(([y, w, t, b]) => [-y, w, t, b])
+  buildShell(s, mirror(CAB_FRONT.slice(0, 2)), false, false)
+  buildShell(s, mirror(CAB_FRONT.slice(1)), dir === -1, dir === 1, surround)
 
   const pt = (x: number, y: number, z: number): Vec3 => [x, y * dir, z]
-  const quad = (slot: MetroMaterialSlot, a: Vec3, b: Vec3, c: Vec3, d: Vec3, shade = 1, uv?: [Vec2, Vec2, Vec2, Vec2]) => {
-    if (dir === 1) s.face(slot, a, b, c, d, shade, uv)
-    else s.face(slot, a, d, c, b, shade, uv)
+  const quad = (slot: MetroMaterialSlot, a: Vec3, b: Vec3, c: Vec3, d: Vec3, uv?: [Vec2, Vec2, Vec2, Vec2]) => {
+    if (dir === 1) s.face(slot, a, b, c, d, 1, uv)
+    else s.face(slot, a, d, c, b, 1, uv)
   }
 
-  // Side cab windows and sweeping livery stripes on both flanks of the nose
-  for (let i = 1; i < rawRows.length; i++) {
-    const [y0, w0, t0, b0] = rawRows[i - 1]!
-    const [y1, w1, t1, b1] = rawRows[i]!
-    for (const side of [-1, 1]) {
-      const x0 = side * (w0 + 0.015)
-      const x1 = side * (w1 + 0.015)
-      // Swept line-colored livery stripe along the nose flank
-      const sTop0 = Math.min(t0 - 0.35, 1.62)
-      const sTop1 = Math.min(t1 - 0.25, 1.56)
-      const sBot0 = Math.max(b0 + 0.25, 1.22)
-      const sBot1 = Math.max(b1 + 0.2, 1.12)
-      if (sTop1 > sBot1 + 0.05) {
-        if (side * dir > 0) {
-          s.face('stripe', pt(x0, y0, sBot0), pt(x1, y1, sBot1), pt(x1, y1, sTop1), pt(x0, y0, sTop0), 1.0)
-        } else {
-          s.face('stripe', pt(x0, y0, sBot0), pt(x0, y0, sTop0), pt(x1, y1, sTop1), pt(x1, y1, sBot1), 1.0)
-        }
-      }
-      // Side cab quarter window
-      if (i <= 2) {
-        const gTop0 = t0 - 0.65
-        const gTop1 = t1 - 0.52
-        const gBot0 = Math.max(1.98, gTop0 - 0.72)
-        const gBot1 = Math.max(1.94, gTop1 - 0.66)
-        if (side * dir > 0) {
-          s.face('glass', pt(x0 * 1.01, y0, gBot0), pt(x1 * 1.01, y1, gBot1), pt(x1 * 1.01, y1, gTop1), pt(x0 * 1.01, y0, gTop0), 1.0)
-        } else {
-          s.face('glass', pt(x0 * 1.01, y0, gBot0), pt(x0 * 1.01, y0, gTop0), pt(x1 * 1.01, y1, gTop1), pt(x1 * 1.01, y1, gBot1), 1.0)
-        }
-      }
+  /** Point on the sloping front, `at` rows down from the bulkhead and `lift` metres off the shell. */
+  const front = (at: number, lift: number): [number, number] => {
+    const i = Math.min(CAB_FRONT.length - 2, Math.floor(at))
+    const [y0, , z0] = CAB_FRONT[i]!
+    const [y1, , z1] = CAB_FRONT[i + 1]!
+    const len = Math.hypot(y1 - y0, z1 - z0)
+    const u = at - i
+    return [y0 + (y1 - y0) * u + ((z0 - z1) / len) * lift, z0 + (z1 - z0) * u + ((y1 - y0) / len) * lift]
+  }
+  const panel = (slot: MetroMaterialSlot, stops: [at: number, halfW: number][], lift: number) => {
+    for (let i = 1; i < stops.length; i++) {
+      const [t0, w0] = stops[i - 1]!
+      const [t1, w1] = stops[i]!
+      const [y0, z0] = front(t0, lift)
+      const [y1, z1] = front(t1, lift)
+      quad(slot, pt(-w0, y0, z0), pt(w0, y0, z0), pt(w1, y1, z1), pt(-w1, y1, z1))
     }
   }
+  panel('dark', [[1.05, 0.98], [2, 1.14], [3, 1.16], [3.9, 0.96]], 0.07)
+  panel('glass', [[1.75, 0.96], [2, 1.02], [3, 1.04], [3.35, 0.98]], 0.09)
 
-  // Swept black cab fascia mask & panoramic front windshield
-  quad(
-    'dark',
-    pt(-0.96, 5.65, 3.75),
-    pt(0.96, 5.65, 3.75),
-    pt(0.92, 7.62, 2.57),
-    pt(-0.92, 7.62, 2.57),
-    0.92,
-  )
-  quad(
-    'glass',
-    pt(-0.84, 5.88, 3.63),
-    pt(0.84, 5.88, 3.63),
-    pt(0.84, 7.48, 2.68),
-    pt(-0.84, 7.48, 2.68),
-    1.0,
-  )
-  // Windshield wipers
-  for (const side of [-1, 1]) {
-    s.beam(
-      'dark',
-      pt(side * 0.44, 7.46, 2.7),
-      pt(side * 0.14, 6.45, 3.31),
-      0.036,
-      0.036,
-      0.9,
-    )
-  }
-
-  // Upper destination LED brow sign
+  // Destination sign above the windscreen
+  const [signTopY, signTopZ] = front(1.2, 0.1)
+  const [signLowY, signLowZ] = front(1.65, 0.1)
   quad(
     isLead ? 'destLed' : 'dark',
-    pt(-0.68, 5.42, 3.79),
-    pt(0.68, 5.42, 3.79),
-    pt(0.68, 5.74, 3.69),
-    pt(-0.68, 5.74, 3.69),
-    1.0,
+    pt(-0.68, signTopY, signTopZ),
+    pt(0.68, signTopY, signTopZ),
+    pt(0.68, signLowY, signLowZ),
+    pt(-0.68, signLowY, signLowZ),
+    // Someone facing the train has +x on their left
     [
-      [0, 1],
       [1, 1],
-      [1, 0],
+      [0, 1],
       [0, 0],
+      [1, 0],
     ],
   )
-
-  // Upper central marker lamp
-  s.box(isLead ? 'headlight' : 'taillight', 0, dir * 5.2, 3.84, 0.34, 0.16, 0.1, 1.0)
-
-  // Front nose wrap-around livery band, headlight housings & anti-climber bumper
-  const lampSlot: MetroMaterialSlot = isLead ? 'headlight' : 'taillight'
+  const [wiperLowY, wiperLowZ] = front(3.3, 0.11)
+  const [wiperTopY, wiperTopZ] = front(2.7, 0.11)
   for (const side of [-1, 1]) {
-    s.box('dark', side * 0.72, dir * 8.12, 1.32, 0.42, 0.24, 0.24, 0.88)
-    s.box(lampSlot, side * 0.72, dir * 8.21, 1.32, 0.3, 0.12, 0.14, 1.0)
+    s.beam('dark', pt(side * 0.5, wiperLowY, wiperLowZ), pt(side * 0.14, wiperTopY, wiperTopZ), 0.036)
   }
-  s.box('stripe', 0, dir * 8.34, 1.12, 1.66, 0.16, 0.2, 1.0)
-  s.box('dark', 0, dir * 8.37, 0.84, 1.72, 0.22, 0.22, 0.84)
-  s.box('metal', 0, dir * 8.43, 0.72, 0.46, 0.22, 0.14, 0.9)
+
+  for (const side of [-1, 1]) {
+    const flank = (slot: MetroMaterialSlot, i: number, low: [number, number], high: [number, number]) => {
+      const [y0, w0] = CAB_FRONT[i]!
+      const [y1, w1] = CAB_FRONT[i + 1]!
+      const near = [pt(side * (w0 + 0.02), y0, low[0]), pt(side * (w0 + 0.02), y0, high[0])] as const
+      const far = [pt(side * (w1 + 0.02), y1, low[1]), pt(side * (w1 + 0.02), y1, high[1])] as const
+      if (side * dir > 0) s.face(slot, near[0], far[0], far[1], near[1])
+      else s.face(slot, near[0], near[1], far[1], far[0])
+    }
+    flank('glass', 0, [2.05, 2.05], [2.9, 2.84])
+    if (variant !== 'rotem') {
+      // Stripe sweeping from the roof line down to the chin
+      const sweep = [3.12, 2.92, 2.5, 1.7, 1.06]
+      for (let i = 0; i < sweep.length - 1; i++) {
+        const [z0, z1] = [sweep[i]!, sweep[i + 1]!]
+        flank('stripe', i, [z0 - 0.16, z1 - 0.2], [z0 + 0.1, z1 + 0.04])
+      }
+    }
+    s.box('dark', side * 0.92, dir * 10.49, 1.36, 0.46, 0.08, 0.28, 0.88)
+    s.box(isLead ? 'headlight' : 'taillight', side * 0.92, dir * CAB_LAMP_Y, 1.36, 0.34, 0.08, 0.15)
+  }
+  s.box(isLead ? 'headlight' : 'taillight', 0, dir * 9.5, 3.84, 0.34, 0.16, 0.08)
+  // Anti-climber and coupler
+  s.box('dark', 0, dir * 10.5, 0.84, 1.72, 0.16, 0.22, 0.84)
+  s.box('metal', 0, dir * 10.58, 0.72, 0.46, 0.22, 0.14, 0.9)
 }
 
 function addGangwayBellows(s: MetroSolid, yCenter: number) {
@@ -667,25 +662,34 @@ export type BuiltMetroConsist = {
   setSelected: (selected: boolean) => void
   setHeadlightsVisible: (beamVisible: boolean, groundVisible: boolean, haloVisible: boolean) => void
   setLod: (level: 0 | 1) => void
+  setVariant: (variant: MetroTrainVariant) => void
   setVisible: (visible: boolean) => void
 }
 
-function buildLeadCarGeometry(): THREE.BufferGeometry {
+function buildCabCarGeometry(isLead: boolean, variant: MetroTrainVariant): THREE.BufferGeometry {
+  const dir = isLead ? 1 : -1
+  const [yStart, yEnd] = isLead ? [-CAR_HALF_BODY, CAB_BULKHEAD_Y] : [-CAB_BULKHEAD_Y, CAR_HALF_BODY]
   const s = new MetroSolid()
   addBogiesAndUnderframe(s)
   buildShell(
     s,
     [
-      [-7.85, 1.45, 3.88, 0.72],
-      [4.65, 1.45, 3.88, 0.72],
+      [yStart, 1.45, 3.88, 0.72],
+      [yEnd, 1.45, 3.88, 0.72],
     ],
-    true,
-    false,
+    isLead,
+    !isLead,
   )
-  addSideBodyDetails(s, -7.85, 4.65, [-5.65, -1.9, 1.9], 4.02)
-  addAerodynamicCabNose(s, 1, true)
-  addRoofHvacAndEquipment(s, [-3.65, 2.75])
-  addGangwayBellows(s, -8.08)
+  addSideBodyDetails(
+    s,
+    yStart,
+    yEnd,
+    [-7.5, -3.4, 0.7, 4.8].map((y) => y * dir),
+    8.1 * dir,
+  )
+  addCabFront(s, dir, isLead, variant)
+  addRoofHvacAndEquipment(s, [-5 * dir, 3.4 * dir])
+  addGangwayBellows(s, -GANGWAY_Y * dir)
   return s.buildGeometry()
 }
 
@@ -695,35 +699,16 @@ function buildMiddleCarGeometry(): THREE.BufferGeometry {
   buildShell(
     s,
     [
-      [-7.85, 1.45, 3.88, 0.72],
-      [7.85, 1.45, 3.88, 0.72],
+      [-CAR_HALF_BODY, 1.45, 3.88, 0.72],
+      [CAR_HALF_BODY, 1.45, 3.88, 0.72],
     ],
     true,
     true,
   )
-  addSideBodyDetails(s, -7.85, 7.85, [-5.65, -1.9, 1.9, 5.65])
-  addRoofHvacAndEquipment(s, [-3.7, 3.7])
-  addGangwayBellows(s, 8.08)
-  addGangwayBellows(s, -8.08)
-  return s.buildGeometry()
-}
-
-function buildTailCarGeometry(): THREE.BufferGeometry {
-  const s = new MetroSolid()
-  addBogiesAndUnderframe(s)
-  buildShell(
-    s,
-    [
-      [-4.65, 1.45, 3.88, 0.72],
-      [7.85, 1.45, 3.88, 0.72],
-    ],
-    false,
-    true,
-  )
-  addSideBodyDetails(s, -4.65, 7.85, [-1.9, 1.9, 5.65], -4.02)
-  addAerodynamicCabNose(s, -1, false)
-  addRoofHvacAndEquipment(s, [-2.75, 3.65])
-  addGangwayBellows(s, 8.08)
+  addSideBodyDetails(s, -CAR_HALF_BODY, CAR_HALF_BODY, [-7.5, -2.5, 2.5, 7.5])
+  addRoofHvacAndEquipment(s, [-5, 5])
+  addGangwayBellows(s, GANGWAY_Y)
+  addGangwayBellows(s, -GANGWAY_Y)
   return s.buildGeometry()
 }
 
@@ -744,14 +729,27 @@ export function createMetroConsistFactory(
   mats: MetroTrainMaterials,
   selectionMat?: THREE.MeshBasicMaterial,
 ): MetroConsistFactory {
-  const leadGeo = tracker.trackGeo(buildLeadCarGeometry())
   const middleGeo = tracker.trackGeo(buildMiddleCarGeometry())
-  const tailGeo = tracker.trackGeo(buildTailCarGeometry())
-  const lodBodyGeo = tracker.trackGeo(new THREE.BoxGeometry(2.86, 15.8, 3.12))
+  const cabGeos = new Map<
+    MetroTrainVariant,
+    { lead: THREE.BufferGeometry; tail: THREE.BufferGeometry }
+  >()
+  const cabGeosFor = (variant: MetroTrainVariant) => {
+    let geos = cabGeos.get(variant)
+    if (!geos) {
+      geos = {
+        lead: tracker.trackGeo(buildCabCarGeometry(true, variant)),
+        tail: tracker.trackGeo(buildCabCarGeometry(false, variant)),
+      }
+      cabGeos.set(variant, geos)
+    }
+    return geos
+  }
+  const lodBodyGeo = tracker.trackGeo(new THREE.BoxGeometry(2.86, 20.1, 3.12))
   lodBodyGeo.translate(0, 0, 2.28)
-  const lodStripeGeo = tracker.trackGeo(new THREE.BoxGeometry(2.92, 15.85, 0.42))
+  const lodStripeGeo = tracker.trackGeo(new THREE.BoxGeometry(2.92, 20.15, 0.42))
   lodStripeGeo.translate(0, 0, 1.46)
-  const shadowGeo = tracker.trackGeo(new THREE.PlaneGeometry(4.1, 17.4))
+  const shadowGeo = tracker.trackGeo(new THREE.PlaneGeometry(4.1, 21.8))
   const beamGeo = tracker.trackGeo(new THREE.ConeGeometry(4.4, 24, 14, 1, true))
   const groundBeamGeo = tracker.trackGeo(new THREE.PlaneGeometry(11.5, 34))
   const haloGeo = tracker.trackGeo(new THREE.PlaneGeometry(1, 1))
@@ -769,7 +767,6 @@ export function createMetroConsistFactory(
       }),
     )
 
-  const templates = [leadGeo, middleGeo, tailGeo]
   const stripeSlotIndex = SLOT_INDEX.get('stripe') ?? 4
 
   const spawnConsist: MetroConsistFactory['spawnConsist'] = (options) => {
@@ -789,7 +786,9 @@ export function createMetroConsistFactory(
     let selectionRing!: THREE.Mesh
     const haloPlanes: THREE.Mesh[] = []
 
-    for (let i = 0; i < templates.length; i++) {
+    let currentVariant: MetroTrainVariant = 'rotem'
+    const initialCabs = cabGeosFor(currentVariant)
+    for (let i = 0; i < CONSIST_CARS; i++) {
       const group = new THREE.Group()
       const shadow = new THREE.Mesh(shadowGeo, mats.shadow)
       shadow.position.set(0, 0, 0.03)
@@ -797,7 +796,9 @@ export function createMetroConsistFactory(
       group.add(shadow)
       shadowMeshes.push(shadow)
 
-      const bodyMesh = new THREE.Mesh(templates[i]!, materialArray)
+      const geometry =
+        i === 0 ? initialCabs.lead : i === CONSIST_CARS - 1 ? initialCabs.tail : middleGeo
+      const bodyMesh = new THREE.Mesh(geometry, materialArray)
       group.add(bodyMesh)
       bodyMeshes.push(bodyMesh)
 
@@ -813,7 +814,7 @@ export function createMetroConsistFactory(
 
       if (i === 0) {
         groundBeam = new THREE.Mesh(groundBeamGeo, mats.groundBeam)
-        groundBeam.position.set(0, 24.5, 0.06)
+        groundBeam.position.set(0, 26.7, 0.06)
         groundBeam.renderOrder = 2
         groundBeam.visible = false
         group.add(groundBeam)
@@ -821,14 +822,14 @@ export function createMetroConsistFactory(
         headlightBeam = new THREE.Mesh(beamGeo, mats.beamCone)
         headlightBeam.rotation.z = Math.PI
         headlightBeam.scale.set(0.85, 1, 0.16)
-        headlightBeam.position.set(0, 19.8, 0.88)
+        headlightBeam.position.set(0, 22, 0.88)
         headlightBeam.visible = false
         group.add(headlightBeam)
 
         const haloSpecs: [number, number, number, number][] = [
-          [-0.72, 8.32, 1.32, 1.48],
-          [0.72, 8.32, 1.32, 1.48],
-          [0, 5.32, 3.84, 1.15],
+          [-0.92, CAB_LAMP_Y + 0.08, 1.36, 1.48],
+          [0.92, CAB_LAMP_Y + 0.08, 1.36, 1.48],
+          [0, 9.64, 3.84, 1.15],
         ]
         for (const [hx, hy, hz, size] of haloSpecs) {
           const halo = new THREE.Mesh(haloGeo, mats.halo)
@@ -878,6 +879,14 @@ export function createMetroConsistFactory(
       for (const sm of lodStripeMeshes) sm.material = nextStripe
     }
 
+    const setVariant = (variant: MetroTrainVariant) => {
+      if (variant === currentVariant) return
+      currentVariant = variant
+      const { lead, tail } = cabGeosFor(variant)
+      bodyMeshes[0]!.geometry = lead
+      bodyMeshes[bodyMeshes.length - 1]!.geometry = tail
+    }
+
     let currentLod: 0 | 1 = 0
     const setLod = (level: 0 | 1) => {
       if (level === currentLod) return
@@ -925,6 +934,7 @@ export function createMetroConsistFactory(
       setSelected,
       setHeadlightsVisible,
       setLod,
+      setVariant,
       setVisible,
     }
   }

@@ -24,6 +24,8 @@ import type {
   MetroCorridorProfile,
   MetroInfrastructureSnapshot,
 } from './metro-infrastructure.types.ts'
+import { getMetroCarOffsets, getMetroMotionSpec } from './metro-line-profiles.ts'
+import { createTrackRuns } from './metro-motion.ts'
 import {
   getActiveMetroServiceIds,
   type MetroInterchangeInfo,
@@ -74,6 +76,11 @@ export type MetroLegTrackGeometry = {
   goTrackCoords?: [number, number][]
   /** Independent parallel RETURN track (direction '1', B -> A). */
   returnTrackCoords?: [number, number][]
+  /**
+   * The whole line in this leg's travel direction and where the leg starts on it, so cars that
+   * reach past either end of the leg stay on the rails.
+   */
+  fullTrack?: { coords: [number, number][]; cumDistMeters: number[]; startMeters: number }
 }
 
 export type MetroTrackingState = JourneyTrackingState & {
@@ -113,6 +120,7 @@ type LegScheduleTimeline = {
   departureSec: number
   arrivalSec: number
   hasEstimatedTiming: boolean
+  runAt: ReturnType<typeof createTrackRuns>
 }
 
 export type MetroPositionEstimator = {
@@ -126,11 +134,8 @@ export type MetroPositionEstimator = {
   totalDistanceMeters: number
   tracks: MetroLegTrackGeometry[]
   estimateAt: (journeyTimeSec: number, updatedAtMs?: number) => MetroTrackingState
-  getConsistCarsAt: (
-    journeyTimeSec: number,
-    carCount?: number,
-    carSpacingMeters?: number,
-  ) => {
+  /** Pose of every car, leading car first. The tracked position is the middle of the train. */
+  getConsistCarsAt: (journeyTimeSec: number) => {
     lat: number
     lon: number
     bearing: number
@@ -139,11 +144,6 @@ export type MetroPositionEstimator = {
     pitchRad?: number
   }[]
 }
-
-const MAX_METRO_SPEED_KMH = 90
-const MIN_RAMP_FRACTION = 0.14
-const MAX_RAMP_FRACTION = 0.32
-const TARGET_RAMP_SEC = 22
 
 export function nearestCoordIndexRange(
   coords: readonly [number, number][],
@@ -344,6 +344,7 @@ export function buildLegTrackGeometry(
   let goTrackCoords: [number, number][] | undefined
   let returnTrackCoords: [number, number][] | undefined
   let trackOffsetMeters = 0
+  let fullTrack: MetroLegTrackGeometry['fullTrack']
   let geometrySource: 'shape' | 'stations' | 'none' = 'none'
   const direction: MetroTrackDirection = leg.direction === '1' ? '1' : '0'
   const trackRole: MetroTrackRole = direction === '1' ? 'return' : 'go'
@@ -373,6 +374,13 @@ export function buildLegTrackGeometry(
         goTrackCoords = goSliceForward
         returnTrackCoords = [...retSliceForward].reverse()
         coords = isForward ? goSliceForward : [...retSliceForward].reverse()
+        const full = isForward ? doubleTrackPair.goTrack.coords : doubleTrackPair.returnTrack.coords
+        const fullCum = buildCumulativeDistances(full)
+        fullTrack = {
+          coords: full,
+          cumDistMeters: fullCum,
+          startMeters: fullCum[isForward ? lo : full.length - 1 - hi]!,
+        }
         trackOffsetMeters = isForward
           ? -METRO_TRACK_HALF_SPACING_METERS
           : METRO_TRACK_HALF_SPACING_METERS
@@ -529,50 +537,7 @@ export function buildLegTrackGeometry(
     centerlineCumDistMeters,
     goTrackCoords,
     returnTrackCoords,
-  }
-}
-
-export function interpolateSegmentMotion(
-  elapsedSec: number,
-  durationSec: number,
-  segmentDistMeters: number,
-): { distMeters: number; speedKmh: number } {
-  if (durationSec <= 0 || segmentDistMeters <= 0) {
-    return { distMeters: elapsedSec >= durationSec ? segmentDistMeters : 0, speedKmh: 0 }
-  }
-  const u = Math.max(0, Math.min(1, elapsedSec / durationSec))
-  if (u <= 0) return { distMeters: 0, speedKmh: 0 }
-  if (u >= 1) return { distMeters: segmentDistMeters, speedKmh: 0 }
-
-  // Smooth C1-velocity / C2-position raised-cosine S-curve profile:
-  // zero acceleration/jerk discontinuity at station departure, cruise entry, braking, and arrival.
-  // Exact integral over [0, 1] equals (1 - r), guaranteeing exact scheduled arrival timing.
-  const r =
-    durationSec < 12
-      ? 0.45
-      : Math.max(MIN_RAMP_FRACTION, Math.min(MAX_RAMP_FRACTION, TARGET_RAMP_SEC / durationSec))
-  const norm = 1 - r
-  const vMaxMs = segmentDistMeters / (durationSec * norm)
-  let frac: number
-  let speedMs: number
-
-  if (u < r) {
-    const theta = (Math.PI * u) / r
-    frac = (u * 0.5 - (r / (2 * Math.PI)) * Math.sin(theta)) / norm
-    speedMs = vMaxMs * 0.5 * (1 - Math.cos(theta))
-  } else if (u <= 1 - r) {
-    frac = (u - r * 0.5) / norm
-    speedMs = vMaxMs
-  } else {
-    const w = 1 - u
-    const theta = (Math.PI * w) / r
-    frac = 1 - (w * 0.5 - (r / (2 * Math.PI)) * Math.sin(theta)) / norm
-    speedMs = vMaxMs * 0.5 * (1 - Math.cos(theta))
-  }
-
-  return {
-    distMeters: segmentDistMeters * Math.max(0, Math.min(1, frac)),
-    speedKmh: Math.min(MAX_METRO_SPEED_KMH, Math.max(0, speedMs * 3.6)),
+    fullTrack,
   }
 }
 
@@ -780,6 +745,13 @@ export function createMetroPositionEstimator(params: {
         departureSec: resolved.departureSec,
         arrivalSec: resolved.arrivalSec,
         hasEstimatedTiming: resolved.hasEstimatedTiming,
+        runAt: createTrackRuns({
+          ...(track.fullTrack ?? track),
+          stationDistMeters: track.stationDistMeters.map(
+            (d) => d + (track.fullTrack?.startMeters ?? 0),
+          ),
+          motion: getMetroMotionSpec(track.lineId),
+        }),
       })
     }
   }
@@ -1031,9 +1003,19 @@ export function createMetroPositionEstimator(params: {
         for (let k = 0; k < stationCount; k++) {
           const arrK = tl.stationArrSec[k]!
           const depK = tl.stationDepSec[k]!
+          const arrNext = tl.stationArrSec[k + 1]
+          // The feed has no dwell (arrival = departure), so stops after boarding are taken out of
+          // the run that follows
+          const run =
+            arrNext !== undefined && arrNext > depK
+              ? tl.runAt(k, arrNext - depK, k > 0 && arrK === depK)
+              : undefined
 
           // Dwell window or exact departure timestamp at station k
-          if ((journeyTimeSec >= arrK && journeyTimeSec < depK) || journeyTimeSec === depK) {
+          if (
+            journeyTimeSec === depK ||
+            (journeyTimeSec >= arrK && journeyTimeSec < depK + (run?.dwellSec ?? 0))
+          ) {
             const legDist = track.stationDistMeters[k] ?? 0
             const sample = sampleTrackPolyline(track.coords, track.cumDistMeters, legDist)
             const nextInLeg = k + 1 < stationCount ? tl.leg.stationIds[k + 1] : undefined
@@ -1085,17 +1067,12 @@ export function createMetroPositionEstimator(params: {
           }
 
           // Moving segment between station k (depK) and station k+1 (arrNext)
-          if (k + 1 < stationCount) {
-            const arrNext = tl.stationArrSec[k + 1]!
+          if (run && arrNext !== undefined) {
             if (journeyTimeSec >= depK && journeyTimeSec < arrNext) {
               const distStart = track.stationDistMeters[k] ?? 0
               const distEnd = track.stationDistMeters[k + 1] ?? distStart
               const segDist = Math.max(0, distEnd - distStart)
-              const motion = interpolateSegmentMotion(
-                journeyTimeSec - depK,
-                arrNext - depK,
-                segDist,
-              )
+              const motion = run.sampleAt(journeyTimeSec - depK)
               const legDist = distStart + motion.distMeters
               const sample = sampleTrackPolyline(track.coords, track.cumDistMeters, legDist)
               const travelled = completedDistanceMeters + legDist
@@ -1156,8 +1133,6 @@ export function createMetroPositionEstimator(params: {
 
   const getConsistCarsAt = (
     journeyTimeSec: number,
-    carCount = 3,
-    carSpacingMeters = 16.5,
   ): {
     lat: number
     lon: number
@@ -1181,30 +1156,22 @@ export function createMetroPositionEstimator(params: {
         },
       ]
     }
-    const cars: {
-      lat: number
-      lon: number
-      bearing: number
-      lineId: string
-      zMeters?: number
-      pitchRad?: number
-    }[] = []
-    for (let i = 0; i < carCount; i++) {
-      const dist = state.activeLegDistanceMeters - i * carSpacingMeters
-      const sampled = sampleTrackPolyline(track.coords, track.cumDistMeters, dist, {
+    const { coords, cumDistMeters, startMeters } = track.fullTrack ?? { ...track, startMeters: 0 }
+    return getMetroCarOffsets(track.lineId).map((offset) => {
+      const dist = state.activeLegDistanceMeters + offset
+      const { lat, lon, bearing } = sampleTrackPolyline(coords, cumDistMeters, startMeters + dist, {
         allowExtrapolation: true,
       })
       const elev = track.elevationSampler?.sampleAt(dist)
-      cars.push({
-        lat: sampled.lat,
-        lon: sampled.lon,
-        bearing: sampled.bearing,
+      return {
+        lat,
+        lon,
+        bearing,
         lineId: track.lineId,
         zMeters: elev ? elev.metroZ + 0.18 : undefined,
         pitchRad: elev?.pitchRad ?? 0,
-      })
-    }
-    return cars
+      }
+    })
   }
 
   return {

@@ -175,15 +175,17 @@ try {
 
     // 6. Test Network Filters & Legend popover
     const underConstFilter = page.getByRole('button', { name: /Under construction/ })
-    const approvedFilter = page.getByRole('button', { name: /Approved \/ planned/ })
+    const approvedFilter = page.getByRole('button', { name: /^Approved,/ })
+    const plannedFilter = page.getByRole('button', { name: /^Planned,/ })
     const proposedFilter = page.getByRole('button', { name: /Proposed/ })
 
     await underConstFilter.click()
     await approvedFilter.click()
+    await plannedFilter.click()
     await proposedFilter.click()
 
     await page.getByText('Blue Line (Phase 2A & 2B)').waitFor({ state: 'visible' })
-    await page.getByText('Orange Line (Phase 3)').waitFor({ state: 'visible' })
+    await page.getByText('Orange Line (Phase 3, Corridor 1)').waitFor({ state: 'visible' })
     await page.getByText('Red Line (Phase 3A)').waitFor({ state: 'visible' })
 
     const legendBtn = page.getByRole('button', { name: 'Toggle network status legend' })
@@ -206,7 +208,12 @@ try {
     await page
       .getByText('This line is under construction and is not available for journeys yet.')
       .waitFor({ state: 'visible' })
-    await page.getByText('Not yet verified').waitFor({ state: 'visible' })
+    await page.getByText('29 stations', { exact: true }).waitFor({ state: 'visible' })
+    assert.equal(
+      await page.locator('.stop-timeline.is-future button').count(),
+      0,
+      'stations that are not open must not be selectable',
+    )
 
     // 8. Search & inspect an interchange station (Majestic)
     const metroSearch = page.getByLabel('Search Namma Metro lines or stations')

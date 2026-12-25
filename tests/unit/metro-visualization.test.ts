@@ -17,6 +17,7 @@ import {
 import {
   METRO_LAYER_IDS,
   METRO_SOURCE_IDS,
+  buildMetroFutureStationsGeoJson,
   buildMetroLinesGeoJson,
   buildMetroSelectedLineGeoJson,
   buildMetroStationsGeoJson,
@@ -136,7 +137,8 @@ describe('Metro planned network separation and filtering', () => {
     assert.equal(getLineRenderStyle('OPERATIONAL'), 'operational')
     assert.equal(getLineRenderStyle('PARTIALLY_OPERATIONAL'), 'operational')
     assert.equal(getLineRenderStyle('UNDER_CONSTRUCTION'), 'under_construction')
-    assert.equal(getLineRenderStyle('APPROVED_PLANNED'), 'approved_planned')
+    assert.equal(getLineRenderStyle('APPROVED'), 'approved')
+    assert.equal(getLineRenderStyle('PLANNED'), 'planned')
     assert.equal(getLineRenderStyle('PROPOSED'), 'proposed')
     assert.equal(getLineRenderStyle('TEMPORARILY_SUSPENDED'), 'suspended')
 
@@ -144,7 +146,10 @@ describe('Metro planned network separation and filtering', () => {
     assert.equal(matchesMetroNetworkFilter('PARTIALLY_OPERATIONAL', ['OPERATIONAL']), true)
     assert.equal(matchesMetroNetworkFilter('PARTIALLY_OPERATIONAL', ['UNDER_CONSTRUCTION']), true)
     assert.equal(matchesMetroNetworkFilter('UNDER_CONSTRUCTION', ['OPERATIONAL']), false)
-    assert.equal(matchesMetroNetworkFilter('APPROVED_PLANNED', ['APPROVED_PLANNED']), true)
+    assert.equal(matchesMetroNetworkFilter('APPROVED', ['APPROVED']), true)
+    assert.equal(matchesMetroNetworkFilter('APPROVED', ['PLANNED', 'UNDER_CONSTRUCTION']), false)
+    assert.equal(matchesMetroNetworkFilter('PLANNED', ['PLANNED']), true)
+    assert.equal(matchesMetroNetworkFilter('PLANNED', ['APPROVED', 'PROPOSED']), false)
     assert.equal(matchesMetroNetworkFilter('PROPOSED', ['PROPOSED']), true)
     assert.equal(matchesMetroNetworkFilter('OPERATIONAL', []), false)
   })
@@ -294,54 +299,23 @@ describe('Metro station search and journey availability enforcement', () => {
 
 describe('Metro MapLibre GeoJSON generation and layer lifecycle', () => {
   it('generates operational and future line features with status render styles and interchange markers', () => {
-    const plannedWithGeometry: MetroPlannedNetworkSnapshot = {
-      ...realPlanned,
-      lines: [
-        {
-          ...realPlanned.lines[0]!,
-          coordinates: [
-            [
-              [77.621, 12.917],
-              [77.695, 13.0],
-            ],
-          ],
-        },
-        {
-          ...realPlanned.lines[1]!,
-          coordinates: [
-            [
-              [77.55, 12.92],
-              [77.58, 13.02],
-            ],
-          ],
-        },
-        {
-          ...realPlanned.lines[2]!,
-          coordinates: [
-            [
-              [77.59, 13.03],
-              [77.68, 12.9],
-            ],
-          ],
-        },
-      ],
-    }
-
-    const displayLines = buildMetroDisplayLines(realNetwork, plannedWithGeometry)
+    const displayLines = buildMetroDisplayLines(realNetwork, realPlanned)
     const linesById = new Map(displayLines.map((line) => [line.id, line]))
 
     const linesGeoJson = buildMetroLinesGeoJson(
       displayLines,
       realShapes,
-      ['OPERATIONAL', 'UNDER_CONSTRUCTION', 'APPROVED_PLANNED', 'PROPOSED'],
+      ['OPERATIONAL', 'UNDER_CONSTRUCTION', 'APPROVED', 'PLANNED', 'PROPOSED'],
       'purple',
     )
 
     const styles = new Set(linesGeoJson.features.map((f) => f.properties?.renderStyle))
     assert.equal(styles.has('operational'), true)
     assert.equal(styles.has('under_construction'), true)
-    assert.equal(styles.has('approved_planned'), true)
-    assert.equal(styles.has('proposed'), true)
+    assert.equal(styles.has('approved'), true)
+    assert.equal(styles.has('planned'), true)
+    // Proposals have no published alignment, so they are listed but never drawn.
+    assert.equal(styles.has('proposed'), false)
 
     const purpleFeature = linesGeoJson.features.find((f) => f.properties?.lineId === 'purple')
     assert.equal(purpleFeature?.properties?.isSelected, true)
@@ -373,6 +347,64 @@ describe('Metro MapLibre GeoJSON generation and layer lifecycle', () => {
 
     const bounds = getMetroLinesBounds(displayLines, realShapes, 'purple')
     assert.ok(bounds !== null && bounds[0] < bounds[2] && bounds[1] < bounds[3])
+  })
+
+  it('keeps stations that are not open apart from real ones', () => {
+    const displayLines = buildMetroDisplayLines(realNetwork, realPlanned)
+    const openIds = new Set(realNetwork.stations.map((station) => station.id))
+    const planned = [...realPlanned.lines, ...realPlanned.segments]
+
+    for (const { id, coordinates, stations } of planned) {
+      const path = coordinates?.[0]
+      assert.equal(Boolean(path), stations.length > 0, `${id}: stations need a route and back`)
+      for (const station of stations) {
+        assert.equal(openIds.has(station.id), false)
+        const meters = Math.min(
+          ...path!.slice(1).map((to, i) => {
+            const from = path![i]!
+            const scale = Math.cos((from[1] * Math.PI) / 180)
+            const [dx, dy] = [(to[0] - from[0]) * scale, to[1] - from[1]]
+            const [px, py] = [(station.lon - from[0]) * scale, station.lat - from[1]]
+            const t = Math.max(0, Math.min(1, (px * dx + py * dy) / (dx * dx + dy * dy || 1)))
+            return Math.hypot(px - dx * t, py - dy * t) * 111_320
+          }),
+        )
+        assert.ok(meters < 120, `${id}: ${station.name} is ${Math.round(meters)} m off its line`)
+      }
+    }
+    for (const line of displayLines.filter((l) => l.dataOrigin === 'planned')) {
+      assert.deepEqual(line.stationIds, [], `${line.id} must not offer stations to travel from`)
+    }
+    assert.deepEqual(searchMetroStations(realNetwork, 'Marathahalli'), [])
+
+    // Only the status that is switched on shows its stations; Pink's open part is unaffected.
+    const linesShown = (filters: Parameters<typeof buildMetroFutureStationsGeoJson>[1]) =>
+      [
+        ...new Set(
+          buildMetroFutureStationsGeoJson(displayLines, filters).features.map(
+            (f) => f.properties?.lineId,
+          ),
+        ),
+      ].sort()
+    assert.deepEqual(linesShown(['OPERATIONAL']), [])
+    assert.deepEqual(linesShown(['UNDER_CONSTRUCTION']), ['blue', 'pink'])
+    assert.deepEqual(linesShown(['APPROVED']), ['orange', 'silver'])
+    assert.deepEqual(linesShown(['PLANNED']), ['red'])
+
+    // Selecting Pink includes its unopened part only while that status is shown.
+    const pinkParts = (filters: Parameters<typeof buildMetroFutureStationsGeoJson>[1]) =>
+      buildMetroSelectedLineGeoJson(displayLines, realShapes, 'pink', filters).features.map(
+        (f) => f.properties?.renderStyle,
+      )
+    assert.deepEqual(pinkParts(['OPERATIONAL']), ['operational', 'operational'])
+    assert.deepEqual(pinkParts(['OPERATIONAL', 'UNDER_CONSTRUCTION']), [
+      'operational',
+      'operational',
+      'under_construction',
+    ])
+    const openOnly = getMetroLinesBounds(displayLines, realShapes, 'pink')!
+    const withFuture = getMetroLinesBounds(displayLines, realShapes, 'pink', ['UNDER_CONSTRUCTION'])!
+    assert.ok(withFuture[3] > openOnly[3] + 0.05, 'bounds reach Nagawara')
   })
 
   it('prevents duplicate Metro layers/sources and cleans them up completely on switch to BMTC', () => {

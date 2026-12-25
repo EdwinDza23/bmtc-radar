@@ -94,17 +94,17 @@ try {
     // 2. Selected train details card opens with Scheduled / Estimated attribution (never Live GPS)
     const trainCard = page.locator('.metro-fleet-card')
     await trainCard.waitFor({ state: 'visible' })
-    await trainCard.getByText('Scheduled / Estimated').waitFor({ state: 'visible' })
+    await trainCard.getByText('Simulated (scheduled)').waitFor({ state: 'visible' })
     await trainCard.getByText('Timetable simulation · not live GPS').waitFor({ state: 'visible' })
     assert.equal(await trainCard.getByText(/^Live GPS$/i).count(), 0)
 
     const initialCounter = await trainCard.locator('.metro-fleet-switch-count').textContent()
-    assert.ok(initialCounter && initialCounter.startsWith('1/'))
+    assert.ok(initialCounter && initialCounter.replace(/\s/g, '').startsWith('1/'))
 
     // 3. Switch between trains in 2D and verify card updates
     await trainCard.getByRole('button', { name: 'Next active train' }).click()
     const secondCounter = await trainCard.locator('.metro-fleet-switch-count').textContent()
-    assert.ok(secondCounter && secondCounter.startsWith('2/'))
+    assert.ok(secondCounter && secondCounter.replace(/\s/g, '').startsWith('2/'))
     await trainCard.getByRole('button', { name: 'Previous active train' }).click()
     assert.equal(await trainCard.locator('.metro-fleet-switch-count').textContent(), initialCounter)
 
@@ -119,7 +119,8 @@ try {
     await page.mouse.up()
 
     // Reset camera to train
-    await trainCard.getByRole('button', { name: 'Reset camera to train' }).click()
+    await trainCard.getByRole('button', { name: 'More train actions' }).click()
+    await trainCard.getByRole('menuitem', { name: 'Reset camera to train' }).click()
 
     // 5. Launch 3D Metro Experience for the fleet train
     await trainCard.getByRole('button', { name: 'Ride in 3D' }).click()

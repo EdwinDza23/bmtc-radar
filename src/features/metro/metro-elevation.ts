@@ -187,7 +187,8 @@ function buildCoreSampler(params: {
   const hasUnderground = knots.some((k) => k.structure === 'underground' || k.metroZ < -1.0)
 
   const sampleAt = (distMeters: number): ElevationSample => {
-    const d = Math.max(-60, Math.min(totalLengthMeters + 40, distMeters))
+    // Half a six-car train reaches past each end of a leg
+    const d = Math.max(-80, Math.min(totalLengthMeters + 80, distMeters))
     if (d <= knots[0]!.distMeters) {
       const k = knots[0]!
       return {

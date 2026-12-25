@@ -18,7 +18,8 @@ const VISIBLE_ELIGIBLE_STATUSES = new Set<MetroLineStatus>([
   'OPERATIONAL',
   'PARTIALLY_OPERATIONAL',
   'UNDER_CONSTRUCTION',
-  'APPROVED_PLANNED',
+  'APPROVED',
+  'PLANNED',
   'PROPOSED',
   'TEMPORARILY_SUSPENDED',
 ])
@@ -27,8 +28,9 @@ const STATUS_MESSAGES: Record<MetroLineStatus, string> = {
   OPERATIONAL: 'This line is available for journey planning.',
   PARTIALLY_OPERATIONAL: 'Only the operational section is available for journeys.',
   UNDER_CONSTRUCTION: 'This line is under construction and is not available for journeys yet.',
-  APPROVED_PLANNED: 'This line is planned and is not available for journeys yet.',
-  PROPOSED: 'This alignment is proposed and has not been confirmed for service.',
+  APPROVED: 'This line is approved but not built yet, so it is not available for journeys.',
+  PLANNED: 'This line is planned and still needs approval. It is not available for journeys.',
+  PROPOSED: 'This line is only being studied. It is not approved or available for journeys.',
   TEMPORARILY_SUSPENDED: 'Service on this section is temporarily unavailable.',
   INACTIVE: 'This line is currently inactive and unavailable for journeys.',
   DATA_UNAVAILABLE: 'Verified operational data is unavailable for this line.',
@@ -38,7 +40,8 @@ const STATUS_LABELS: Record<MetroLineStatus, string> = {
   OPERATIONAL: 'Operational',
   PARTIALLY_OPERATIONAL: 'Partially operational',
   UNDER_CONSTRUCTION: 'Under construction',
-  APPROVED_PLANNED: 'Approved / planned',
+  APPROVED: 'Approved',
+  PLANNED: 'Planned',
   PROPOSED: 'Proposed',
   TEMPORARILY_SUSPENDED: 'Temporarily suspended',
   INACTIVE: 'Inactive',
@@ -52,7 +55,8 @@ export const METRO_NETWORK_FILTERS: {
 }[] = [
   { id: 'OPERATIONAL', label: 'Operational', renderStyle: 'operational' },
   { id: 'UNDER_CONSTRUCTION', label: 'Under construction', renderStyle: 'under_construction' },
-  { id: 'APPROVED_PLANNED', label: 'Approved / planned', renderStyle: 'approved_planned' },
+  { id: 'APPROVED', label: 'Approved', renderStyle: 'approved' },
+  { id: 'PLANNED', label: 'Planned', renderStyle: 'planned' },
   { id: 'PROPOSED', label: 'Proposed', renderStyle: 'proposed' },
 ]
 
@@ -97,8 +101,10 @@ export function getLineRenderStyle(status: MetroLineStatus): MetroLineRenderStyl
       return 'operational'
     case 'UNDER_CONSTRUCTION':
       return 'under_construction'
-    case 'APPROVED_PLANNED':
-      return 'approved_planned'
+    case 'APPROVED':
+      return 'approved'
+    case 'PLANNED':
+      return 'planned'
     case 'PROPOSED':
       return 'proposed'
     case 'TEMPORARILY_SUSPENDED':
@@ -127,7 +133,10 @@ export function matchesMetroNetworkFilter(
   ) {
     return true
   }
-  if (activeFilters.includes('APPROVED_PLANNED') && status === 'APPROVED_PLANNED') {
+  if (activeFilters.includes('APPROVED') && status === 'APPROVED') {
+    return true
+  }
+  if (activeFilters.includes('PLANNED') && status === 'PLANNED') {
     return true
   }
   if (activeFilters.includes('PROPOSED') && status === 'PROPOSED') {
@@ -379,12 +388,15 @@ export function buildMetroDisplayLines(
       corridor: line.corridor,
       verifiedStationCount: line.verifiedStationCount ?? null,
       expectedOpening: line.expectedOpening ?? null,
+      lengthKm: line.lengthKm,
+      structure: line.structure,
       coordinates: line.coordinates ?? null,
+      plannedStations: line.stations,
       dataOrigin: 'planned',
       plannedSegments: plannedSegmentsByLine.get(line.id) ?? [],
       gtfsRouteIds: [],
       shapeIds: [],
-      stationIds: line.stations.map((station) => station.id),
+      stationIds: [],
       directions: [],
       isVisible: line.isVisible,
       // Enforce non-operational planned lines can never expose journey planning.
@@ -449,6 +461,7 @@ export function validateMetroPlannedSnapshot(data: unknown): MetroPlannedNetwork
     segments: Array.isArray(candidate.segments)
       ? candidate.segments.map((segment) => ({
           ...segment,
+          stations: Array.isArray(segment.stations) ? segment.stations : [],
           isJourneyEnabled: JOURNEY_ELIGIBLE_STATUSES.has(segment.status)
             ? segment.isJourneyEnabled
             : false,

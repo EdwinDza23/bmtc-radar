@@ -24,6 +24,7 @@ import {
   METRO_RAIL_HALF_GAUGE_METERS,
   METRO_TERMINAL_BUFFER_CLEARANCE_METERS,
   METRO_TERMINAL_CROSSOVER_LENGTH_METERS,
+  METRO_TERMINAL_CROSSOVER_START_METERS,
   METRO_TERMINAL_TAIL_LENGTH_METERS,
   METRO_THIRD_RAIL_OFFSET_METERS,
   METRO_TRACK_HALF_SPACING_METERS,
@@ -46,6 +47,7 @@ import {
   createTunnelMaterials,
   createTunnelSharedGeometries,
 } from './metro-tunnel3d.ts'
+import { getMetroConsistSpec } from './metro-line-profiles.ts'
 import { createMetroTrafficSystem } from './metro-traffic3d.ts'
 import type { ChristmasRideScene } from '../christmas/christmas-ride-scene.ts'
 import type { TrackSnowTrainCarInput } from '../christmas/christmas-track-snow.ts'
@@ -790,10 +792,8 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       platformDist: number,
       outwardSign: 1 | -1,
     ) => {
-      const xoverLen = Math.min(
-        METRO_TERMINAL_CROSSOVER_LENGTH_METERS,
-        METRO_TERMINAL_TAIL_LENGTH_METERS - 12,
-      )
+      const xoverStart = METRO_TERMINAL_CROSSOVER_START_METERS
+      const xoverLen = METRO_TERMINAL_CROSSOVER_LENGTH_METERS
       const tailLen = METRO_TERMINAL_TAIL_LENGTH_METERS
       const steps = 16
 
@@ -803,7 +803,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         const xoverSamples: { frame: TrackFrameSample; z: number }[] = []
         for (let sIdx = 0; sIdx <= steps; sIdx++) {
           const u = sIdx / steps
-          const d = Math.max(0, Math.min(totalLen, platformDist + outwardSign * u * xoverLen))
+          const d = Math.max(0, Math.min(totalLen, platformDist + outwardSign * (xoverStart + u * xoverLen)))
           const blend = 0.5 * (1 - Math.cos(Math.PI * u))
           const lat = fromOff + (toOff - fromOff) * blend
           const base = sampler.sampleAt(d)
@@ -960,7 +960,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     const signalSites: { x: number; y: number; z: number; angle: number }[] = []
 
     for (const st of stationInfos) {
-      const halfLen = 28
+      const halfLen = METRO_TERMINAL_CROSSOVER_START_METERS
       const dStart = Math.max(2, st.centerDist - halfLen)
       const dEnd = Math.min(totalLen - 2, st.centerDist + halfLen)
       if (dEnd - dStart < 12) continue
@@ -1035,7 +1035,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         band(platOuter + 0.02, platOuter + 0.22, 4.12, 4.46, edgeMat)
         band(platInner + 1.32, platInner + 1.6, 4.11, 4.17, platformLampMat, samples.slice(1, -1))
 
-        for (const off of [-20, 0, 20]) {
+        for (const off of [-60, -40, -20, 0, 20, 40, 60]) {
           const s = sampler.sampleAt(Math.max(dStart + 2, Math.min(dEnd - 2, st.centerDist + off)))
           canopyPosts.push({
             x: s.x + s.nx * side * (platOuter - 1.25),
@@ -1046,7 +1046,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         }
 
         // English + Kannada station nameboards facing both track & platform concourse
-        for (const signOff of [-14, 14]) {
+        for (const signOff of [-45, -15, 15, 45]) {
           const s = sampler.sampleAt(
             Math.max(dStart + 4, Math.min(dEnd - 4, st.centerDist + signOff)),
           )
@@ -1118,7 +1118,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         )
         if (concourseGeo) stationGroup.add(new THREE.Mesh(trackGeo(concourseGeo), girderMat))
 
-        for (const off of [-20, 0, 20]) {
+        for (const off of [-60, -40, -20, 0, 20, 40, 60]) {
           const s = sampler.sampleAt(Math.max(dStart + 2, Math.min(dEnd - 2, st.centerDist + off)))
           if (stationIsDoubleDecker) {
             const outerLat = stElev.roadWidthMeters * 0.5 + 1.15
@@ -1429,7 +1429,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
   })
   worldGroup.add(urbanEnv.group)
 
-  // 3-car articulated Namma Metro consist pool (shared geometries & per-line stripe materials)
+  // Namma Metro consist pool (shared geometries & per-line stripe materials)
   const initialLineColor = resolveLineColor(tracks[0]?.lineId, linesById, tracks[0]?.color)
   const destLedTexture = trackTex(createDestinationLedTexture('NAMMA METRO'))
   const defaultDestLedTexture = trackTex(createDestinationLedTexture('NAMMA METRO'))
@@ -1997,6 +1997,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
           const useLowLod = !isPrimary && !train.isSelected && leadDistSq > trainLod1Sq
           consist.setLod(useLowLod ? 1 : 0)
           consist.setStripeMaterial(getLineStripeMaterial(lineId))
+          consist.setVariant(getMetroConsistSpec(lineId).variant)
           // Hide the stretched mint-green selection ring under the active train in 3D view.
           consist.setSelected(false)
           consist.setVisible(true)

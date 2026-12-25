@@ -23,6 +23,7 @@
     "data:pack": "node scripts/pack_bmtc_network.ts",
     "map:shaders": "node scripts/record_map_shaders.ts",
     "data:import:metro": "python scripts/import_metro_gtfs.py",
+    "data:import:planned": "node scripts/import_planned_corridors.ts",
     "fare:validate": "python scripts/fare-monitor/validate_fares.py",
     "fare:monitor": "python scripts/fare-monitor/run_pipeline.py",
     "preview": "vite preview",

@@ -68,7 +68,8 @@ describe('Metro network availability and status guardrails', () => {
   it('never enables journey planning for non-operational statuses even if flagged true', () => {
     const blockedStatuses: MetroLineStatus[] = [
       'UNDER_CONSTRUCTION',
-      'APPROVED_PLANNED',
+      'APPROVED',
+      'PLANNED',
       'PROPOSED',
       'TEMPORARILY_SUSPENDED',
       'INACTIVE',

@@ -9,6 +9,7 @@ import {
 import type { MetroLiveTrainRecord } from './metro-live.ts'
 import { buildTrackElevationSampler } from './metro-elevation.ts'
 import type { MetroInfrastructureSnapshot } from './metro-infrastructure.types.ts'
+import { getMetroCarOffsets } from './metro-line-profiles.ts'
 import {
   buildLineDoubleTrackPair,
   cleanMetroGeoCenterline,
@@ -33,6 +34,7 @@ import type {
 
 export type InterpolatedFleetTrain = {
   record: MetroLiveTrainRecord
+  /** Middle of the train; `cars` holds each car, leading car first. */
   lat: number
   lon: number
   bearing: number
@@ -143,7 +145,7 @@ function projectPointOntoTrack(
 }
 
 /**
- * Maintains smooth 60fps track-aligned interpolation and 3-car consist geometry
+ * Maintains smooth 60fps track-aligned interpolation and consist geometry
  * for all active Metro trains returned by a MetroTrainFeedProvider.
  */
 export function createMetroFleetMotionEngine(options?: {
@@ -233,48 +235,24 @@ export function createMetroFleetMotionEngine(options?: {
   }
 
   const buildCars = (
-    state: TrainMotionState,
-    lat: number,
-    lon: number,
-    bearing: number,
+    lineId: string,
+    track: DecodedShapeTrack | undefined,
+    pose: { lat: number; lon: number; bearing: number },
     distMeters: number | undefined,
-  ): { lat: number; lon: number; bearing: number; lineId: string }[] => {
-    const track = state.shapeId
-      ? (canonicalTracksByShapeId.get(state.shapeId) ?? shapeCache.get(state.shapeId))
-      : undefined
-    if (track && distMeters !== undefined) {
-      const cars: { lat: number; lon: number; bearing: number; lineId: string }[] = []
-      for (let i = 0; i < 3; i++) {
-        const sampled = sampleTrackPolyline(
+  ): InterpolatedFleetTrain['cars'] =>
+    getMetroCarOffsets(lineId).map((offset) => {
+      if (track && distMeters !== undefined) {
+        const { lat, lon, bearing } = sampleTrackPolyline(
           track.coords,
           track.cumDistMeters,
-          distMeters - i * 16.5,
+          distMeters + offset,
           { allowExtrapolation: true },
         )
-        cars.push({
-          lat: sampled.lat,
-          lon: sampled.lon,
-          bearing: sampled.bearing,
-          lineId: state.record.lineId,
-        })
+        return { lat, lon, bearing, lineId }
       }
-      return cars
-    }
-
-    const cars: { lat: number; lon: number; bearing: number; lineId: string }[] = []
-    const backBearing = (bearing + 180) % 360
-    for (let i = 0; i < 3; i++) {
-      const pos =
-        i === 0 ? { lat, lon } : advanceGeoPosition(lat, lon, backBearing, i * 16.5)
-      cars.push({
-        lat: pos.lat,
-        lon: pos.lon,
-        bearing,
-        lineId: state.record.lineId,
-      })
-    }
-    return cars
-  }
+      const { lat, lon } = advanceGeoPosition(pose.lat, pose.lon, pose.bearing, offset)
+      return { lat, lon, bearing: pose.bearing, lineId }
+    })
 
   const buildDeterministicSample = (nowMs: number): InterpolatedFleetTrain[] | undefined => {
     if (!deterministicEvaluator || !registeredShapes) return undefined
@@ -316,44 +294,21 @@ export function createMetroFleetMotionEngine(options?: {
             : undefined
       if (track && resolvedDist !== undefined) {
         const sampled = sampleTrackPolyline(track.coords, track.cumDistMeters, resolvedDist)
-        const cars: { lat: number; lon: number; bearing: number; lineId: string }[] = []
-        for (let i = 0; i < 3; i++) {
-          const carSample = sampleTrackPolyline(
-            track.coords,
-            track.cumDistMeters,
-            resolvedDist - i * 16.5,
-            { allowExtrapolation: true },
-          )
-          cars.push({
-            lat: carSample.lat,
-            lon: carSample.lon,
-            bearing: carSample.bearing,
-            lineId: record.lineId,
-          })
-        }
         out.push({
           record,
           lat: sampled.lat,
           lon: sampled.lon,
           bearing: sampled.bearing,
           distMeters: resolvedDist,
-          cars,
+          cars: buildCars(record.lineId, track, sampled, resolvedDist),
         })
       } else {
-        const backBearing = (record.bearing + 180) % 360
-        const cars = [0, 1, 2].map((i) => {
-          const pos =
-            i === 0
-              ? { lat: record.lat, lon: record.lon }
-              : advanceGeoPosition(record.lat, record.lon, backBearing, i * 16.5)
-          return { lat: pos.lat, lon: pos.lon, bearing: record.bearing, lineId: record.lineId }
-        })
         out.push({
           record,
           lat: record.lat,
           lon: record.lon,
           bearing: record.bearing,
-          cars,
+          cars: buildCars(record.lineId, undefined, record, undefined),
         })
       }
     }
@@ -510,7 +465,7 @@ export function createMetroFleetMotionEngine(options?: {
       }
 
       // Preserve exact canonical rail-locked carbody poses during crossover/cab-change pause
-      // so the 3-car consist never twists sideways off the steel rails.
+      // so the consist never twists sideways off the steel rails.
       const dLat = state.currentLat - state.targetLat
       const dLon = state.currentLon - state.targetLon
       const shiftActive =
@@ -558,7 +513,7 @@ export function createMetroFleetMotionEngine(options?: {
         lon: sampled.lon,
         bearing: sampled.bearing,
         distMeters: state.currentDistMeters,
-        cars: buildCars(state, sampled.lat, sampled.lon, sampled.bearing, state.currentDistMeters),
+        cars: buildCars(state.record.lineId, track, sampled, state.currentDistMeters),
       }
     }
 
@@ -576,12 +531,11 @@ export function createMetroFleetMotionEngine(options?: {
       state.currentBearing = state.targetBearing
     }
 
+    const pose = { lat: state.currentLat, lon: state.currentLon, bearing: state.currentBearing }
     return {
       record: state.record,
-      lat: state.currentLat,
-      lon: state.currentLon,
-      bearing: state.currentBearing,
-      cars: buildCars(state, state.currentLat, state.currentLon, state.currentBearing, undefined),
+      ...pose,
+      cars: buildCars(state.record.lineId, undefined, pose, undefined),
     }
   }
 
