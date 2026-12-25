@@ -24,7 +24,7 @@ import { createRideMetroLayer } from '../../src/features/metro/metro-ride3d.ts'
 import { calculateMetroRoutes } from '../../src/features/metro/metro-routing.ts'
 import { createMetroScheduleProvider } from '../../src/features/metro/metro-schedule-provider.ts'
 import { buildLineDoubleTrackPair } from '../../src/features/metro/metro-track-geometry.ts'
-import { createMetroTrafficSystem } from '../../src/features/metro/metro-traffic3d.ts'
+import { createDeckTraffic } from '../../src/features/metro/metro-traffic3d.ts'
 import {
   createMetroPositionEstimator,
   sampleTrackPolyline,
@@ -134,7 +134,7 @@ describe('Phase 4 Metro 3D Optimization & Final Verification', () => {
     tracker.disposeAll()
   })
 
-  it('culls distant traffic lanes and disposes traffic InstancedMesh buffers cleanly', () => {
+  it('leaves out distant deck traffic, and never lets vehicles of a lane drive through each other', () => {
     const networkTracks = buildMetroNetworkTrackGeometries(realNetwork, realShapes, realInfra)
     const yellowTrack = networkTracks.find((t) => t.lineId === 'yellow')!
     const anchorCoord = yellowTrack.coords[Math.floor(yellowTrack.coords.length / 2)]!
@@ -149,32 +149,28 @@ describe('Phase 4 Metro 3D Optimization & Final Verification', () => {
       ),
     )
 
-    const tracker = createThreeResourceTracker()
-    const traffic = createMetroTrafficSystem({ tracker, initialMode: 'day', compact: false })
+    const traffic = createDeckTraffic({ compact: false })
     traffic.addCorridor({ anchor, metres, sampler, elevSampler: yellowTrack.elevationSampler! })
-    traffic.finalize()
-
-    // Far origin (Bengaluru north airport ~35km away) should cull all Yellow Line vehicles
-    const farOrigin = MercatorCoordinate.fromLngLat([77.7066, 13.1986])
-    traffic.update(farOrigin, farOrigin.meterInMercatorCoordinateUnits(), 'day', 5)
-    const insts = traffic.group.children.filter(
-      (c): c is THREE.InstancedMesh => c instanceof THREE.InstancedMesh,
-    )
-    assert.equal(insts[0]!.count, 0, 'Expected zero visible Yellow Line vehicles 35km away')
-
-    let disposedInsts = 0
-    const origDispose = THREE.InstancedMesh.prototype.dispose
-    THREE.InstancedMesh.prototype.dispose = function () {
-      disposedInsts++
-      return origDispose.call(this)
+    const vehiclesFrom = (origin: MercatorCoordinate, timeSec: number) => {
+      const vehicles: { kind: string; x: number; y: number }[] = []
+      const frameMetres = origin.meterInMercatorCoordinateUnits()
+      traffic.draw((vehicle) => vehicles.push(vehicle), origin, frameMetres, timeSec)
+      return vehicles
     }
-    try {
-      traffic.dispose()
-      assert.equal(disposedInsts, 4, 'Expected all 4 traffic InstancedMesh buffers disposed')
-    } finally {
-      THREE.InstancedMesh.prototype.dispose = origDispose
+
+    // From the airport, ~35 km away, no Yellow Line vehicle is worth drawing
+    const airport = MercatorCoordinate.fromLngLat([77.7066, 13.1986])
+    assert.equal(vehiclesFrom(airport, 5).length, 0)
+
+    const jay = realNetwork.stations.find((s) => s.id === 'jayadeva_hospital')!
+    const near = MercatorCoordinate.fromLngLat([jay.lon, jay.lat])
+    for (const timeSec of [0, 60, 600]) {
+      const vehicles = vehiclesFrom(near, timeSec)
+      assert.ok(vehicles.length > 1)
+      vehicles.forEach((a, i) => {
+        for (const b of vehicles.slice(i + 1)) assert.ok(Math.hypot(a.x - b.x, a.y - b.y) > 1.2)
+      })
     }
-    tracker.disposeAll()
   })
 
   it('deduplicates boundary stations on sub-legs and disposes all InstancedMesh GPU buffers', () => {
@@ -277,8 +273,8 @@ describe('Phase 4 Metro 3D Optimization & Final Verification', () => {
     const yellowLine = realNetwork.lines.find((l) => l.id === 'yellow')!
     const pair = buildLineDoubleTrackPair(yellowLine, realShapes, { filletCurves: true })!
 
-    // Pick a point on the ascending Yellow Line ramp near Ragigudda (~1000m in GO direction)
-    const rampDistGo = 1000
+    // Pick a point on the ascending Yellow Line ramp south of RV Road (~200m in GO direction)
+    const rampDistGo = 200
     const goPose = sampleTrackPolyline(
       pair.goTrack.coords,
       yellowTrack.cumDistMeters.slice(0, pair.goTrack.coords.length),

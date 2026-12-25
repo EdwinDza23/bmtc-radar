@@ -3,13 +3,15 @@ import { MercatorCoordinate, type CustomLayerInterface, type Map as MapInstance 
 import {
   createMapLibreThreeRenderer,
   createMeshBatcher,
+  createSightlineClip,
   createThreeResourceTracker,
+  poseCameraFromViewProjection,
 } from '../../core/ride3d-utils.ts'
+import { createShaderGate } from '../../core/shader-gate.ts'
 import { dampScalar, type RideCamera, type RideLightingMode } from '../../core/tracking.ts'
 import {
   buildCurvedBandGeometry,
   buildTrackFrameSampler,
-  createMetroUrbanEnvironment,
   createStationSignTexture,
   buildLocalCumDist,
   smoothMetroTrackPoints,
@@ -41,6 +43,7 @@ import {
   createSharedPierGeometries,
   sampleInfrastructureFrames,
 } from './metro-infrastructure3d.ts'
+import { createLinesideCulling } from './metro-lineside3d.ts'
 import {
   buildCorridorTunnels,
   buildUndergroundStationBox,
@@ -48,7 +51,10 @@ import {
   createTunnelSharedGeometries,
 } from './metro-tunnel3d.ts'
 import { getMetroConsistSpec } from './metro-line-profiles.ts'
-import { createMetroTrafficSystem } from './metro-traffic3d.ts'
+import { RIDE_LIGHTS } from '../city/city-atmosphere3d.ts'
+import { createCityEnvironment } from '../city/city-environment3d.ts'
+import { createLiveBusScene, toLiveVehicle, type LiveBus } from '../bmtc/bus-fleet3d.ts'
+import { createDeckTraffic } from './metro-traffic3d.ts'
 import type { ChristmasRideScene } from '../christmas/christmas-ride-scene.ts'
 import type { TrackSnowTrainCarInput } from '../christmas/christmas-track-snow.ts'
 import {
@@ -63,6 +69,7 @@ import {
   createGroundBeamTexture,
   createHeadlightHaloTexture,
   createMetroConsistFactory,
+  TRAIN_SHADOW_CASTER,
   type BuiltMetroConsist,
 } from './metro-train-model.ts'
 import type { MetroLine, MetroStation } from './metro.types.ts'
@@ -96,7 +103,11 @@ export type MetroRideRenderState = {
   christmasMode?: boolean
   /** Metres the camera was raised to stay above sea level; the scene is raised to match. */
   sceneLiftMeters?: number
+  /** Real BMTC buses on the streets nearby. */
+  buses?: readonly LiveBus[]
 }
+
+const NO_BUSES: readonly LiveBus[] = []
 
 export type CreateRideMetroLayerOptions = {
   tracks: MetroLegTrackGeometry[]
@@ -106,6 +117,8 @@ export type CreateRideMetroLayerOptions = {
   map?: MapInstance
   isDark: boolean
   christmasMode?: boolean
+  /** XYZ template of the satellite imagery shown on the ground, so that roofs match it. */
+  imagery?: string
   getRideState: () => MetroRideRenderState | undefined
   onInitError?: (error: unknown) => void
 }
@@ -134,12 +147,6 @@ function resolveLineColor(
 const LIGHTING_PRESETS: Record<
   RideLightingMode,
   {
-    hemiSky: number
-    hemiGround: number
-    hemiIntensity: number
-    sunColor: number
-    sunIntensity: number
-    sunPos: [number, number, number]
     ballast: number
     sleeper: number
     rail: number
@@ -168,23 +175,17 @@ const LIGHTING_PRESETS: Record<
   }
 > = {
   day: {
-    hemiSky: 0xf1f7ff,
-    hemiGround: 0x576659,
-    hemiIntensity: 2.25,
-    sunColor: 0xfffaf2,
-    sunIntensity: 2.4,
-    sunPos: [-35, -40, 68],
-    ballast: 0x7c8589,
+    ballast: 0x8e897f,
     sleeper: 0x5d564d,
     rail: 0x55616e,
     thirdRail: 0x9aa4ae,
-    viaduct: 0xcfd5da,
-    girder: 0xb7bec4,
-    parapet: 0xe1e6ea,
-    platform: 0xe6e9ec,
+    viaduct: 0xc3beb2,
+    girder: 0xb3aea2,
+    parapet: 0xc9c4b8,
+    platform: 0xd6d2c8,
     tactile: 0xf4bd34,
-    canopy: 0xf2f5f7,
-    pillar: 0x9ba7b3,
+    canopy: 0xdcdcd8,
+    pillar: 0xa29e94,
     pole: 0x5b6773,
     windowColor: 0x152938,
     windowEmissive: 0x000000,
@@ -201,12 +202,6 @@ const LIGHTING_PRESETS: Record<
     shadowOpacity: 0.36,
   },
   sunset: {
-    hemiSky: 0xffe2c6,
-    hemiGround: 0x4c4054,
-    hemiIntensity: 1.95,
-    sunColor: 0xffc691,
-    sunIntensity: 2.25,
-    sunPos: [-65, -18, 26],
     ballast: 0x6a666b,
     sleeper: 0x4f4641,
     rail: 0x8e9aa6,
@@ -234,12 +229,6 @@ const LIGHTING_PRESETS: Record<
     shadowOpacity: 0.4,
   },
   night: {
-    hemiSky: 0x6e8cb8,
-    hemiGround: 0x1a2430,
-    hemiIntensity: 1.38,
-    sunColor: 0xa4c3ff,
-    sunIntensity: 1.2,
-    sunPos: [-25, -35, 55],
     ballast: 0x2b3640,
     sleeper: 0x1f272e,
     rail: 0xbccad8,
@@ -299,6 +288,7 @@ type LegSceneEntry = {
   stations: StationSceneEntry[]
   stationCenters: number[]
   detailChunks: THREE.InstancedMesh[]
+  lineside: ReturnType<typeof createLinesideCulling>
   frameSampler?: TrackFrameSampler
   elevSampler?: TrackElevationSampler
 }
@@ -311,6 +301,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     stationsById,
     map,
     isDark,
+    imagery,
     getRideState,
     onInitError,
   } = options
@@ -462,12 +453,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
   const roofSignGeo = trackGeo(new THREE.PlaneGeometry(5.6, 2.1))
   const roofSignCoreGeo = trackGeo(new THREE.BoxGeometry(0.05, 5.64, 2.14))
 
-  const trafficSystem = createMetroTrafficSystem({
-    tracker,
-    initialMode,
-    compact,
-  })
-  worldGroup.add(trafficSystem.group)
+  const deckTraffic = createDeckTraffic({ compact })
   const motionQuery =
     typeof window !== 'undefined'
       ? window.matchMedia?.('(prefers-reduced-motion: reduce)')
@@ -901,7 +887,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         compact,
       })
     }
-    trafficSystem.addCorridor({
+    deckTraffic.addCorridor({
       anchor: legAnchor,
       metres: legMetres,
       sampler,
@@ -940,7 +926,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         pillarSpacingMeters: rd.pillarSpacingMeters,
         compact,
       })
-      trafficSystem.addRoadDeck({
+      deckTraffic.addRoadDeck({
         anchor: legAnchor,
         metres: legMetres,
         sampler: rdSampler,
@@ -1412,22 +1398,43 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       stations: legStations,
       stationCenters: stationInfos.map((st) => st.centerDist),
       detailChunks: legDetailChunks,
+      lineside: createLinesideCulling(legGroup, new Set(legDetailChunks)),
       frameSampler: sampler,
       elevSampler: legElevSampler,
     })
   }
 
-  trafficSystem.finalize()
-
-  // Bengaluru Urban Environment (buildings with illuminated windows + ground roads + park trees)
-  const urbanEnv = createMetroUrbanEnvironment({
-    map,
-    tracks: allRenderTracks,
+  const sightline = createSightlineClip()
+  const shaders = createShaderGate()
+  const city = createCityEnvironment({
+    scene,
+    parent: worldGroup,
     tracker,
-    isDark,
     compact,
+    imagery,
+    sightline,
+    map,
+    onChange: () => map?.triggerRepaint(),
   })
-  worldGroup.add(urbanEnv.group)
+  const liveBuses = createLiveBusScene(city.group, tracker)
+  // The city draws the real streets that run below the viaducts
+  infraMats.roadGround.visible = false
+
+  // The Metro shades itself and the streets below it; phones keep the painted-on shadows
+  infraMats.underShadow.visible = compact
+  if (!compact) {
+    for (const leg of legEntries) {
+      const small = new Set<THREE.Object3D>(leg.detailChunks)
+      leg.group.traverse((object) => {
+        if (!(object instanceof THREE.Mesh)) return
+        object.receiveShadow = true
+        object.castShadow =
+          !small.has(object) &&
+          object.material instanceof THREE.MeshStandardMaterial &&
+          !object.material.transparent
+      })
+    }
+  }
 
   // Namma Metro consist pool (shared geometries & per-line stripe materials)
   const initialLineColor = resolveLineColor(tracks[0]?.lineId, linesById, tracks[0]?.color)
@@ -1615,37 +1622,29 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         destTexture: isPrimary ? destLedTexture : undefined,
       })
       created.setVisible(false)
-      for (const group of created.carGroups) trainRoot.add(group)
+      for (const group of created.carGroups) {
+        trainRoot.add(group)
+        group.traverse((object) => {
+          if (!(object instanceof THREE.Mesh)) return
+          if (object.name === TRAIN_SHADOW_CASTER) {
+            object.visible = !compact
+            return
+          }
+          object.receiveShadow = true
+          object.castShadow =
+            object.material instanceof THREE.MeshStandardMaterial && !object.material.transparent
+        })
+      }
       consistPool.push(created)
     }
     return consistPool[index]!
   }
   acquireConsist(0)
 
-  const hemiLight = new THREE.HemisphereLight(
-    preset0.hemiSky,
-    preset0.hemiGround,
-    preset0.hemiIntensity,
-  )
-  scene.add(hemiLight)
-  const sunLight = new THREE.DirectionalLight(preset0.sunColor, preset0.sunIntensity)
-  sunLight.position.set(...preset0.sunPos)
-  scene.add(sunLight)
-  // Soft cool fill opposite the sun so shaded concrete pier caps, bogies, and train flanks retain depth
-  const fillLight = new THREE.DirectionalLight(preset0.hemiSky, 0.55)
-  fillLight.position.set(42, 46, 30)
-  scene.add(fillLight)
+  const { atmosphere, lights } = city
 
   const applyLightingMode = (mode: RideLightingMode) => {
     const p = LIGHTING_PRESETS[mode]
-    hemiLight.color.setHex(p.hemiSky)
-    hemiLight.groundColor.setHex(p.hemiGround)
-    hemiLight.intensity = p.hemiIntensity
-    sunLight.color.setHex(p.sunColor)
-    sunLight.intensity = p.sunIntensity
-    sunLight.position.set(...p.sunPos)
-    fillLight.color.setHex(p.hemiSky)
-    fillLight.intensity = mode === 'night' ? 0.35 : mode === 'sunset' ? 0.5 : 0.62
     ballastMat.color.setHex(p.ballast)
     sleeperMat.color.setHex(p.sleeper)
     railMat.color.setHex(p.rail)
@@ -1689,6 +1688,8 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
   applyLightingMode(initialMode)
 
   const camera = new THREE.Camera()
+  const viewProjection = new THREE.Matrix4()
+  const eye = new THREE.Vector3()
   const translate = new THREE.Matrix4()
   const scale = new THREE.Matrix4()
   let renderer: THREE.WebGLRenderer | undefined
@@ -1707,8 +1708,9 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       (error: unknown) => console.warn('Christmas Mode could not be loaded in 3D:', error),
     )
   }
+  const sightTrain = { front: new THREE.Vector3(), rear: new THREE.Vector3(), spread: 24 }
   const snowCarsBuf: TrackSnowTrainCarInput[] = []
-  let lastLightingMode: RideLightingMode = initialMode
+  let lastLightingMode: RideLightingMode | undefined
   const resolveCarElevation = (
     carMerc: MercatorCoordinate,
     lineId: string,
@@ -1773,6 +1775,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
     onAdd(mapInstance, gl) {
       try {
         renderer = createMapLibreThreeRenderer(mapInstance, gl)
+        renderer.shadowMap.enabled = !compact
       } catch (error) {
         console.warn('The 3D Metro environment could not be initialized:', error)
         onInitError?.(error)
@@ -1836,6 +1839,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
             ? 10.18
             : (gradeByLineId.get(focusLineId ?? '') ?? 0.36)
       const renderNowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      const frameSec = lastRenderNowMs > 0 ? (renderNowMs - lastRenderNowMs) / 1000 : 0
       const renderDtSec =
         lastRenderNowMs > 0
           ? Math.min(0.05, Math.max(0.001, (renderNowMs - lastRenderNowMs) / 1000))
@@ -1860,6 +1864,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
 
         leg.group.position.set(offX, offY, 0)
         leg.group.scale.setScalar(legScale)
+        leg.lineside.update(-offX / legScale, -offY / legScale)
 
         for (const st of leg.stations) {
           const sx = offX + st.centerX * legScale
@@ -1891,29 +1896,52 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
           ? surfaceTarget
           : dampScalar(surfaceHeight, surfaceTarget, 6, renderDtSec)
       const surfaceVisible = surfaceHeight > 0.02
-      for (const group of [urbanEnv.group, trafficSystem.group]) {
-        group.visible = surfaceVisible
-        group.scale.z = Math.max(0.02, surfaceHeight)
-      }
-
-      if (surfaceVisible) {
-        urbanEnv.update(frameOrigin, frameMetres, anchorGeo.lon, anchorGeo.lat, lightingMode)
-        trafficSystem.update(
-          frameOrigin,
-          frameMetres,
-          lightingMode,
-          reducedMotion ? 0 : performance.now() / 1000,
-        )
-      }
+      const buses = surfaceVisible ? (state.buses ?? NO_BUSES) : NO_BUSES
+      const isFestive = (state.christmasMode ?? options.christmasMode) === true
+      liveBuses.update(
+        buses,
+        {
+          origin: frameOrigin,
+          metres: frameMetres,
+          dtSec: renderDtSec,
+          reducedMotion,
+          festive: isFestive,
+          lighting: lightingMode,
+          eye,
+        },
+        () => true,
+      )
+      city.update({
+        renderer,
+        frameOrigin,
+        frameMetres,
+        lighting: lightingMode,
+        dtSec: renderDtSec,
+        frameSec,
+        eye,
+        baseZ: smoothedBaseZ,
+        rise: surfaceHeight,
+        snowy: isFestive,
+        still: reducedMotion,
+        live: buses.map(toLiveVehicle),
+        draw(fleet) {
+          deckTraffic.draw(fleet.add, frameOrigin, frameMetres, reducedMotion ? 0 : renderNowMs / 1000)
+          liveBuses.addShadows(fleet)
+        },
+      })
+      infraMats.underShadow.visible = !city.hasShadows()
 
       // Tunnels are evenly lit whatever the time of day: fade daylight out, neutral ambient in.
       const tunnelLight = Math.max(0, Math.min(1, (-2 - smoothedBaseZ) / 4))
       if (tunnelLight !== lastTunnelLight || lightingChanged) {
         lastTunnelLight = tunnelLight
-        hemiLight.color.setHex(preset.hemiSky).lerp(TUNNEL_AMBIENT_SKY, tunnelLight)
-        hemiLight.groundColor.setHex(preset.hemiGround).lerp(TUNNEL_AMBIENT_GROUND, tunnelLight)
-        hemiLight.intensity = preset.hemiIntensity + (2.4 - preset.hemiIntensity) * tunnelLight
-        sunLight.intensity = preset.sunIntensity * (1 - 0.75 * tunnelLight)
+        const { hemi, sun } = lights
+        const daylight = RIDE_LIGHTS[lightingMode]
+        hemi.color.setHex(daylight.hemiSky).lerp(TUNNEL_AMBIENT_SKY, tunnelLight)
+        hemi.groundColor.setHex(daylight.hemiGround).lerp(TUNNEL_AMBIENT_GROUND, tunnelLight)
+        hemi.intensity = daylight.hemiIntensity + (2.4 - daylight.hemiIntensity) * tunnelLight
+        sun.intensity = daylight.sunIntensity * (1 - 0.75 * tunnelLight)
+        atmosphere.setDaylight(1 - 0.8 * tunnelLight)
       }
 
       if (!(state.christmasMode ?? options.christmasMode)) {
@@ -1928,7 +1956,7 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
           camera,
           worldGroup,
           legs: legEntries,
-          cityGroup: urbanEnv.group,
+          cityGroup: city.blocks,
           lighting: lightingMode,
           reducedMotion: motionQuery?.matches === true,
           compact,
@@ -2023,6 +2051,10 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
           }
 
           const trainScale = leadMerc.meterInMercatorCoordinateUnits() / frameMetres
+          if (isPrimary) {
+            sightTrain.front = consist.carGroups[0]!.position
+            sightTrain.rear = consist.carGroups[consist.carGroups.length - 1]!.position
+          }
           for (let i = 0; i < consist.carGroups.length; i++) {
             const carPose = train.cars[i] ?? train.cars[train.cars.length - 1]!
             const carMerc =
@@ -2067,10 +2099,17 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         frameOrigin.z + (state.sceneLiftMeters ?? 0) * frameMetres,
       )
       scale.makeScale(frameMetres, -frameMetres, frameMetres)
-      camera.projectionMatrix
+      viewProjection
         .fromArray(args.defaultProjectionData.mainMatrix)
         .multiply(translate)
         .multiply(scale)
+      poseCameraFromViewProjection(camera, viewProjection)
+      // Buildings and trees between the camera and the train open up so the train stays in view
+      sightline.aim(
+        eye.setFromMatrixPosition(camera.matrixWorld),
+        !insideCab && surfaceVisible,
+        sightTrain,
+      )
 
       christmas?.update({
         timeSec: renderNowMs / 1000,
@@ -2099,14 +2138,17 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
         surfaceVisible,
         trainsVisible: trainRoot.visible,
         consists: consistPool,
-        projection: camera.projectionMatrix,
+        projection: viewProjection,
         viewportWidth: renderer.domElement.width,
         viewportHeight: renderer.domElement.height,
       })
 
       renderer.resetState()
       renderer.clearDepth()
-      renderer.render(scene, camera)
+      // Drawing the shadow map restores the renderer's own viewport, so keep that at the map's size
+      const { width, height } = renderer.domElement
+      renderer.setViewport(0, 0, width, height)
+      shaders.render(renderer, scene, camera)
     },
     onRemove() {
       for (const c of consistPool) {
@@ -2118,8 +2160,8 @@ export function createRideMetroLayer(options: CreateRideMetroLayerOptions): Cust
       lineEdgeMaterialsByLine.clear()
       christmas?.dispose()
       christmas = undefined
-      trafficSystem.dispose()
-      urbanEnv.dispose()
+      liveBuses.dispose()
+      city.dispose()
       scene.traverse((obj) => {
         if (obj instanceof THREE.InstancedMesh) obj.dispose()
       })

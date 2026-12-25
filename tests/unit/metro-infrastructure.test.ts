@@ -175,6 +175,38 @@ describe('Phase 2 Bengaluru Multi-Level Metro Infrastructure', () => {
       pElev.metroZ - yElev.metroZ >= 7.0,
       `Expected Pink (${pElev.metroZ}m) cleanly above Yellow (${yElev.metroZ}m) at Jayadeva`,
     )
+
+    // Compare Yellow Line and Green Line elevations at the south RV Road crossing toward Silk Institute
+    const greenTrack = networkTracks.find((t) => t.lineId === 'green')!
+    const rv = realNetwork.stations.find((s) => s.id === 'rv_road')!
+    const crossingLon = rv.lon + 6.6 / (111_320 * Math.cos((rv.lat * Math.PI) / 180))
+    const crossingLat = rv.lat - 392.5 / 111_320
+    const yCross = sampleTrackElevationAtGeo(
+      yellowTrack.coords,
+      yellowTrack.cumDistMeters,
+      yellowTrack.elevationSampler,
+      crossingLon,
+      crossingLat,
+    )!
+    const gCross = sampleTrackElevationAtGeo(
+      greenTrack.coords,
+      greenTrack.cumDistMeters,
+      greenTrack.elevationSampler,
+      crossingLon,
+      crossingLat,
+    )!
+    assert.ok(
+      yCross.metroZ - gCross.metroZ >= 7.5,
+      `Expected Yellow (${yCross.metroZ}m) cleanly above Green (${gCross.metroZ}m) at RV Road south crossing`,
+    )
+    const yRv = sampleTrackElevationAtGeo(
+      yellowTrack.coords,
+      yellowTrack.cumDistMeters,
+      yellowTrack.elevationSampler,
+      rv.lon,
+      rv.lat,
+    )!
+    assert.ok(yRv.metroZ >= 9.5 && yRv.metroZ <= 11.5, `Expected Yellow RV Road platform level, got ${yRv.metroZ}m`)
   })
 
   it('generates valid multi-level 3D meshes, double-decker piers, and disposes cleanly', () => {

@@ -15,7 +15,7 @@ import type { MetroInfrastructureSnapshot } from '../../src/features/metro/metro
 import { validateMetroInfrastructureSnapshot } from '../../src/features/metro/metro-network.ts'
 import { createRideMetroLayer } from '../../src/features/metro/metro-ride3d.ts'
 import { calculateMetroRoutes } from '../../src/features/metro/metro-routing.ts'
-import { createMetroTrafficSystem } from '../../src/features/metro/metro-traffic3d.ts'
+import { createDeckTraffic } from '../../src/features/metro/metro-traffic3d.ts'
 import { createMetroPositionEstimator } from '../../src/features/metro/metro-tracking.ts'
 import {
   createDestinationLedTexture,
@@ -118,32 +118,25 @@ describe('Phase 3 Metro Integration & Immersive 3D Experience', () => {
       }),
     )
     const sampler = buildTrackFrameSampler(localPts)
-    const tracker = createThreeResourceTracker()
-    const traffic = createMetroTrafficSystem({
-      tracker,
-      initialMode: 'day',
-      compact: false,
-    })
-
+    const traffic = createDeckTraffic({ compact: false })
     traffic.addCorridor({
       anchor,
       metres,
       sampler,
       elevSampler: yellowTrack.elevationSampler!,
     })
-    traffic.finalize()
 
     const jay = realNetwork.stations.find((s) => s.id === 'jayadeva_hospital')!
     const jayOrigin = MercatorCoordinate.fromLngLat([jay.lon, jay.lat])
     const jayMetres = jayOrigin.meterInMercatorCoordinateUnits()
-    traffic.update(jayOrigin, jayMetres, 'night', 12.5)
-
-    const insts = traffic.group.children.filter(
-      (c): c is THREE.InstancedMesh => c instanceof THREE.InstancedMesh,
-    )
-    assert.equal(insts.length, 4)
-    assert.ok(insts[0]!.count > 0, `Expected visible ground + flyover traffic near Jayadeva, got ${insts[0]!.count}`)
-    tracker.disposeAll()
+    const vehicles: { x: number; y: number; z: number; dx: number; dy: number }[] = []
+    traffic.draw((vehicle) => vehicles.push(vehicle), jayOrigin, jayMetres, 12.5)
+    assert.ok(vehicles.length > 0, 'Expected flyover traffic near Jayadeva')
+    for (const { x, y, z, dx, dy } of vehicles) {
+      assert.ok(z > 2, `Deck traffic belongs on the deck, found a vehicle at ${z.toFixed(1)} m`)
+      assert.ok(Math.hypot(x, y) < 800)
+      assert.ok(Math.abs(Math.hypot(dx, dy) - 1) < 1e-3)
+    }
   })
 
   it('adjusts Front and Chase cameras across elevation ramps and clamps Orbit pitch', () => {

@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { createThreeResourceTracker, type ThreeResourceTracker } from '../../core/ride3d-utils.ts'
+import type { BlockTrees } from '../city/city-blocks3d.ts'
 import {
   CHRISTMAS_CITY_COMPACT_MAX_LIGHTS_PER_CELL,
   CHRISTMAS_CITY_COMPACT_RADIUS_METERS,
@@ -205,7 +206,7 @@ const treePoint = new THREE.Vector3()
 
 /** Wraps lights around some of the park trees the city builder already planted. */
 function lightParkTrees(
-  trees: THREE.InstancedMesh,
+  trees: BlockTrees,
   lights: FestiveLightBuilder,
   rng: FestiveRandom,
   maxTrees: number,
@@ -214,7 +215,7 @@ function lightParkTrees(
   for (let i = 0; i < trees.count && lit < maxTrees; i++) {
     if (rng() > 0.42) continue
     lit++
-    trees.getMatrixAt(i, treeMatrix)
+    treeMatrix.fromArray(trees.matrices, i * 16)
     const color = rng() < 0.5 ? FESTIVE_WARM_WHITE : undefined
     for (let k = 0; k < 20; k++) {
       const t = k / 19
@@ -448,7 +449,9 @@ export function createChristmasCityDecor(options: {
         const treeTracker = createThreeResourceTracker()
         const maxTrees = compact ? 3 : 8
         const lights = createFestiveLightBuilder(maxTrees * 20)
-        lightParkTrees(mesh, lights, createFestiveRandom(mesh.count * 977 + 5), maxTrees)
+        // The mesh itself only holds the trees at its own level of detail
+        const trees = mesh.userData.trees as BlockTrees
+        lightParkTrees(trees, lights, createFestiveRandom(trees.count * 977 + 5), maxTrees)
         const decor: TreeDecor = { trees: mesh, tracker: treeTracker }
         if (lights.count > 0) {
           decor.mesh = createFestiveLightMesh(

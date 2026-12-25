@@ -720,6 +720,9 @@ export type MetroConsistFactory = {
   }) => BuiltMetroConsist
 }
 
+/** Name of each car's plain box that only the shadow map sees. */
+export const TRAIN_SHADOW_CASTER = 'train-shadow-caster'
+
 /**
  * Builds shared Metro consist geometries once and spawns lightweight train instances
  * that reuse geometries and shared materials across multiple simultaneous trains.
@@ -747,6 +750,10 @@ export function createMetroConsistFactory(
   }
   const lodBodyGeo = tracker.trackGeo(new THREE.BoxGeometry(2.86, 20.1, 3.12))
   lodBodyGeo.translate(0, 0, 2.28)
+  // Drawn into the shadow map only: a car's shadow is that of a box
+  const casterMat = tracker.trackMat(
+    new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }),
+  )
   const lodStripeGeo = tracker.trackGeo(new THREE.BoxGeometry(2.92, 20.15, 0.42))
   lodStripeGeo.translate(0, 0, 1.46)
   const shadowGeo = tracker.trackGeo(new THREE.PlaneGeometry(4.1, 21.8))
@@ -801,6 +808,11 @@ export function createMetroConsistFactory(
       const bodyMesh = new THREE.Mesh(geometry, materialArray)
       group.add(bodyMesh)
       bodyMeshes.push(bodyMesh)
+
+      const caster = new THREE.Mesh(lodBodyGeo, casterMat)
+      caster.name = TRAIN_SHADOW_CASTER
+      caster.castShadow = true
+      bodyMesh.add(caster)
 
       // Distant LOD 1 shell (2 draw calls / 24 tris per car instead of 10 groups / ~3,200 tris)
       const lodGroup = new THREE.Group()

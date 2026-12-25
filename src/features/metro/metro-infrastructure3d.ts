@@ -2,8 +2,6 @@ import * as THREE from 'three'
 import type { ThreeResourceTracker } from '../../core/ride3d-utils.ts'
 import type { RideLightingMode } from '../../core/tracking.ts'
 import {
-  createAvenueTreeCanopyGeometry,
-  createTreeTrunkGeometry,
   type TrackFrameSample,
   type TrackFrameSampler,
 } from './metro-environment3d.ts'
@@ -24,8 +22,6 @@ export type InfrastructureMaterials = {
   pole: THREE.MeshStandardMaterial
   lampGlow: THREE.MeshStandardMaterial
   underShadow: THREE.MeshBasicMaterial
-  avenueCanopy: THREE.MeshStandardMaterial
-  avenueTrunk: THREE.MeshStandardMaterial
   gantrySign: THREE.MeshStandardMaterial
 }
 
@@ -77,7 +73,6 @@ export function createConcreteSurfaceTexture(): THREE.Texture {
 
 export function createRoadSurfaceTexture(options: {
   lanesPerSide: number
-  isDark: boolean
   hasCenterMedianMark: boolean
 }): THREE.Texture {
   if (typeof document === 'undefined') {
@@ -85,18 +80,28 @@ export function createRoadSurfaceTexture(options: {
     tex.needsUpdate = true
     return tex
   }
-  const { lanesPerSide, isDark, hasCenterMedianMark } = options
+  const { lanesPerSide, hasCenterMedianMark } = options
   const canvas = document.createElement('canvas')
   canvas.width = 256
   canvas.height = 256
   const ctx = canvas.getContext('2d')
   if (ctx) {
-    // Base asphalt with subtle aggregate grain
-    ctx.fillStyle = isDark ? '#1e2730' : '#3d454e'
+    // Sun-bleached asphalt with aggregate grain, dust and repair patches
+    let state = 5
+    const random = () => (state = (state * 16807) % 2147483647) / 2147483647
+    ctx.fillStyle = '#625f5b'
     ctx.fillRect(0, 0, 256, 256)
+    for (let i = 0; i < 5200; i++) {
+      ctx.fillStyle = random() < 0.5 ? 'rgba(20, 18, 16, 0.16)' : 'rgba(205, 196, 180, 0.13)'
+      ctx.fillRect(random() * 256, random() * 256, 1 + random() * 2, 1 + random() * 3)
+    }
+    for (let i = 0; i < 7; i++) {
+      ctx.fillStyle = `rgba(38, 37, 36, ${0.1 + random() * 0.22})`
+      ctx.fillRect(random() * 220, random() * 215, 8 + random() * 26, 10 + random() * 34)
+    }
 
-    // Subtle longitudinal wear bands
-    ctx.fillStyle = isDark ? 'rgba(12, 17, 23, 0.28)' : 'rgba(25, 30, 36, 0.16)'
+    // Darker wheel tracks
+    ctx.fillStyle = 'rgba(30, 28, 26, 0.16)'
     const half = 128
     const laneCount = Math.max(1, lanesPerSide)
     const laneW = (half - 14) / laneCount
@@ -108,19 +113,19 @@ export function createRoadSurfaceTexture(options: {
     }
 
     // Outer shoulder white solid lines
-    ctx.fillStyle = isDark ? '#9aa7b4' : '#e6ebf0'
+    ctx.fillStyle = 'rgba(214, 209, 198, 0.62)'
     ctx.fillRect(10, 0, 4, 256)
     ctx.fillRect(242, 0, 4, 256)
 
     // Center yellow edge lines flanking median
     if (hasCenterMedianMark) {
-      ctx.fillStyle = isDark ? '#b8942e' : '#eab938'
+      ctx.fillStyle = 'rgba(203, 164, 72, 0.6)'
       ctx.fillRect(118, 0, 3, 256)
       ctx.fillRect(135, 0, 3, 256)
     }
 
     // Dashed white lane dividers
-    ctx.fillStyle = isDark ? '#b2bec9' : '#f2f5f7'
+    ctx.fillStyle = 'rgba(214, 209, 198, 0.6)'
     for (let l = 1; l < laneCount; l++) {
       const lx = Math.round(half - 10 - l * laneW)
       const rx = Math.round(half + 10 + l * laneW)
@@ -148,7 +153,7 @@ export function createInfrastructureMaterials(
   const isDark = initialMode === 'night'
   // Share one 256×256 road texture between ground arterial and elevated flyover materials
   const roadTex = tracker.trackTex(
-    createRoadSurfaceTexture({ lanesPerSide: 2, isDark: false, hasCenterMedianMark: true }),
+    createRoadSurfaceTexture({ lanesPerSide: 2, hasCenterMedianMark: true }),
   )
   const concreteTex = tracker.trackTex(createConcreteSurfaceTexture())
 
@@ -159,6 +164,7 @@ export function createInfrastructureMaterials(
         color: isDark ? 0x62707d : 0xd5dbe0,
         roughness: 0.92,
         metalness: 0.04,
+        transparent: true,
         polygonOffset: true,
         polygonOffsetFactor: -1,
       }),
@@ -250,19 +256,6 @@ export function createInfrastructureMaterials(
         polygonOffsetFactor: -2,
       }),
     ),
-    avenueCanopy: tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: isDark ? 0x1e3829 : 0x467e48,
-        roughness: 0.88,
-        flatShading: true,
-      }),
-    ),
-    avenueTrunk: tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: isDark ? 0x2d2620 : 0x5c4a3a,
-        roughness: 0.92,
-      }),
-    ),
     gantrySign: tracker.trackMat(
       new THREE.MeshStandardMaterial({
         color: isDark ? 0x164a36 : 0x167a4c,
@@ -272,23 +265,30 @@ export function createInfrastructureMaterials(
     ),
   }
 
+  // The road fades out into the street that the satellite photo shows around it
+  materials.roadGround.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <map_fragment>',
+      `#include <map_fragment>
+      diffuseColor.a *= smoothstep(0.0, 0.2, 0.5 - abs(vMapUv.x - 0.5));`,
+    )
+  }
+
   const applyLighting = (mode: RideLightingMode) => {
     if (mode === 'day') {
-      materials.roadGround.color.setHex(0xd5dbe0)
-      materials.roadFlyover.color.setHex(0xe4e8ec)
-      materials.roadMedianCurb.color.setHex(0xbec5cc)
-      materials.barrier.color.setHex(0xdbe0e5)
+      materials.roadGround.color.setHex(0xf2f0ec)
+      materials.roadFlyover.color.setHex(0xe8e6e2)
+      materials.roadMedianCurb.color.setHex(0xaaa598)
+      materials.barrier.color.setHex(0xc4bfb3)
       materials.railBar.color.setHex(0x5c6873)
-      materials.concreteDeck.color.setHex(0xd2d7dc)
-      materials.concreteGirder.color.setHex(0xb8c0c7)
-      materials.concretePier.color.setHex(0xc7cdd3)
+      materials.concreteDeck.color.setHex(0xc3beb2)
+      materials.concreteGirder.color.setHex(0xb5b0a4)
+      materials.concretePier.color.setHex(0xbab5a9)
       materials.pierCapAccent.color.setHex(0xcf8458)
-      materials.parapet.color.setHex(0xe2e6ea)
+      materials.parapet.color.setHex(0xc9c4b8)
       materials.pole.color.setHex(0x626f7b)
       materials.lampGlow.emissiveIntensity = 0.08
       materials.underShadow.opacity = 0.22
-      materials.avenueCanopy.color.setHex(0x467e48)
-      materials.avenueTrunk.color.setHex(0x5c4a3a)
       materials.gantrySign.color.setHex(0x167a4c)
       materials.gantrySign.emissive.setHex(0x000000)
     } else if (mode === 'sunset') {
@@ -305,8 +305,6 @@ export function createInfrastructureMaterials(
       materials.pole.color.setHex(0x525762)
       materials.lampGlow.emissiveIntensity = 1.15
       materials.underShadow.opacity = 0.18
-      materials.avenueCanopy.color.setHex(0x375f39)
-      materials.avenueTrunk.color.setHex(0x493b30)
       materials.gantrySign.color.setHex(0x186c45)
       materials.gantrySign.emissive.setHex(0x072014)
     } else {
@@ -323,8 +321,6 @@ export function createInfrastructureMaterials(
       materials.pole.color.setHex(0x2a3540)
       materials.lampGlow.emissiveIntensity = 1.9
       materials.underShadow.opacity = 0.11
-      materials.avenueCanopy.color.setHex(0x1e3829)
-      materials.avenueTrunk.color.setHex(0x2d2620)
       materials.gantrySign.color.setHex(0x164a36)
       materials.gantrySign.emissive.setHex(0x0c3422)
     }
@@ -654,8 +650,6 @@ export type SharedPierGeometries = {
   flyoverPoleMast: THREE.BufferGeometry
   flyoverPoleArm: THREE.BufferGeometry
   flyoverPoleHead: THREE.BufferGeometry
-  avenueCanopy: THREE.BufferGeometry
-  avenueTrunk: THREE.BufferGeometry
   gantryPost: THREE.BufferGeometry
   gantryBeam: THREE.BufferGeometry
   gantryPanel: THREE.BufferGeometry
@@ -679,8 +673,6 @@ export function createSharedPierGeometries(tracker: ThreeResourceTracker): Share
     flyoverPoleMast,
     flyoverPoleArm: tracker.trackGeo(new THREE.BoxGeometry(1.15, 0.09, 0.09)),
     flyoverPoleHead: tracker.trackGeo(new THREE.BoxGeometry(0.42, 0.22, 0.09)),
-    avenueCanopy: tracker.trackGeo(createAvenueTreeCanopyGeometry()),
-    avenueTrunk: tracker.trackGeo(createTreeTrunkGeometry()),
     gantryPost,
     gantryBeam: tracker.trackGeo(new THREE.BoxGeometry(1.0, 0.26, 0.28)),
     gantryPanel: tracker.trackGeo(new THREE.BoxGeometry(4.2, 0.12, 1.15)),
@@ -764,16 +756,6 @@ export function buildCorridorInfrastructure(params: {
     )
     if (medianCurb) group.add(new THREE.Mesh(tracker.trackGeo(medianCurb), materials.roadMedianCurb))
 
-    for (const side of [-1, 1]) {
-      const outerCurb = buildVariableZWall(
-        span.map((s) => ({ frame: s.frame, zBase: 0.02 })),
-        side * (groundHalfW + 0.35),
-        0.35,
-        0.14,
-      )
-      if (outerCurb) group.add(new THREE.Mesh(tracker.trackGeo(outerCurb), materials.barrier))
-    }
-
     // Soft under-deck shadow band cast onto ground arterial road
     const groundShadowHalfW = hasFlyover ? Math.max(7.2, maxRoadW * 0.44) : 4.55
     const groundShadowRibbon = buildVariableZRibbon(
@@ -785,56 +767,6 @@ export function buildCorridorInfrastructure(params: {
     if (groundShadowRibbon) {
       group.add(new THREE.Mesh(tracker.trackGeo(groundShadowRibbon), materials.underShadow))
     }
-  }
-
-  // Corridor boulevard avenue trees along elevated ground arterials
-  const avenueTrees: { x: number; y: number; angle: number; scale: number }[] = []
-  const treeStep = compact ? 64 : 44
-  for (let d = 24; d < sampler.totalLength - 24; d += treeStep) {
-    if (nearAnyStation(d, 38)) continue
-    const e = elevSampler.sampleAt(d)
-    if (e.metroZ <= 2.2 || e.structure === 'underground') continue
-    const hasFly = e.roadFlyoverZ !== undefined && e.roadFlyoverZ > 2.0
-    const groundHalfW = hasFly
-      ? Math.max(13.2, e.roadWidthMeters * 0.78)
-      : Math.max(9.2, e.roadWidthMeters * 0.6)
-    const f = sampler.sampleAt(d)
-    for (const side of [-1, 1] as const) {
-      const lat = side * (groundHalfW + 2.35)
-      avenueTrees.push({
-        x: f.x + f.nx * lat,
-        y: f.y + f.ny * lat,
-        angle: ((d * 0.37 + side) % (Math.PI * 2)),
-        scale: 0.78 + ((Math.round(d + side * 7) % 5) * 0.08),
-      })
-    }
-  }
-  if (avenueTrees.length > 0) {
-    const dummy = new THREE.Object3D()
-    const trunkInst = new THREE.InstancedMesh(
-      pierGeos.avenueTrunk,
-      materials.avenueTrunk,
-      avenueTrees.length,
-    )
-    const canopyInst = new THREE.InstancedMesh(
-      pierGeos.avenueCanopy,
-      materials.avenueCanopy,
-      avenueTrees.length,
-    )
-    for (let i = 0; i < avenueTrees.length; i++) {
-      const t = avenueTrees[i]!
-      dummy.position.set(t.x, t.y, 0)
-      dummy.rotation.set(0, 0, t.angle)
-      dummy.scale.setScalar(t.scale)
-      dummy.updateMatrix()
-      trunkInst.setMatrixAt(i, dummy.matrix)
-      canopyInst.setMatrixAt(i, dummy.matrix)
-    }
-    trunkInst.instanceMatrix.needsUpdate = true
-    canopyInst.instanceMatrix.needsUpdate = true
-    trunkInst.computeBoundingSphere()
-    canopyInst.computeBoundingSphere()
-    group.add(trunkInst, canopyInst)
   }
 
   // 2. First elevated level: 4-lane road flyover + NJ crash barriers + winged box girder + lamps

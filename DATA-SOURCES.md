@@ -22,6 +22,30 @@ For data, this app uses the community-hosted GTFS-Realtime feed above and the st
 
 The visual basemap is provided by CARTO using OpenStreetMap data. The MapLibre attribution control stays visible on the map.
 
+## 3D city
+
+`public/data/city/` holds the buildings, trees and streets that both 3D rides share: everything within about 800 m of the open Metro lines, and the part of the city where most BMTC routes run (93% of the route distance, 64% of the stops). Outside it, the 3D bus ride uses the buildings and streets of the base map. It is built by `scripts/build_city_tiles.py`, and the derived files are available under the Open Database License (ODbL) 1.0.
+
+| What | Source | Licence |
+| --- | --- | --- |
+| Building outlines, and heights or floors where mapped | [Overture Maps buildings](https://docs.overturemaps.org/guides/buildings/), release 2026-12-16.0: © OpenStreetMap contributors, Microsoft, Google | ODbL |
+| Other building heights | [Open Buildings 2.5D Temporal](https://sites.research.google/gr/open-buildings/temporal/), 2023-06-30, by Google, using Copernicus Sentinel data | CC BY 4.0 or ODbL |
+| Streets: course, class, direction, bridges, and width where mapped | [Overture Maps transportation](https://docs.overturemaps.org/guides/transportation/), release 2026-12-16.0: © OpenStreetMap contributors | ODbL |
+| Tree positions and heights | [High Resolution Canopy Height Maps v2](https://registry.opendata.aws/dataforgood-fb-forests/) by Meta and the World Resources Institute | CC BY 4.0 |
+
+Heights are estimates with an error of a few metres. Tall towers that have no height in OpenStreetMap are often far too low: the World Trade Center is 25 m here instead of about 128 m, and UB Tower 60 m instead of about 123 m. Adding `height` or `building:levels` there and running the script again once Overture has picked it up corrects them. Buildings finished after mid-2023 can have a default height. The wall textures in `public/textures/facades.webp` are drawn by `scripts/build_facade_atlas.py`: they are typical for the kind of building, not photographs of it. The trains, stations, road surface, street lights and vehicles are modelled. Buildings are cut back where their outline reaches onto a street.
+
+### Satellite imagery
+
+The ground and the roofs show satellite photos, loaded while you ride and not stored in this repository. In development they come from [Esri World Imagery](https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9), which is under the Esri Master License Agreement. A public deployment needs its own licensed source, for example an [ArcGIS Location Platform](https://location.arcgis.com/pricing/) access token, set at build time:
+
+```sh
+VITE_SATELLITE_TILES="https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?token=YOUR_TOKEN"
+VITE_SATELLITE_ATTRIBUTION="Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community"
+```
+
+The token is visible to visitors, so restrict it to your own domain. Without these variables a production build shows the street map on the ground and plain concrete roofs.
+
 ## Christmas Mode music
 
 The three songs in `public/audio/christmas/` are 2020 recordings by Starlifter and Roots in Blue of the United States Air Force Band of Mid-America. As works of the US federal government they are in the public domain, and the carols themselves are traditional or out of copyright. They were volume-matched and re-encoded to 128 kbps MP3.
