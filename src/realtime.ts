@@ -1,3 +1,4 @@
+import { forEachInSlices } from './core/main-thread.ts'
 import type { Vehicle } from './types'
 
 const FEED_URL = 'https://maps.reclaim.city/bengaluru/rt/vehicle_positions.pb'
@@ -51,9 +52,11 @@ function fields(bytes: Uint8Array): Field[] {
   return result
 }
 
+const textDecoder = new TextDecoder()
+
 function stringField(field: Field | undefined): string {
   if (!(field?.value instanceof Uint8Array)) return ''
-  return new TextDecoder().decode(field.value)
+  return textDecoder.decode(field.value)
 }
 
 function fixed32(field: Field | undefined): number | undefined {
@@ -99,40 +102,42 @@ function parseVehicle(
   }
 }
 
-export function decodeVehiclePositions(bytes: Uint8Array): {
-  vehicles: Vehicle[]
-  timestamp: number
-} {
-  let timestamp = 0
-  const vehicles: Vehicle[] = []
-  for (const field of fields(bytes)) {
-    if (field.number === 1 && field.value instanceof Uint8Array) {
-      const headerTimestamp = fields(field.value).find(
-        (part) => part.number === 3 && part.wire === 0,
-      )
-      if (typeof headerTimestamp?.value === 'number') timestamp = headerTimestamp.value
-    }
-    if (field.number === 2 && field.value instanceof Uint8Array) {
-      const entityFields = fields(field.value)
-      const entityId = stringField(
-        entityFields.find((part) => part.number === 1 && part.wire === 2),
-      )
-      const position = entityFields.find((part) => part.number === 4 && part.wire === 2)
-      if (position?.value instanceof Uint8Array) {
-        const vehicle = parseVehicle(position.value, entityId, timestamp)
-        if (vehicle) vehicles.push(vehicle)
-      }
+type VehiclePositions = { vehicles: Vehicle[]; timestamp: number }
+
+function readFeedField(field: Field, feed: VehiclePositions): void {
+  if (!(field.value instanceof Uint8Array)) return
+  if (field.number === 1) {
+    const headerTimestamp = fields(field.value).find((part) => part.number === 3 && part.wire === 0)
+    if (typeof headerTimestamp?.value === 'number') feed.timestamp = headerTimestamp.value
+  }
+  if (field.number === 2) {
+    const entityFields = fields(field.value)
+    const entityId = stringField(entityFields.find((part) => part.number === 1 && part.wire === 2))
+    const position = entityFields.find((part) => part.number === 4 && part.wire === 2)
+    if (position?.value instanceof Uint8Array) {
+      const vehicle = parseVehicle(position.value, entityId, feed.timestamp)
+      if (vehicle) feed.vehicles.push(vehicle)
     }
   }
-  return { vehicles, timestamp }
 }
 
-export async function fetchVehicles(
-  signal?: AbortSignal,
-): Promise<{ vehicles: Vehicle[]; timestamp: number }> {
+export function decodeVehiclePositions(bytes: Uint8Array): VehiclePositions {
+  const feed: VehiclePositions = { vehicles: [], timestamp: 0 }
+  for (const field of fields(bytes)) readFeedField(field, feed)
+  return feed
+}
+
+/** The same, for a feed of thousands of buses, without holding up the page. */
+export async function decodeVehiclePositionsInSlices(bytes: Uint8Array): Promise<VehiclePositions> {
+  const feed: VehiclePositions = { vehicles: [], timestamp: 0 }
+  await forEachInSlices(fields(bytes), (field) => readFeedField(field, feed))
+  return feed
+}
+
+export async function fetchVehicles(signal?: AbortSignal): Promise<VehiclePositions> {
   const response = await fetch(FEED_URL, { cache: 'no-store', signal })
   if (!response.ok) throw new Error(`Live feed returned ${response.status}`)
-  const result = decodeVehiclePositions(new Uint8Array(await response.arrayBuffer()))
+  const result = await decodeVehiclePositionsInSlices(new Uint8Array(await response.arrayBuffer()))
   if (!result.timestamp) throw new Error('Live feed did not include a timestamp')
   return result
 }

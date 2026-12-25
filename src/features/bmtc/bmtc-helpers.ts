@@ -126,10 +126,33 @@ export type StopPlace = Stop & {
   near?: string
 }
 
+/** One place from the stops that belong to it, in feed order. */
+export function makeStopPlace(members: Stop[], near?: string): StopPlace {
+  const main = members.reduce((best, stop) =>
+    stop.routes.length > best.routes.length ? stop : best,
+  )
+  // Bays that no bus uses would pull the marker away from where people board.
+  const served = members.filter((stop) => stop.routes.length > 0)
+  const located = served.length ? served : members
+  const place: StopPlace = {
+    id: main.id,
+    name: placeDisplayName(main.name) || main.name,
+    lat: located.reduce((sum, stop) => sum + stop.lat, 0) / located.length,
+    lon: located.reduce((sum, stop) => sum + stop.lon, 0) / located.length,
+    routes:
+      members.length === 1 ? main.routes : [...new Set(members.flatMap((stop) => stop.routes))],
+    members,
+  }
+  if (near) place.near = near
+  return place
+}
+
 /**
  * GTFS lists one place as several stops: each side of the road, each bay, and station/platform
  * records that no route references. This joins them into a single place at their centre, while
  * unrelated stops that merely share a name stay apart.
+ *
+ * Too slow for page load: `scripts/pack_bmtc_network.ts` runs it once and the app reads the result.
  */
 export function buildStopPlaces(stops: Stop[]): {
   places: StopPlace[]
@@ -155,20 +178,7 @@ export function buildStopPlaces(stops: Stop[]): {
   const namesakes: StopPlace[] = []
   for (const groups of groupsByName.values()) {
     for (const members of groups) {
-      const main = members.reduce((best, stop) =>
-        stop.routes.length > best.routes.length ? stop : best,
-      )
-      // Bays that no bus uses would pull the marker away from where people board.
-      const served = members.filter((stop) => stop.routes.length > 0)
-      const located = served.length ? served : members
-      const place: StopPlace = {
-        id: main.id,
-        name: placeDisplayName(main.name) || main.name,
-        lat: located.reduce((sum, stop) => sum + stop.lat, 0) / located.length,
-        lon: located.reduce((sum, stop) => sum + stop.lon, 0) / located.length,
-        routes: [...new Set(members.flatMap((stop) => stop.routes))],
-        members,
-      }
+      const place = makeStopPlace(members)
       places.push(place)
       for (const stop of members) placeByStopId.set(stop.id, place)
       if (groups.length > 1) namesakes.push(place)

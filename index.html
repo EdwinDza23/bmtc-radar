@@ -6,6 +6,9 @@
     <meta name="theme-color" content="#f5f8f4" />
     <meta name="description" content="Explore BMTC buses, Namma Metro lines, fares, routes, and stops across Bengaluru." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- Without these the page is laid out in a fallback font first, then again for each web font -->
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="./node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2" />
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="./node_modules/@fontsource-variable/manrope/files/manrope-latin-wght-normal.woff2" />
     <title>BmtcRadar — Bengaluru bus & Metro map</title>
   </head>
   <body>

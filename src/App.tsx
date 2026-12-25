@@ -36,11 +36,10 @@ import {
   TrainFront,
   X,
 } from 'lucide-react'
-import { MapCanvas } from './MapCanvas'
 import { RidePanel, type RideCamera, type RideLightingMode, type WindowSide } from './RidePanel'
 import { closestPattern, nextStopAlongRoute } from './routeProgress'
 import { fetchVehicles } from './realtime'
-import type { Network, Pattern, Route, Stop, Vehicle } from './types'
+import type { Pattern, Route, Stop, Vehicle } from './types'
 import { serviceTypeFor, serviceTypes, type ServiceType } from './vehicleMarkers'
 import { ago, formatIstDate, formatIstTime, istDayStart } from './core/time'
 import {
@@ -50,7 +49,6 @@ import {
   type TransportMode,
 } from './core/transport-mode'
 import {
-  buildStopPlaces,
   commonBmtcRouteIds,
   distanceMeters,
   filterBmtcRoutes,
@@ -66,6 +64,12 @@ import {
   type StopPlace,
 } from './features/bmtc/bmtc-helpers'
 import type { BusPose } from './features/bmtc/bus-motion'
+import {
+  loadBusRoutes,
+  loadBusStops,
+  type BusRoutes,
+  type BusStops,
+} from './features/bmtc/bus-network'
 import { loadRouteShapes } from './features/bmtc/bus-roads'
 import {
   DEFAULT_METRO_FILTERS,
@@ -105,6 +109,7 @@ import {
   type MetroTrackingState,
 } from './features/metro/metro-tracking'
 import { isWebGLAvailable } from './core/tracking'
+import { warmMapShaders } from './map-shaders'
 import type {
   MetroNetworkFilterCategory,
   MetroNetworkSnapshot,
@@ -143,10 +148,39 @@ import {
 import { Slider } from './components/ui/slider'
 import { ToggleGroup, ToggleGroupItem } from './components/ui/toggle-group'
 
+// The map library is by far the largest script, so the panel does not wait for it
+const mapCanvasModule = Promise.all([import('./MapCanvas'), warmMapShaders()]).then(
+  ([module]) => module,
+  (error: unknown) => {
+    console.error('The map could not be loaded:', error)
+    return { default: MapUnavailable }
+  },
+)
+const MapCanvas = lazy(() => mapCanvasModule)
+
 // Loaded on first use, so Motion costs nothing while Christmas Mode stays off
 const ChristmasGreeting = lazy(() => import('./features/christmas/christmas-greeting'))
 
 type ThemeMode = 'light' | 'dark' | 'system'
+
+function MapUnavailable() {
+  return (
+    <div className="map-canvas">
+      <div className="ride-model-status" role="status">
+        The map could not load. Reload the page to try again.
+      </div>
+    </div>
+  )
+}
+
+const NO_ROUTES: Route[] = []
+const NO_STOPS: BusStops = {
+  stops: [],
+  stopMap: new Map(),
+  places: [],
+  placeByStopId: new Map(),
+}
+const LANDING_ROUTE_ROWS = 7
 
 function formatMetroServiceEndLabel(secondsOfDay: number): string {
   return secondsOfDay >= 86_400
@@ -199,6 +233,19 @@ function RouteRow({
       </span>
       <ArrowUpRight size={16} />
     </button>
+  )
+}
+
+/** Holds the place of a route row until the route list has loaded. */
+function RouteRowPlaceholder() {
+  return (
+    <div className="result-row route-result is-loading" aria-hidden="true">
+      <span className="route-badge" />
+      <span className="result-copy">
+        <strong>&nbsp;</strong>
+        <small>&nbsp;</small>
+      </span>
+    </div>
   )
 }
 
@@ -279,6 +326,7 @@ function StopPicker({
   placeholder,
   value,
   suggestions,
+  loading,
   open,
   onFocus,
   onBlurOutside,
@@ -290,6 +338,8 @@ function StopPicker({
   placeholder: string
   value: string
   suggestions: StopPlace[]
+  /** The stop list is still on its way. */
+  loading: boolean
   open: boolean
   onFocus: () => void
   onBlurOutside: () => void
@@ -386,7 +436,11 @@ function StopPicker({
               </span>
             </button>
           ))}
-          {!suggestions.length && <small className="journey-no-results">No matching stops</small>}
+          {!suggestions.length && (
+            <small className="journey-no-results">
+              {loading ? 'Loading stops…' : 'No matching stops'}
+            </small>
+          )}
         </span>
       )}
     </div>
@@ -459,7 +513,8 @@ function App() {
   const [metroFleetWebglNotice, setMetroFleetWebglNotice] = useState('')
   const [metroFleetStale, setMetroFleetStale] = useState(false)
 
-  const [network, setNetwork] = useState<Network>()
+  const [busRoutes, setBusRoutes] = useState<BusRoutes>()
+  const [busStops, setBusStops] = useState<BusStops>()
   const [networkError, setNetworkError] = useState('')
   const [patternShards, setPatternShards] = useState<Record<number, Pattern[]>>({})
   const [patternErrors, setPatternErrors] = useState<Record<number, string>>({})
@@ -470,7 +525,8 @@ function App() {
   const historyRef = useRef<VehicleSnapshot[]>([])
   const [feedTimestamp, setFeedTimestamp] = useState(0)
   const [feedError, setFeedError] = useState('')
-  const [refreshing, setRefreshing] = useState(false)
+  // The first refresh starts on mount; beginning with false would render the whole page twice
+  const [refreshing, setRefreshing] = useState(DEFAULT_TRANSPORT_MODE === 'bmtc')
   const requestRef = useRef<AbortController | undefined>(undefined)
   const [query, setQuery] = useState('')
   const [searchMode, setSearchMode] = useState<'routes' | 'stops'>('routes')
@@ -524,12 +580,12 @@ function App() {
 
   useEffect(() => {
     const controller = new AbortController()
-    fetch('/data/network.json', { signal: controller.signal })
-      .then((response) => {
-        if (!response.ok) throw new Error(`Network data returned ${response.status}`)
-        return response.json() as Promise<Network>
+    loadBusRoutes(controller.signal)
+      .then((routes) => {
+        setBusRoutes(routes)
+        return loadBusStops(routes, controller.signal)
       })
-      .then((data) => setNetwork(data))
+      .then(setBusStops)
       .catch((error: unknown) => {
         if (error instanceof DOMException && error.name === 'AbortError') return
         setNetworkError(error instanceof Error ? error.message : 'Could not load the BMTC network')
@@ -1081,19 +1137,10 @@ function App() {
     return () => window.clearInterval(timer)
   }, [mapTime === null, playbackRate, rideVehicleId])
 
-  const stopMap = useMemo(
-    () => new Map((network?.stops ?? []).map((stop) => [stop.id, stop])),
-    [network],
-  )
   // Everything people read or tap uses places; stopMap keeps exact positions for route geometry.
-  const { places: stopPlaces, placeByStopId } = useMemo(
-    () => buildStopPlaces(network?.stops ?? []),
-    [network],
-  )
-  const routeMap = useMemo(
-    () => new Map((network?.routes ?? []).map((route) => [route.id, route])),
-    [network],
-  )
+  const { stops, stopMap, places: stopPlaces, placeByStopId } = busStops ?? NO_STOPS
+  const routes = busRoutes?.routes ?? NO_ROUTES
+  const routeMap = useMemo(() => new Map(routes.map((route) => [route.id, route])), [routes])
   const selectedRoute = routeMap.get(selectedRouteId)
   const selectedStop = placeByStopId.get(selectedStopId)
   const resolvedTheme = themeMode === 'system' ? (systemDark ? 'dark' : 'light') : themeMode
@@ -1247,13 +1294,10 @@ function App() {
       [...liveBusCounts]
         .sort((a, b) => b[1] - a[1])
         .flatMap(([routeId]) => routeMap.get(routeId) ?? [])
-        .slice(0, 7),
+        .slice(0, LANDING_ROUTE_ROWS),
     [liveBusCounts, routeMap],
   )
-  const matchedRoutes = useMemo(
-    () => (network ? filterBmtcRoutes(network.routes, query) : []),
-    [network, query],
-  )
+  const matchedRoutes = useMemo(() => filterBmtcRoutes(routes, query), [query, routes])
   const matchedStops = useMemo(() => filterBmtcStops(stopPlaces, query), [query, stopPlaces])
 
   const originSuggestions = useMemo(() => {
@@ -1616,7 +1660,7 @@ function App() {
   }, [])
 
   const findJourneys = useCallback(async () => {
-    if (!network || !originStopId || !destinationStopId || originStopId === destinationStopId)
+    if (!busStops || !originStopId || !destinationStopId || originStopId === destinationStopId)
       return
     const origin = placeByStopId.get(originStopId)
     const destination = placeByStopId.get(destinationStopId)
@@ -1670,10 +1714,10 @@ function App() {
         trips = trips.length ? [...found.filter(isLive), ...trips] : found
       }
       if (needsMore()) {
-        const originWalks = walkableStops(originPlace, network.stops)
-        const destinationWalks = walkableStops(destinationPlace, network.stops)
-        const nearOrigin = network.stops.filter((stop) => originWalks.has(stop.id))
-        const nearDestination = network.stops.filter((stop) => destinationWalks.has(stop.id))
+        const originWalks = walkableStops(originPlace, stops)
+        const destinationWalks = walkableStops(destinationPlace, stops)
+        const nearOrigin = stops.filter((stop) => originWalks.has(stop.id))
+        const nearDestination = stops.filter((stop) => destinationWalks.has(stop.id))
         const directMeters = distanceMeters(
           origin.lat,
           origin.lon,
@@ -1724,14 +1768,15 @@ function App() {
       }
     }
   }, [
+    busStops,
     destinationStopId,
     liveBusCounts,
-    network,
     originStopId,
     patternShards,
     placeByStopId,
     routeMap,
     stopMap,
+    stops,
   ])
 
   const openStop = useCallback((stop: Stop) => {
@@ -1872,17 +1917,8 @@ function App() {
     )
   }
 
-  if (!network) {
-    return (
-      <main className="boot-loading">
-        <span className="brand-mark">
-          <Radio size={22} />
-        </span>
-        <strong>BmtcRadar</strong>
-        <span>Loading Bengaluru’s bus network…</span>
-      </main>
-    )
-  }
+  const routeCount = busRoutes?.counts.routes.toLocaleString() ?? '…'
+  const placeCount = busRoutes?.counts.places.toLocaleString() ?? '…'
 
   const isAnyRiding = Boolean(
     rideVehicleId || (transportMode === 'metro' && (metroRideActive || metroFleetRideActive)),
@@ -1975,82 +2011,84 @@ function App() {
     <main
       className={`app-shell${isAnyRiding ? ' is-riding' : ''}${christmasMode ? ' is-christmas' : ''}`}
     >
-      <MapCanvas
-        mode={transportMode}
-        routes={network.routes}
-        stops={stopPlaces}
-        vehicles={vehiclesForMap}
-        line={routeLine}
-        highlightRouteId={selectedRouteId}
-        focusedStop={selectedStop}
-        onStop={handleStopId}
-        onVehicle={handleVehicleId}
-        metro={
-          transportMode === 'metro' && metroNetwork
-            ? {
-                lines: displayMetroLines,
-                stations: metroNetwork.stations,
-                segments: metroNetwork.segments,
-                shapes: metroShapes,
-                activeFilters: metroFilters,
-                selectedLineId: selectedMetroLineId,
-                selectedStationId: selectedMetroStationId,
-                selectedJourney: metroSelectedJourney,
-                followActive: metroFollowActive,
-                ride:
-                  metroRideActive || metroFleetRideActive
-                    ? {
-                        camera: metroRideCamera,
-                        windowSide: rideWindowSide,
-                        lighting: effectiveRideLighting,
-                      }
-                    : undefined,
-                trackingSnapshot: metroTrackingSnapshot,
-                estimatorTracks: metroEstimator?.tracks,
-                networkTracks: metroNetworkTracks,
-                fleetRideActive: metroFleetRideActive,
-                fleetEvaluatedAtMs: metroFleetSnapshot?.evaluatedAtMs,
-                fleetStatus: metroFleetSnapshot?.status,
-                fleetEvaluator:
-                  metroFleetProviderRef.current?.id === 'metro-gtfs-schedule'
-                    ? metroFleetEvaluator
-                    : undefined,
-                cameraResetCount: metroCameraResetCount,
-                getLiveTracking: getMetroLiveTracking,
-                onTrackingTelemetry: handleMetroTelemetrySync,
-                onFleetTrainTelemetry: handleMetroFleetTelemetry,
-                onRideWebGLUnavailable: handleMetroWebGLFallback,
-                onSelectLine: openMetroLine,
-                onSelectStation: openMetroStation,
-                fleetTrains: metroFleetSnapshot?.trains,
-                selectedTrainId: selectedMetroTrainId,
-                followTrainId: followMetroTrainId,
-                onSelectTrain: handleSelectMetroTrain,
-              }
-            : undefined
-        }
-        locateRequest={locateRequest}
-        location={location}
-        onLocate={handleLocate}
-        onRequestLocate={locate}
-        sidebarCollapsed={sidebarCollapsed}
-        mapTheme={resolvedTheme}
-        followVehicleId={followVehicleId}
-        ride={
-          rideVehicleId
-            ? {
-                vehicleId: rideVehicleId,
-                camera: rideCamera,
-                windowSide: rideWindowSide,
-                lighting: effectiveRideLighting,
-              }
-            : undefined
-        }
-        mapTimestamp={mapTime}
-        onBusTelemetry={handleBusTelemetry}
-        busStops={stopMap}
-        christmasMode={christmasMode}
-      />
+      <Suspense fallback={<div className="map-canvas" />}>
+        <MapCanvas
+          mode={transportMode}
+          routes={routes}
+          stops={stopPlaces}
+          vehicles={vehiclesForMap}
+          line={routeLine}
+          highlightRouteId={selectedRouteId}
+          focusedStop={selectedStop}
+          onStop={handleStopId}
+          onVehicle={handleVehicleId}
+          metro={
+            transportMode === 'metro' && metroNetwork
+              ? {
+                  lines: displayMetroLines,
+                  stations: metroNetwork.stations,
+                  segments: metroNetwork.segments,
+                  shapes: metroShapes,
+                  activeFilters: metroFilters,
+                  selectedLineId: selectedMetroLineId,
+                  selectedStationId: selectedMetroStationId,
+                  selectedJourney: metroSelectedJourney,
+                  followActive: metroFollowActive,
+                  ride:
+                    metroRideActive || metroFleetRideActive
+                      ? {
+                          camera: metroRideCamera,
+                          windowSide: rideWindowSide,
+                          lighting: effectiveRideLighting,
+                        }
+                      : undefined,
+                  trackingSnapshot: metroTrackingSnapshot,
+                  estimatorTracks: metroEstimator?.tracks,
+                  networkTracks: metroNetworkTracks,
+                  fleetRideActive: metroFleetRideActive,
+                  fleetEvaluatedAtMs: metroFleetSnapshot?.evaluatedAtMs,
+                  fleetStatus: metroFleetSnapshot?.status,
+                  fleetEvaluator:
+                    metroFleetProviderRef.current?.id === 'metro-gtfs-schedule'
+                      ? metroFleetEvaluator
+                      : undefined,
+                  cameraResetCount: metroCameraResetCount,
+                  getLiveTracking: getMetroLiveTracking,
+                  onTrackingTelemetry: handleMetroTelemetrySync,
+                  onFleetTrainTelemetry: handleMetroFleetTelemetry,
+                  onRideWebGLUnavailable: handleMetroWebGLFallback,
+                  onSelectLine: openMetroLine,
+                  onSelectStation: openMetroStation,
+                  fleetTrains: metroFleetSnapshot?.trains,
+                  selectedTrainId: selectedMetroTrainId,
+                  followTrainId: followMetroTrainId,
+                  onSelectTrain: handleSelectMetroTrain,
+                }
+              : undefined
+          }
+          locateRequest={locateRequest}
+          location={location}
+          onLocate={handleLocate}
+          onRequestLocate={locate}
+          sidebarCollapsed={sidebarCollapsed}
+          mapTheme={resolvedTheme}
+          followVehicleId={followVehicleId}
+          ride={
+            rideVehicleId
+              ? {
+                  vehicleId: rideVehicleId,
+                  camera: rideCamera,
+                  windowSide: rideWindowSide,
+                  lighting: effectiveRideLighting,
+                }
+              : undefined
+          }
+          mapTimestamp={mapTime}
+          onBusTelemetry={handleBusTelemetry}
+          busStops={stopMap}
+          christmasMode={christmasMode}
+        />
+      </Suspense>
 
       <aside className={`explorer ${sidebarCollapsed ? 'is-collapsed' : ''}`}>
         <header className="brand-row">
@@ -2273,7 +2311,13 @@ function App() {
                     {((searchMode === 'routes' && matchedRoutes.length === 0) ||
                       (searchMode === 'stops' && matchedStops.length === 0)) && (
                       <p className="empty-results">
-                        No {searchMode === 'routes' ? 'bus number' : 'stops'} found for “{query}”.
+                        {searchMode === 'routes'
+                          ? busRoutes
+                            ? `No bus number found for “${query}”.`
+                            : 'Loading routes…'
+                          : busStops
+                            ? `No stops found for “${query}”.`
+                            : 'Loading stops…'}
                       </p>
                     )}
                   </div>
@@ -2636,6 +2680,7 @@ function App() {
                         placeholder="Search starting stop"
                         value={originQuery}
                         suggestions={originSuggestions}
+                        loading={!busStops}
                         open={activeJourneyField === 'origin'}
                         onFocus={() => setActiveJourneyField('origin')}
                         onBlurOutside={() =>
@@ -2680,6 +2725,7 @@ function App() {
                         placeholder="Search destination stop"
                         value={destinationQuery}
                         suggestions={destinationSuggestions}
+                        loading={!busStops}
                         open={activeJourneyField === 'destination'}
                         onFocus={() => setActiveJourneyField('destination')}
                         onBlurOutside={() =>
@@ -2776,7 +2822,7 @@ function App() {
                       <RouteIcon size={17} />
                       <span>
                         <strong>Explore routes</strong>
-                        <small>{network.counts.routes.toLocaleString()} route records</small>
+                        <small>{routeCount} route records</small>
                       </span>
                       <ArrowUpRight size={16} />
                     </button>
@@ -2791,7 +2837,7 @@ function App() {
                       <MapPin size={17} />
                       <span>
                         <strong>Find a stop</strong>
-                        <small>{stopPlaces.length.toLocaleString()} bus stops</small>
+                        <small>{placeCount} bus stops</small>
                       </span>
                       <ArrowUpRight size={16} />
                     </button>
@@ -2884,16 +2930,21 @@ function App() {
                     </small>
                   </div>
                   <div className="route-list">
-                    {(busiestLiveRoutes.length ? busiestLiveRoutes : matchedRoutes.slice(0, 7)).map(
-                      (route) => (
-                        <RouteRow
-                          key={route.id}
-                          route={route}
-                          liveCount={feedTimestamp ? (liveBusCounts.get(route.id) ?? 0) : undefined}
-                          onClick={() => openRoute(route)}
-                        />
-                      ),
-                    )}
+                    {!busRoutes &&
+                      Array.from({ length: LANDING_ROUTE_ROWS }, (_, row) => (
+                        <RouteRowPlaceholder key={row} />
+                      ))}
+                    {(busiestLiveRoutes.length
+                      ? busiestLiveRoutes
+                      : matchedRoutes.slice(0, LANDING_ROUTE_ROWS)
+                    ).map((route) => (
+                      <RouteRow
+                        key={route.id}
+                        route={route}
+                        liveCount={feedTimestamp ? (liveBusCounts.get(route.id) ?? 0) : undefined}
+                        onClick={() => openRoute(route)}
+                      />
+                    ))}
                   </div>
                   <div className="data-note">
                     <Radio size={15} />
@@ -2908,8 +2959,7 @@ function App() {
 
             <footer className="panel-footer">
               <span>
-                {network.counts.routes.toLocaleString()} routes ·{' '}
-                {stopPlaces.length.toLocaleString()} stops
+                {routeCount} routes · {placeCount} stops
               </span>
               <a
                 href="https://github.com/reclaimchennai/India_GTFS/tree/main/karnataka"

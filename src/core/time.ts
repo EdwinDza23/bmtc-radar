@@ -1,14 +1,11 @@
 import type { RideLightingMode } from './tracking.ts'
 
+/** India has no daylight saving time, so its offset never changes. */
+const IST_OFFSET_MS = 330 * 60_000
+const DAY_MS = 86_400_000
+
 export function istDayStart(timestamp: number): number {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(timestamp)
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]))
-  return Date.UTC(Number(values.year), Number(values.month) - 1, Number(values.day)) - 330 * 60_000
+  return Math.floor((timestamp + IST_OFFSET_MS) / DAY_MS) * DAY_MS - IST_OFFSET_MS
 }
 
 export function getIstHourFloat(timestamp: number): number {
@@ -43,22 +40,26 @@ export function getLightingModeLabel(mode: RideLightingMode): string {
   return 'Night'
 }
 
+// Creating a formatter takes milliseconds, using one takes microseconds
+const istTimeFormat = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+})
+const istDateFormat = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  weekday: 'short',
+  day: 'numeric',
+  month: 'short',
+})
+
 export function formatIstTime(timestamp: number): string {
-  return new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).format(timestamp)
+  return istTimeFormat.format(timestamp)
 }
 
 export function formatIstDate(timestamp: number): string {
-  return new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-  }).format(timestamp)
+  return istDateFormat.format(timestamp)
 }
 
 export function ago(seconds: number): string {

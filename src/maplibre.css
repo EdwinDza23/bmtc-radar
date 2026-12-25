@@ -1,0 +1,10 @@
+/*
+ * MapLibre's styles load together with the map, after the app's own. In a layer they still give way
+ * to the app's; without it, MapLibre's position for the map container would win and hide the map.
+ */
+@import 'maplibre-gl/dist/maplibre-gl.css' layer(maplibre);
+
+/* The one place where MapLibre has to win: the app sets border-box on everything. */
+.maplibregl-ctrl-attrib.maplibregl-compact {
+  box-sizing: content-box;
+}
