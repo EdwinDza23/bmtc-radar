@@ -577,12 +577,21 @@ export type MetroUrbanEnvironment = {
 
 export function createMetroUrbanEnvironment(params: {
   map: MapInstance | undefined
-  tracks: readonly MetroLegTrackGeometry[]
+  tracks: readonly (Pick<MetroLegTrackGeometry, 'coords' | 'stationCoords' | 'totalLengthMeters'> &
+    Partial<MetroLegTrackGeometry>)[]
   tracker: ThreeResourceTracker
   isDark: boolean
   compact: boolean
+  /** How close the city may come to the tracks; by default it leaves room for a metro viaduct. */
+  corridor?: {
+    clearMeters: number
+    treeClearMeters: number
+    heightLimit: (distanceMeters: number) => number
+  }
+  /** Called with every material of things that stand on the ground. */
+  prepareMaterial?: (material: THREE.Material) => void
 }): MetroUrbanEnvironment {
-  const { map, tracks, tracker, isDark, compact } = params
+  const { map, tracks, tracker, isDark, compact, corridor, prepareMaterial } = params
   const envGroup = new THREE.Group()
 
   // Pre-build fast spatial corridor clearance grid in city-origin Mercator meters
@@ -602,7 +611,8 @@ export function createMetroUrbanEnvironment(params: {
   const gridKey = (gx: number, gy: number) => gx * 65536 + gy
 
   for (const track of tracks) {
-    const minClear = track.elevationSampler?.hasDoubleDecker ? 21.5 : 19.0
+    const minClear =
+      corridor?.clearMeters ?? (track.elevationSampler?.hasDoubleDecker ? 21.5 : 19.0)
     const indexCorridorPoints = (pts: readonly LocalPoint[], padMeters: number) => {
       for (let i = 0; i < pts.length - 1; i++) {
         const a = pts[i]!
@@ -752,7 +762,7 @@ export function createMetroUrbanEnvironment(params: {
       gridKey(Math.floor(x / CORRIDOR_GRID_M), Math.floor(y / CORRIDOR_GRID_M)),
     )
     let bestSq = 60 * 60
-    let minClear = 17
+    let minClear = corridor?.clearMeters ?? 17
     if (segs) {
       for (const s of segs) {
         const t = Math.max(0, Math.min(1, ((x - s.ax) * s.dx + (y - s.ay) * s.dy) * s.invLenSq))
@@ -800,8 +810,7 @@ export function createMetroUrbanEnvironment(params: {
     new THREE.MeshStandardMaterial({
       color: isDark ? 0x172b24 : 0xcbe0c2,
       roughness: 0.95,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
+      depthWrite: false,
     }),
   )
   const envRoadMat = tracker.trackMat(
@@ -809,19 +818,17 @@ export function createMetroUrbanEnvironment(params: {
       color: isDark ? 0x263442 : 0x56606b,
       roughness: 0.9,
       metalness: 0.04,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
+      depthWrite: false,
     }),
   )
   const envRoadMarkMat = tracker.trackMat(
     new THREE.MeshBasicMaterial({
-      color: isDark ? 0x7b8a99 : 0xe4e8ec,
-      transparent: true,
-      opacity: isDark ? 0.42 : 0.65,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
+      color: isDark ? 0x4a5866 : 0xb2b8be,
+      depthWrite: false,
     }),
   )
+
+  for (const material of [facadeMat, treeCanopyMat, treeTrunkMat]) prepareMaterial?.(material)
 
   // Detect MapLibre vector tile sources holding 'buildings' and 'roads'/'transportation'
   let vectorSourceId: string | undefined
@@ -863,8 +870,10 @@ export function createMetroUrbanEnvironment(params: {
   let tilesDirty = true
   let lastLighting: RideLightingMode = isDark ? 'night' : 'day'
 
-  const onSourceData = () => {
-    tilesDirty = true
+  // Only a newly loaded basemap tile brings new buildings; train markers update their own source
+  // every frame and must not trigger a rescan.
+  const onSourceData = (e: { sourceId?: string; tile?: unknown }) => {
+    if (e.sourceId === vectorSourceId && e.tile) tilesDirty = true
   }
   if (map && typeof map.on === 'function') {
     map.on('sourcedata', onSourceData)
@@ -880,8 +889,23 @@ export function createMetroUrbanEnvironment(params: {
     commercialZones: GeoRing[]
   }[] = []
 
-  const harvestFeatures = () => {
+  const harvestFeatures = (leadLon: number, leadLat: number) => {
     if (!map || !vectorSourceId) return
+    // Tilted views load tiles far past the visible city. Cells out there would be evicted the
+    // moment they were built and then rebuilt forever, so they wait until the train comes closer.
+    const lead = toCityXY(leadLon, leadLat)
+    const reach = compact ? COMPACT_EVICT_RADIUS_M : EVICT_RADIUS_M
+    const inReachByCell = new Map<string, boolean>()
+    const isInReach = (gx: number, gy: number): boolean => {
+      const key = `${gx}:${gy}`
+      let inReach = inReachByCell.get(key)
+      if (inReach === undefined) {
+        const c = toCityXY((gx + 0.5) * CELL_DEG, (gy + 0.5) * CELL_DEG)
+        inReach = (c.x - lead.x) ** 2 + (c.y - lead.y) ** 2 < reach * reach
+        inReachByCell.set(key, inReach)
+      }
+      return inReach
+    }
     let rawBuildings: GeoJSON.Feature[] = []
     let rawLanduse: GeoJSON.Feature[] = []
     let rawRoads: GeoJSON.Feature[] = []
@@ -926,6 +950,7 @@ export function createMetroUrbanEnvironment(params: {
           const cy = ring.reduce((s, p) => s + p[1], 0) / ring.length
           const gx = Math.floor(cx / CELL_DEG)
           const gy = Math.floor(cy / CELL_DEG)
+          if (!isInReach(gx, gy)) continue
           const key = `${gx}:${gy}`
           let list = parkBuckets.get(key)
           if (!list) parkBuckets.set(key, (list = []))
@@ -966,12 +991,13 @@ export function createMetroUrbanEnvironment(params: {
         cx /= ring.length
         cy /= ring.length
 
+        const gx = Math.floor(cx / CELL_DEG)
+        const gy = Math.floor(cy / CELL_DEG)
+        if (!isInReach(gx, gy)) continue
         const dedupKey = `${Math.round(cx * 120_000)}:${Math.round(cy * 120_000)}`
         if (seenBuildings.has(dedupKey)) continue
         seenBuildings.add(dedupKey)
 
-        const gx = Math.floor(cx / CELL_DEG)
-        const gy = Math.floor(cy / CELL_DEG)
         const cellKey = `${gx}:${gy}`
 
         let bucket = buildingBuckets.get(cellKey)
@@ -1019,11 +1045,12 @@ export function createMetroUrbanEnvironment(params: {
       for (const line of lines) {
         if (line.length < 2) continue
         const mid = line[Math.floor(line.length / 2)]!
+        const gx = Math.floor(mid[0] / CELL_DEG)
+        const gy = Math.floor(mid[1] / CELL_DEG)
+        if (!isInReach(gx, gy)) continue
         const dedupKey = `${Math.round(mid[0] * 60_000)}:${Math.round(mid[1] * 60_000)}:${line.length}`
         if (seenRoads.has(dedupKey)) continue
         seenRoads.add(dedupKey)
-        const gx = Math.floor(mid[0] / CELL_DEG)
-        const gy = Math.floor(mid[1] / CELL_DEG)
         const key = `${gx}:${gy}`
         let list = roadBuckets.get(key)
         if (!list) roadBuckets.set(key, (list = []))
@@ -1229,7 +1256,10 @@ export function createMetroUrbanEnvironment(params: {
       // Keep structures near the corridor stepped down so Chase/Orbit cameras always see the train clearly
       let h = info.heightMeters
       if (minClearDist < 48 || nearStation) {
-        h = Math.min(h, Math.max(6.5, (minClearDist - 15.5) * 0.7))
+        h = Math.min(
+          h,
+          corridor?.heightLimit(minClearDist) ?? Math.max(6.5, (minClearDist - 15.5) * 0.7),
+        )
       }
       // Micro-offset per building avoids coplanar roof Z-fighting on adjacent OSM building parts
       const topZ = baseZ + h + (seedVal % 9) * 0.04
@@ -1353,7 +1383,7 @@ export function createMetroUrbanEnvironment(params: {
 
           const cityPt = toCityXY(jLon, jLat)
           const clear = clearanceToTrack(cityPt.x, cityPt.y)
-          if (clear.dist < 16) continue
+          if (clear.dist < (corridor?.treeClearMeters ?? 16)) continue
 
           const localPt = toCellLocal(jLon, jLat)
           treePlacements.push({
@@ -1431,6 +1461,13 @@ export function createMetroUrbanEnvironment(params: {
     }
 
     const cellGroup = new THREE.Group()
+    // Parks and roads are painted like the basemap: first and without depth, so they can never
+    // cover the metro cuttings and tunnels that pass below them.
+    const addGroundDecal = (geo: THREE.BufferGeometry, mat: THREE.Material, layer: number) => {
+      const decal = new THREE.Mesh(geo, mat)
+      decal.renderOrder = -20 + layer
+      cellGroup.add(decal)
+    }
 
     if (roadIdx.length > 0) {
       const roadGeo = new THREE.BufferGeometry()
@@ -1439,7 +1476,7 @@ export function createMetroUrbanEnvironment(params: {
       roadGeo.setIndex(roadIdx)
       roadGeo.computeBoundingSphere()
       cellGeometries.push(roadGeo)
-      cellGroup.add(new THREE.Mesh(roadGeo, envRoadMat))
+      addGroundDecal(roadGeo, envRoadMat, 1)
     }
     if (markIdx.length > 0) {
       const markGeo = new THREE.BufferGeometry()
@@ -1448,7 +1485,7 @@ export function createMetroUrbanEnvironment(params: {
       markGeo.setIndex(markIdx)
       markGeo.computeBoundingSphere()
       cellGeometries.push(markGeo)
-      cellGroup.add(new THREE.Mesh(markGeo, envRoadMarkMat))
+      addGroundDecal(markGeo, envRoadMarkMat, 2)
     }
 
     if (indices.length > 0) {
@@ -1470,7 +1507,7 @@ export function createMetroUrbanEnvironment(params: {
       parkGeo.setIndex(parkIdx)
       parkGeo.computeBoundingSphere()
       cellGeometries.push(parkGeo)
-      cellGroup.add(new THREE.Mesh(parkGeo, parkPadMat))
+      addGroundDecal(parkGeo, parkPadMat, 0)
     }
 
     if (treePlacements.length > 0) {
@@ -1521,8 +1558,7 @@ export function createMetroUrbanEnvironment(params: {
       treeTrunkMat.color.setHex(0x5c4a3a)
       parkPadMat.color.setHex(0xcbe0c2)
       envRoadMat.color.setHex(0x56606b)
-      envRoadMarkMat.color.setHex(0xe4e8ec)
-      envRoadMarkMat.opacity = 0.65
+      envRoadMarkMat.color.setHex(0xb2b8be)
     } else if (mode === 'sunset') {
       facadeUniforms.afterDark.value = 0.48
       facadeUniforms.ambientLift.value = 0.08
@@ -1530,8 +1566,7 @@ export function createMetroUrbanEnvironment(params: {
       treeTrunkMat.color.setHex(0x493b30)
       parkPadMat.color.setHex(0x8ea07f)
       envRoadMat.color.setHex(0x454d58)
-      envRoadMarkMat.color.setHex(0xd8cfc4)
-      envRoadMarkMat.opacity = 0.55
+      envRoadMarkMat.color.setHex(0x969495)
     } else {
       facadeUniforms.afterDark.value = 1.0
       facadeUniforms.ambientLift.value = 0.14
@@ -1539,8 +1574,7 @@ export function createMetroUrbanEnvironment(params: {
       treeTrunkMat.color.setHex(0x2d2620)
       parkPadMat.color.setHex(0x152721)
       envRoadMat.color.setHex(0x263442)
-      envRoadMarkMat.color.setHex(0x7b8a99)
-      envRoadMarkMat.opacity = 0.42
+      envRoadMarkMat.color.setHex(0x4a5866)
     }
   }
   applyLighting(lastLighting)
@@ -1556,12 +1590,12 @@ export function createMetroUrbanEnvironment(params: {
       // Re-harvest vector tiles incrementally when tiles load or train moves > ~140m
       const nowMs = performance.now()
       const movedDeg = Math.hypot(leadLon - lastHarvestLon, leadLat - lastHarvestLat)
-      if (movedDeg > 0.0013 || (tilesDirty && nowMs - lastHarvestMs > 180)) {
+      if (movedDeg > 0.0013 || (tilesDirty && nowMs - lastHarvestMs > 400)) {
         lastHarvestLon = leadLon
         lastHarvestLat = leadLat
         lastHarvestMs = nowMs
         tilesDirty = false
-        harvestFeatures()
+        harvestFeatures(leadLon, leadLat)
       }
 
       // Budgeted incremental cell construction (prioritizing cells nearest to the train)
@@ -1571,9 +1605,9 @@ export function createMetroUrbanEnvironment(params: {
           const db = ((b.gx + 0.5) * CELL_DEG - leadLon) ** 2 + ((b.gy + 0.5) * CELL_DEG - leadLat) ** 2
           return da - db
         })
-        let built = 0
-        const cellBudget = compact ? 3 : 6
-        while (pendingBuckets.length > 0 && built < cellBudget) {
+        // Budget time, not cells: a dense block costs many times more than a sparse one
+        const buildUntilMs = performance.now() + (compact ? 3 : 5)
+        do {
           const next = pendingBuckets.shift()!
           const existing = activeCells.get(next.key)
           const chunk = buildCell(next)
@@ -1591,8 +1625,7 @@ export function createMetroUrbanEnvironment(params: {
               activeCells.set(next.key, chunk)
             }
           }
-          built++
-        }
+        } while (pendingBuckets.length > 0 && performance.now() < buildUntilMs)
       }
 
       const leadCity = toCityXY(leadLon, leadLat)

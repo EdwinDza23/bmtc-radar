@@ -38,8 +38,6 @@ export type TunnelProfileSpec = {
   wallThicknessMeters: number
   /** Longitudinal spacing of emergency LED tunnel light fixtures (m). */
   lightSpacingMeters: number
-  /** Enable periodic center dividing piers between GO and RETURN tracks. */
-  hasCenterDivider: boolean
   /** Portal headwall parapet height above ground z = 0 (m). */
   portalHeadwallHeightMeters: number
 }

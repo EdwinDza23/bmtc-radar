@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react'
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -40,15 +50,23 @@ import {
   type TransportMode,
 } from './core/transport-mode'
 import {
+  buildStopPlaces,
+  commonBmtcRouteIds,
   distanceMeters,
   filterBmtcRoutes,
   filterBmtcStops,
   matchDirectBmtcJourneys,
+  matchNearbyBmtcJourneys,
+  matchOneChangeBmtcJourneys,
   routeDirection,
   vehiclesAtTime,
+  walkableStops,
   type JourneyOption,
   type VehicleSnapshot,
+  type StopPlace,
 } from './features/bmtc/bmtc-helpers'
+import type { BusPose } from './features/bmtc/bus-motion'
+import { loadRouteShapes } from './features/bmtc/bus-roads'
 import {
   DEFAULT_METRO_FILTERS,
   buildMetroDisplayLines,
@@ -107,6 +125,12 @@ import { loadMetroScheduleProvider } from './features/metro/metro-schedule-provi
 import { MetroFleetTrainCard } from './features/metro/components/metro-fleet-panel'
 import { MetroNetworkFilters } from './features/metro/components/metro-network-filters'
 import { MetroSidebar } from './features/metro/components/metro-sidebar'
+import {
+  resolveInitialChristmasMode,
+  saveChristmasMode,
+} from './features/christmas/christmas-config'
+import { ChristmasControls } from './features/christmas/christmas-controls'
+import { useChristmasSound } from './features/christmas/christmas-sound'
 import { decodePolyline } from './core/polyline'
 import { Button } from './components/ui/button'
 import {
@@ -118,6 +142,9 @@ import {
 } from './components/ui/dialog'
 import { Slider } from './components/ui/slider'
 import { ToggleGroup, ToggleGroupItem } from './components/ui/toggle-group'
+
+// Loaded on first use, so Motion costs nothing while Christmas Mode stays off
+const ChristmasGreeting = lazy(() => import('./features/christmas/christmas-greeting'))
 
 type ThemeMode = 'light' | 'dark' | 'system'
 
@@ -140,23 +167,47 @@ function RouteBadge({ route }: { route: Route }) {
   )
 }
 
-function RouteRow({ route, onClick }: { route: Route; onClick: () => void }) {
+const NO_JOURNEY_MESSAGE =
+  'No bus trip was found between these stops, even with a short walk and one change of bus.'
+
+function liveBusLabel(count: number): string {
+  return `${count} live ${count === 1 ? 'bus' : 'buses'}`
+}
+
+function RouteRow({
+  route,
+  liveCount,
+  onClick,
+}: {
+  route: Route
+  /** Left out until the live feed has connected. */
+  liveCount?: number
+  onClick: () => void
+}) {
   return (
     <button className="result-row route-result" onClick={onClick}>
       <RouteBadge route={route} />
       <span className="result-copy">
         <strong>{route.name || 'BMTC route'}</strong>
-        <small>
-          {route.patternCount} route pattern
-          {route.patternCount === 1 ? '' : 's'}
-        </small>
+        {liveCount ? (
+          <small className="live-count">
+            <span className="live-dot" /> {liveBusLabel(liveCount)}
+          </small>
+        ) : (
+          <small>{liveCount === 0 ? 'No live bus right now' : 'BMTC route'}</small>
+        )}
       </span>
       <ArrowUpRight size={16} />
     </button>
   )
 }
 
-function StopRow({ stop, onClick }: { stop: Stop; onClick: () => void }) {
+function stopPlaceDetail(place: StopPlace): string {
+  const routes = `${place.routes.length} ${place.routes.length === 1 ? 'route' : 'routes'}`
+  return place.near ? `${routes} · near ${place.near}` : routes
+}
+
+function StopRow({ stop, onClick }: { stop: StopPlace; onClick: () => void }) {
   return (
     <button className="result-row stop-result" onClick={onClick}>
       <span className="stop-row-icon">
@@ -164,12 +215,62 @@ function StopRow({ stop, onClick }: { stop: Stop; onClick: () => void }) {
       </span>
       <span className="result-copy">
         <strong>{stop.name}</strong>
-        <small>
-          {stop.routes.length} routes · stop {stop.id}
-        </small>
+        <small>{stopPlaceDetail(stop)}</small>
       </span>
       <ArrowUpRight size={16} />
     </button>
+  )
+}
+
+function formatWalk(meters: number): string {
+  return meters < 25 ? '' : ` (about ${Math.max(50, Math.round(meters / 50) * 50)} m away)`
+}
+
+function JourneyTrip({
+  legs,
+  stopMap,
+  liveBusCounts,
+  onOpenRoute,
+}: {
+  legs: JourneyOption[]
+  stopMap: Map<string, Stop>
+  liveBusCounts: Map<string, number>
+  onOpenRoute: (route: Route, patternId: string) => void
+}) {
+  const buses = legs.map(({ route, pattern, stopCount, walk }) => (
+    <button key={pattern.id} type="button" onClick={() => onOpenRoute(route, pattern.id)}>
+      <RouteBadge route={route} />
+      <span>
+        <strong>{route.name || `Route ${route.number}`}</strong>
+        <small>
+          {stopCount} {stopCount === 1 ? 'stop' : 'stops'} · {routeDirection(pattern, stopMap)}
+        </small>
+        {Boolean(liveBusCounts.get(route.id)) && (
+          <small className="live-count">
+            <span className="live-dot" /> {liveBusLabel(liveBusCounts.get(route.id)!)} on this route
+          </small>
+        )}
+        {walk && (
+          <small className="journey-walk">
+            Board at {stopMap.get(walk.boardStopId)?.name}
+            {formatWalk(walk.boardMeters)}. Get off at {stopMap.get(walk.alightStopId)?.name}
+            {formatWalk(walk.alightMeters)}.
+          </small>
+        )}
+      </span>
+      <ArrowUpRight size={15} />
+    </button>
+  ))
+  const changeStopId = legs[1]?.walk?.boardStopId
+  if (!changeStopId) return buses
+  const title = `Change at ${stopMap.get(changeStopId)?.name}`
+  return (
+    <div className="journey-trip" role="group" aria-label={title}>
+      <p>
+        {title} · {legs.reduce((total, leg) => total + leg.stopCount, 0)} stops in total
+      </p>
+      {buses}
+    </div>
   )
 }
 
@@ -188,12 +289,12 @@ function StopPicker({
   label: string
   placeholder: string
   value: string
-  suggestions: Stop[]
+  suggestions: StopPlace[]
   open: boolean
   onFocus: () => void
   onBlurOutside: () => void
   onChange: (value: string) => void
-  onSelect: (stop: Stop) => void
+  onSelect: (stop: StopPlace) => void
   onClear: () => void
 }) {
   const inputId = useId()
@@ -281,7 +382,7 @@ function StopPicker({
               <MapPin size={14} aria-hidden="true" />
               <span>
                 <strong>{stop.name}</strong>
-                <small>{stop.routes.length} routes</small>
+                <small>{stopPlaceDetail(stop)}</small>
               </span>
             </button>
           ))}
@@ -294,6 +395,12 @@ function StopPicker({
 
 function App() {
   const [transportMode, setTransportMode] = useState<TransportMode>(DEFAULT_TRANSPORT_MODE)
+  const [christmasMode, setChristmasMode] = useState<boolean>(() => resolveInitialChristmasMode())
+  const christmasSound = useChristmasSound(christmasMode)
+  // Keeps the greeting mounted after the mode turns off, so it can animate out
+  const christmasSeenRef = useRef(false)
+  christmasSeenRef.current ||= christmasMode
+  const themeControlsRef = useRef<HTMLDivElement>(null)
   const activeModeRef = useRef<TransportMode>(DEFAULT_TRANSPORT_MODE)
   const modeEpochRef = useRef(0)
   const bmtcAsyncAbortRef = useRef<AbortController | undefined>(undefined)
@@ -357,9 +464,8 @@ function App() {
   const [patternShards, setPatternShards] = useState<Record<number, Pattern[]>>({})
   const [patternErrors, setPatternErrors] = useState<Record<number, string>>({})
   const patternRequests = useRef(new Set<number>())
-  const [shapeMap, setShapeMap] = useState<Record<string, string>>({})
+  const [shapeMap, setShapeMap] = useState<Record<string, string>>()
   const [shapeError, setShapeError] = useState('')
-  const [loadingShapes, setLoadingShapes] = useState(false)
   const [vehicles, setVehicles] = useState<Vehicle[]>([])
   const historyRef = useRef<VehicleSnapshot[]>([])
   const [feedTimestamp, setFeedTimestamp] = useState(0)
@@ -374,6 +480,7 @@ function App() {
   const [selectedVehicleId, setSelectedVehicleId] = useState('')
   const [followVehicleId, setFollowVehicleId] = useState('')
   const [rideVehicleId, setRideVehicleId] = useState('')
+  const [rideBusPose, setRideBusPose] = useState<BusPose & { vehicleId: string }>()
   const [rideCamera, setRideCamera] = useState<RideCamera>('chase')
   const [rideWindowSide, setRideWindowSide] = useState<WindowSide>('right')
   const [rideLightingOverride, setRideLightingOverride] = useState<RideLightingMode | undefined>(
@@ -411,7 +518,7 @@ function App() {
   const [originStopId, setOriginStopId] = useState('')
   const [destinationStopId, setDestinationStopId] = useState('')
   const [activeJourneyField, setActiveJourneyField] = useState<'origin' | 'destination' | ''>('')
-  const [journeyResults, setJourneyResults] = useState<JourneyOption[]>([])
+  const [journeyResults, setJourneyResults] = useState<JourneyOption[][]>([])
   const [journeyLoading, setJourneyLoading] = useState(false)
   const [journeyError, setJourneyError] = useState('')
 
@@ -657,7 +764,13 @@ function App() {
   }, [metroFleetRetryCount, transportMode])
 
   const metroFleetEvaluator = useCallback(
-    (nowMs: number): { status: 'ok' | 'error'; trains: readonly MetroLiveTrainRecord[]; evaluatedAtMs: number } => {
+    (
+      nowMs: number,
+    ): {
+      status: 'ok' | 'error'
+      trains: readonly MetroLiveTrainRecord[]
+      evaluatedAtMs: number
+    } => {
       const provider = metroFleetProviderRef.current
       if (!provider) return { status: 'error', trains: [], evaluatedAtMs: nowMs }
       const result = provider.getTrainsAt(nowMs) as MetroTrainFeedResult
@@ -972,12 +1085,17 @@ function App() {
     () => new Map((network?.stops ?? []).map((stop) => [stop.id, stop])),
     [network],
   )
+  // Everything people read or tap uses places; stopMap keeps exact positions for route geometry.
+  const { places: stopPlaces, placeByStopId } = useMemo(
+    () => buildStopPlaces(network?.stops ?? []),
+    [network],
+  )
   const routeMap = useMemo(
     () => new Map((network?.routes ?? []).map((route) => [route.id, route])),
     [network],
   )
   const selectedRoute = routeMap.get(selectedRouteId)
-  const selectedStop = stopMap.get(selectedStopId)
+  const selectedStop = placeByStopId.get(selectedStopId)
   const resolvedTheme = themeMode === 'system' ? (systemDark ? 'dark' : 'light') : themeMode
   const mapVehicles = useMemo(() => {
     if (mapTime === null) return vehicles
@@ -1056,44 +1174,56 @@ function App() {
     setSelectedPatternId(match?.id ?? routePatterns[0]!.id)
   }, [routePatterns, selectedPatternId, selectedVehicle, stopMap])
 
+  // Derived, not state: a loading flag in the effect's own dependencies would re-run it and
+  // abort the download it had just started.
+  const loadingShapes = Boolean(selectedPattern?.shapeId) && !shapeMap && !shapeError
   useEffect(() => {
-    if (
-      !selectedPattern?.shapeId ||
-      shapeMap[selectedPattern.shapeId] ||
-      loadingShapes ||
-      shapeError
+    if (!loadingShapes) return
+    let active = true
+    loadRouteShapes().then(
+      (data) => active && setShapeMap(data),
+      (error: unknown) =>
+        active &&
+        setShapeError(error instanceof Error ? error.message : 'Route geometry is unavailable'),
     )
-      return
-    const controller = new AbortController()
-    setLoadingShapes(true)
-    setShapeError('')
-    fetch('/data/shapes.json', { signal: controller.signal })
-      .then((response) => {
-        if (!response.ok) throw new Error(`Route shapes returned ${response.status}`)
-        return response.json() as Promise<Record<string, string>>
-      })
-      .then((data) => setShapeMap(data))
-      .catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === 'AbortError') return
-        setShapeError(error instanceof Error ? error.message : 'Route geometry is unavailable')
-      })
-      .finally(() => setLoadingShapes(false))
-    return () => controller.abort()
-  }, [loadingShapes, selectedPattern, shapeError, shapeMap])
+    return () => {
+      active = false
+    }
+  }, [loadingShapes])
 
   const routeLine = useMemo(() => {
-    if (!selectedPattern) return undefined
-    const encoded = shapeMap[selectedPattern.shapeId]
+    // Wait for the road geometry instead of flashing straight lines between stops.
+    if (!selectedPattern || loadingShapes) return undefined
+    const encoded = shapeMap?.[selectedPattern.shapeId]
     if (encoded) return decodePolyline(encoded)
     return selectedPattern.stopIds
       .map((stopId) => stopMap.get(stopId))
       .filter((stop): stop is Stop => Boolean(stop))
       .map((stop) => [stop.lon, stop.lat] as [number, number])
-  }, [selectedPattern, shapeMap, stopMap])
+  }, [loadingShapes, selectedPattern, shapeMap, stopMap])
 
+  // The panel describes the bus where it is drawn, so the distance counts down as it drives
+  const drawnRideBus = rideBusPose?.vehicleId === rideVehicleId ? rideBusPose : undefined
   const nextRideStop = useMemo(
-    () => nextStopAlongRoute(selectedPattern, routeLine, stopMap, rideVehicle ?? selectedVehicle),
-    [rideVehicle, routeLine, selectedPattern, selectedVehicle, stopMap],
+    () =>
+      nextStopAlongRoute(
+        selectedPattern,
+        routeLine,
+        stopMap,
+        rideVehicle && drawnRideBus
+          ? { ...rideVehicle, lat: drawnRideBus.lat, lon: drawnRideBus.lon }
+          : (rideVehicle ?? selectedVehicle),
+      ),
+    [drawnRideBus, rideVehicle, routeLine, selectedPattern, selectedVehicle, stopMap],
+  )
+  const handleBusTelemetry = useCallback(
+    (vehicleId: string, pose: BusPose, patternId?: string) => {
+      if (vehicleId !== rideVehicleId) return
+      setRideBusPose({ vehicleId, ...pose })
+      // The bus may start its return trip during the ride
+      if (patternId) setSelectedPatternId(patternId)
+    },
+    [rideVehicleId],
   )
   const historyRange = useMemo(() => {
     const first = historyRef.current[0]?.timestamp
@@ -1107,23 +1237,33 @@ function App() {
     if (latest !== undefined && mapTime >= latest) setPlaybackRate(0)
   }, [historyRange.end, mapTime, playbackRate, rideVehicleId])
 
+  const liveBusCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const { routeId } of vehicles) counts.set(routeId, (counts.get(routeId) ?? 0) + 1)
+    return counts
+  }, [vehicles])
+  const busiestLiveRoutes = useMemo(
+    () =>
+      [...liveBusCounts]
+        .sort((a, b) => b[1] - a[1])
+        .flatMap(([routeId]) => routeMap.get(routeId) ?? [])
+        .slice(0, 7),
+    [liveBusCounts, routeMap],
+  )
   const matchedRoutes = useMemo(
     () => (network ? filterBmtcRoutes(network.routes, query) : []),
     [network, query],
   )
-  const matchedStops = useMemo(
-    () => (network ? filterBmtcStops(network.stops, query) : []),
-    [network, query],
-  )
+  const matchedStops = useMemo(() => filterBmtcStops(stopPlaces, query), [query, stopPlaces])
 
   const originSuggestions = useMemo(() => {
-    if (!network || !originQuery.trim() || originStopId) return []
-    return filterBmtcStops(network.stops, originQuery, 6)
-  }, [network, originQuery, originStopId])
+    if (!originQuery.trim() || originStopId) return []
+    return filterBmtcStops(stopPlaces, originQuery, 10)
+  }, [originQuery, originStopId, stopPlaces])
   const destinationSuggestions = useMemo(() => {
-    if (!network || !destinationQuery.trim() || destinationStopId) return []
-    return filterBmtcStops(network.stops, destinationQuery, 6)
-  }, [destinationQuery, destinationStopId, network])
+    if (!destinationQuery.trim() || destinationStopId) return []
+    return filterBmtcStops(stopPlaces, destinationQuery, 10)
+  }, [destinationQuery, destinationStopId, stopPlaces])
 
   const clearSelection = useCallback(() => {
     setSelectedRouteId('')
@@ -1340,15 +1480,18 @@ function App() {
     transportMode,
   ])
 
-  const getMetroLiveTracking = useCallback(() => {
-    const tl = metroTimelineRef.current
-    if (!metroEstimator || !tl) return undefined
-    const sec = getMetroTimelineSeconds(tl)
-    return {
-      state: metroEstimator.estimateAt(sec),
-      cars: metroEstimator.getConsistCarsAt(sec),
-    }
-  }, [metroEstimator])
+  const getMetroLiveTracking = useCallback(
+    (nowMs?: number) => {
+      const tl = metroTimelineRef.current
+      if (!metroEstimator || !tl) return undefined
+      const sec = getMetroTimelineSeconds(tl, nowMs)
+      return {
+        state: metroEstimator.estimateAt(sec),
+        cars: metroEstimator.getConsistCarsAt(sec),
+      }
+    },
+    [metroEstimator],
+  )
 
   const toggleMetroFollow = useCallback(() => {
     if (!metroEstimator || !metroSelectedJourney) return
@@ -1475,9 +1618,11 @@ function App() {
   const findJourneys = useCallback(async () => {
     if (!network || !originStopId || !destinationStopId || originStopId === destinationStopId)
       return
-    const origin = stopMap.get(originStopId)
-    const destination = stopMap.get(destinationStopId)
+    const origin = placeByStopId.get(originStopId)
+    const destination = placeByStopId.get(destinationStopId)
     if (!origin || !destination) return
+    const originPlace = origin.members
+    const destinationPlace = destination.members
     bmtcAsyncAbortRef.current?.abort()
     const controller = new AbortController()
     bmtcAsyncAbortRef.current = controller
@@ -1487,36 +1632,87 @@ function App() {
     setJourneyResults([])
     setActiveJourneyField('')
     try {
-      const commonRouteIds = new Set(
-        origin.routes.filter((routeId) => destination.routes.includes(routeId)),
-      )
-      const candidateRoutes = [...commonRouteIds]
-        .map((routeId) => routeMap.get(routeId))
-        .filter((route): route is Route => Boolean(route))
-      const buckets = [...new Set(candidateRoutes.map((route) => route.patternBucket))]
-      const loaded = await Promise.all(
-        buckets.map(async (bucket) => {
-          const cached = patternShards[bucket]
-          if (cached) return [bucket, cached] as const
-          const response = await fetch(`/data/patterns/${String(bucket).padStart(2, '0')}.json`, {
-            signal: controller.signal,
-          })
-          if (!response.ok) throw new Error(`Route patterns returned ${response.status}`)
-          return [bucket, (await response.json()) as Pattern[]] as const
-        }),
-      )
-      if (!isModeResponseCurrent('bmtc', epoch, activeModeRef.current, modeEpochRef.current)) return
-      const shards = Object.fromEntries(loaded) as Record<number, Pattern[]>
-      setPatternShards((current) => ({ ...current, ...shards }))
-      const options = matchDirectBmtcJourneys(
-        loaded.flatMap(([, patterns]) => patterns),
+      const shards = { ...patternShards }
+      const loadPatterns = async (routeIds: Set<string>) => {
+        const buckets = new Set(
+          [...routeIds].flatMap((routeId) => routeMap.get(routeId)?.patternBucket ?? []),
+        )
+        await Promise.all(
+          [...buckets].map(async (bucket) => {
+            if (shards[bucket]) return
+            const response = await fetch(`/data/patterns/${String(bucket).padStart(2, '0')}.json`, {
+              signal: controller.signal,
+            })
+            if (!response.ok) throw new Error(`Route patterns returned ${response.status}`)
+            shards[bucket] = (await response.json()) as Pattern[]
+          }),
+        )
+        return [...buckets]
+          .flatMap((bucket) => shards[bucket] ?? [])
+          .filter((pattern) => routeIds.has(pattern.routeId))
+      }
+      const liveRouteIds = new Set(liveBusCounts.keys())
+      const commonRouteIds = commonBmtcRouteIds(originPlace, destinationPlace)
+      // Each result lists its buses in order: one for a direct trip, two for one change.
+      let trips: JourneyOption[][] = matchDirectBmtcJourneys(
+        await loadPatterns(commonRouteIds),
         commonRouteIds,
-        originStopId,
-        destinationStopId,
+        new Set(originPlace.map((stop) => stop.id)),
+        new Set(destinationPlace.map((stop) => stop.id)),
         routeMap,
-      )
-      setJourneyResults(options)
-      if (!options.length) setJourneyError('No direct bus route was found between these stops.')
+        liveRouteIds,
+      ).map((option) => [option])
+      const isLive = (legs: JourneyOption[]) =>
+        legs.every(({ route }) => liveRouteIds.has(route.id))
+      // Keep looking while nothing found so far has a live bus; live trips found later go on top.
+      const needsMore = () => !trips.length || (liveRouteIds.size > 0 && !trips.some(isLive))
+      const addTrips = (found: JourneyOption[][]) => {
+        trips = trips.length ? [...found.filter(isLive), ...trips] : found
+      }
+      if (needsMore()) {
+        const originWalks = walkableStops(originPlace, network.stops)
+        const destinationWalks = walkableStops(destinationPlace, network.stops)
+        const nearOrigin = network.stops.filter((stop) => originWalks.has(stop.id))
+        const nearDestination = network.stops.filter((stop) => destinationWalks.has(stop.id))
+        const directMeters = distanceMeters(
+          origin.lat,
+          origin.lon,
+          destination.lat,
+          destination.lon,
+        )
+        addTrips(
+          matchNearbyBmtcJourneys(
+            await loadPatterns(commonBmtcRouteIds(nearOrigin, nearDestination)),
+            originWalks,
+            destinationWalks,
+            directMeters,
+            routeMap,
+            liveRouteIds,
+          ).map((option) => [option]),
+        )
+        if (needsMore()) {
+          const eitherEndRouteIds = new Set(
+            [...nearOrigin, ...nearDestination].flatMap((stop) => stop.routes),
+          )
+          addTrips(
+            matchOneChangeBmtcJourneys(
+              await loadPatterns(eitherEndRouteIds),
+              originWalks,
+              destinationWalks,
+              directMeters,
+              routeMap,
+              stopMap,
+              liveRouteIds,
+            ),
+          )
+        }
+      }
+      if (!isModeResponseCurrent('bmtc', epoch, activeModeRef.current, modeEpochRef.current)) return
+      setPatternShards((current) => ({ ...current, ...shards }))
+      setJourneyResults(trips)
+      if (!trips.length) {
+        setJourneyError(NO_JOURNEY_MESSAGE)
+      }
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return
       if (!isModeResponseCurrent('bmtc', epoch, activeModeRef.current, modeEpochRef.current)) return
@@ -1527,7 +1723,16 @@ function App() {
         setJourneyLoading(false)
       }
     }
-  }, [network, originStopId, patternShards, routeMap, stopMap, destinationStopId])
+  }, [
+    destinationStopId,
+    liveBusCounts,
+    network,
+    originStopId,
+    patternShards,
+    placeByStopId,
+    routeMap,
+    stopMap,
+  ])
 
   const openStop = useCallback((stop: Stop) => {
     setSelectedStopId(stop.id)
@@ -1542,10 +1747,10 @@ function App() {
 
   const handleStopId = useCallback(
     (stopId: string) => {
-      const stop = stopMap.get(stopId)
+      const stop = placeByStopId.get(stopId)
       if (stop) openStop(stop)
     },
-    [openStop, stopMap],
+    [openStop, placeByStopId],
   )
 
   const handleVehicleId = useCallback(
@@ -1631,7 +1836,7 @@ function App() {
     ? vehicles.filter((vehicle) => vehicle.routeId === selectedRoute.id)
     : []
   const locationStops = location
-    ? (network?.stops ?? [])
+    ? stopPlaces
         .map((stop) => ({
           stop,
           distance: distanceMeters(location.lat, location.lon, stop.lat, stop.lon),
@@ -1750,14 +1955,33 @@ function App() {
     return false
   }
 
+  const toggleChristmasMode = () => {
+    // Started inside the click, which is what lets the browser play it
+    if (!christmasMode) christmasSound.play()
+    setChristmasMode(!christmasMode)
+    saveChristmasMode(!christmasMode)
+  }
+  const rideChristmasControls = (
+    <ChristmasControls
+      enabled={christmasMode}
+      onToggle={toggleChristmasMode}
+      sound={christmasSound}
+      variant="ghost"
+      buttonClassName="ride-top-btn"
+    />
+  )
+
   return (
-    <main className={`app-shell${isAnyRiding ? ' is-riding' : ''}`}>
+    <main
+      className={`app-shell${isAnyRiding ? ' is-riding' : ''}${christmasMode ? ' is-christmas' : ''}`}
+    >
       <MapCanvas
         mode={transportMode}
         routes={network.routes}
-        stops={network.stops}
+        stops={stopPlaces}
         vehicles={vehiclesForMap}
         line={routeLine}
+        highlightRouteId={selectedRouteId}
         focusedStop={selectedStop}
         onStop={handleStopId}
         onVehicle={handleVehicleId}
@@ -1823,6 +2047,9 @@ function App() {
             : undefined
         }
         mapTimestamp={mapTime}
+        onBusTelemetry={handleBusTelemetry}
+        busStops={stopMap}
+        christmasMode={christmasMode}
       />
 
       <aside className={`explorer ${sidebarCollapsed ? 'is-collapsed' : ''}`}>
@@ -1872,6 +2099,19 @@ function App() {
             </ToggleGroupItem>
           </ToggleGroup>
         </div>
+
+        {christmasSeenRef.current && (
+          <Suspense fallback={null}>
+            <ChristmasGreeting
+              active={christmasMode}
+              onDismiss={() =>
+                themeControlsRef.current
+                  ?.querySelector<HTMLButtonElement>('.christmas-button')
+                  ?.focus()
+              }
+            />
+          </Suspense>
+        )}
 
         {transportMode === 'metro' ? (
           <MetroSidebar
@@ -2018,7 +2258,14 @@ function App() {
                   <div className="search-results">
                     {searchMode === 'routes'
                       ? matchedRoutes.map((route) => (
-                          <RouteRow key={route.id} route={route} onClick={() => openRoute(route)} />
+                          <RouteRow
+                            key={route.id}
+                            route={route}
+                            liveCount={
+                              feedTimestamp ? (liveBusCounts.get(route.id) ?? 0) : undefined
+                            }
+                            onClick={() => openRoute(route)}
+                          />
                         ))
                       : matchedStops.map((stop) => (
                           <StopRow key={stop.id} stop={stop} onClick={() => openStop(stop)} />
@@ -2156,7 +2403,7 @@ function App() {
                           >
                             {routePatterns.map((pattern) => (
                               <option key={pattern.id} value={pattern.id}>
-                                {routeDirection(pattern, stopMap)}
+                                {routeDirection(pattern, placeByStopId)}
                               </option>
                             ))}
                           </select>
@@ -2202,7 +2449,20 @@ function App() {
                         {loadingShapes && (
                           <span className="geometry-note">Loading route shape…</span>
                         )}
-                        {shapeError && <span className="geometry-note">Showing stop sequence</span>}
+                        {shapeError && (
+                          <>
+                            <span className="geometry-note">
+                              Road shape unavailable. Showing straight lines between stops.
+                            </span>
+                            <button
+                              type="button"
+                              className="inline-retry"
+                              onClick={() => setShapeError('')}
+                            >
+                              Retry
+                            </button>
+                          </>
+                        )}
                       </div>
                     )}
                     <div className="route-live-card">
@@ -2212,7 +2472,7 @@ function App() {
                       <div>
                         <strong>
                           {routeVehicles.length
-                            ? `${routeVehicles.length} live ${routeVehicles.length === 1 ? 'bus' : 'buses'}`
+                            ? liveBusLabel(routeVehicles.length)
                             : 'No live bus found'}
                         </strong>
                         <small>
@@ -2230,7 +2490,7 @@ function App() {
                         </div>
                         <ol className="stop-timeline">
                           {selectedPattern.stopIds.map((stopId, index) => {
-                            const stop = stopMap.get(stopId)
+                            const stop = placeByStopId.get(stopId)
                             if (!stop) return null
                             return (
                               <li key={`${stopId}-${index}`}>
@@ -2265,9 +2525,12 @@ function App() {
                     </button>
                   </div>
                   <section className="stop-detail">
-                    <span className="eyebrow">BUS STOP · {selectedStop.id}</span>
+                    <span className="eyebrow">BUS STOP</span>
                     <h1>{selectedStop.name}</h1>
-                    <p>{selectedStop.routes.length} BMTC routes serve this stop.</p>
+                    <p>
+                      {selectedStop.routes.length} BMTC routes serve this stop
+                      {selectedStop.members.length > 1 ? ', in all directions' : ''}.
+                    </p>
                     {locating && <div className="subtle-note">Finding your location…</div>}
                     {location && (
                       <div className="subtle-note">
@@ -2332,7 +2595,14 @@ function App() {
                       ).map((routeId) => {
                         const route = routeMap.get(routeId)
                         return route ? (
-                          <RouteRow key={route.id} route={route} onClick={() => openRoute(route)} />
+                          <RouteRow
+                            key={route.id}
+                            route={route}
+                            liveCount={
+                              feedTimestamp ? (liveBusCounts.get(route.id) ?? 0) : undefined
+                            }
+                            onClick={() => openRoute(route)}
+                          />
                         ) : null
                       })}
                     </div>
@@ -2354,7 +2624,7 @@ function App() {
                 <section className="landing-panel">
                   <span className="eyebrow">THE CITY, IN MOTION</span>
                   <h1>Where’s your bus?</h1>
-                  <p>See live buses across Bengaluru, then zoom in for route and stop detail.</p>
+                  <p>See every live bus in Bengaluru. Tap one to follow it.</p>
                   <section className="journey-planner">
                     <div className="journey-heading">
                       <span>Plan a bus trip</span>
@@ -2448,17 +2718,17 @@ function App() {
                       onClick={() => void findJourneys()}
                     >
                       {journeyLoading && <RefreshCw className="journey-spinner" size={15} />}
-                      {journeyLoading ? 'Finding direct buses…' : 'Find buses'}
+                      {journeyLoading ? 'Finding buses…' : 'Find buses'}
                     </button>
                     {originStopId && destinationStopId && originStopId === destinationStopId && (
                       <p className="journey-message" role="status" aria-live="polite">
-                        Choose two different stops to find direct buses.
+                        Choose two different stops to find buses.
                       </p>
                     )}
                     {journeyError && (
                       <div className="journey-error-box" role="status" aria-live="polite">
                         <p className="journey-message">{journeyError}</p>
-                        {journeyError.includes('No direct bus route') && (
+                        {journeyError === NO_JOURNEY_MESSAGE && (
                           <button
                             type="button"
                             className="inline-retry"
@@ -2471,17 +2741,25 @@ function App() {
                     )}
                     {journeyResults.length > 0 && (
                       <div className="journey-results">
-                        {journeyResults.map(({ route, pattern, stopCount }) => (
-                          <button key={pattern.id} onClick={() => openRoute(route, pattern.id)}>
-                            <RouteBadge route={route} />
-                            <span>
-                              <strong>{route.name || `Route ${route.number}`}</strong>
-                              <small>
-                                {stopCount} stops · {routeDirection(pattern, stopMap)}
-                              </small>
-                            </span>
-                            <ArrowUpRight size={15} />
-                          </button>
+                        {journeyResults[0]?.[0]?.walk && (
+                          <p className="journey-message" role="status">
+                            {journeyResults.some(
+                              (legs) => legs.length !== journeyResults[0]!.length || !legs[0]?.walk,
+                            )
+                              ? 'Trips with live buses are first. The simpler trips below have no live bus right now.'
+                              : journeyResults[0].length > 1
+                                ? 'These trips need one change of bus.'
+                                : 'These direct buses are a short walk away.'}
+                          </p>
+                        )}
+                        {journeyResults.map((legs) => (
+                          <JourneyTrip
+                            key={legs.map(({ pattern }) => pattern.id).join('+')}
+                            legs={legs}
+                            stopMap={placeByStopId}
+                            liveBusCounts={liveBusCounts}
+                            onOpenRoute={openRoute}
+                          />
                         ))}
                       </div>
                     )}
@@ -2513,7 +2791,7 @@ function App() {
                       <MapPin size={17} />
                       <span>
                         <strong>Find a stop</strong>
-                        <small>{network.counts.stops.toLocaleString()} stop records</small>
+                        <small>{stopPlaces.length.toLocaleString()} bus stops</small>
                       </span>
                       <ArrowUpRight size={16} />
                     </button>
@@ -2596,13 +2874,26 @@ function App() {
                     </section>
                   )}
                   <div className="landing-section-title">
-                    <span>Browse routes</span>
-                    <small>From the BMTC feed</small>
+                    <span>
+                      {busiestLiveRoutes.length ? 'Live on the road now' : 'Browse routes'}
+                    </span>
+                    <small>
+                      {busiestLiveRoutes.length
+                        ? 'Routes with the most live buses'
+                        : 'All BMTC routes'}
+                    </small>
                   </div>
                   <div className="route-list">
-                    {matchedRoutes.slice(0, 7).map((route) => (
-                      <RouteRow key={route.id} route={route} onClick={() => openRoute(route)} />
-                    ))}
+                    {(busiestLiveRoutes.length ? busiestLiveRoutes : matchedRoutes.slice(0, 7)).map(
+                      (route) => (
+                        <RouteRow
+                          key={route.id}
+                          route={route}
+                          liveCount={feedTimestamp ? (liveBusCounts.get(route.id) ?? 0) : undefined}
+                          onClick={() => openRoute(route)}
+                        />
+                      ),
+                    )}
                   </div>
                   <div className="data-note">
                     <Radio size={15} />
@@ -2618,7 +2909,7 @@ function App() {
             <footer className="panel-footer">
               <span>
                 {network.counts.routes.toLocaleString()} routes ·{' '}
-                {network.counts.stops.toLocaleString()} stops
+                {stopPlaces.length.toLocaleString()} stops
               </span>
               <a
                 href="https://github.com/reclaimchennai/India_GTFS/tree/main/karnataka"
@@ -2635,6 +2926,7 @@ function App() {
       {rideVehicleId && (
         <RidePanel
           vehicle={rideVehicle}
+          speedMps={drawnRideBus?.speedMps}
           routeNumber={rideRoute?.number}
           routeName={rideRoute?.name}
           nextStop={
@@ -2655,6 +2947,7 @@ function App() {
           onWindowSide={setRideWindowSide}
           onCycleLighting={cycleRideLighting}
           onShare={shareRide}
+          christmasControls={rideChristmasControls}
           onTogglePlayback={toggleRidePlayback}
           onPlaybackSpeed={chooseRidePlaybackSpeed}
           onSeek={(time) => {
@@ -2700,6 +2993,7 @@ function App() {
             onWindowSide={setRideWindowSide}
             onCycleLighting={cycleRideLighting}
             onShare={shareRide}
+            christmasControls={rideChristmasControls}
             onTogglePlayback={toggleMetroPlaybackPause}
             onPlaybackSpeed={changeMetroPlaybackSpeed}
             onSeek={seekMetroTracking}
@@ -2745,6 +3039,7 @@ function App() {
             onWindowSide={setRideWindowSide}
             onCycleLighting={cycleRideLighting}
             onShare={shareRide}
+            christmasControls={rideChristmasControls}
             onTogglePlayback={() => {}}
             onPlaybackSpeed={() => {}}
             onSeek={() => {}}
@@ -2792,7 +3087,12 @@ function App() {
             <ChevronDown size={14} />
           </Button>
         )}
-        <div className="theme-controls" role="group" aria-label="Map appearance">
+        <div
+          ref={themeControlsRef}
+          className="theme-controls"
+          role="group"
+          aria-label="Map appearance"
+        >
           {(
             [
               ['light', Sun, 'Light mode'],
@@ -2813,6 +3113,13 @@ function App() {
               <Icon size={16} />
             </Button>
           ))}
+          <ChristmasControls
+            enabled={christmasMode}
+            onToggle={toggleChristmasMode}
+            sound={christmasSound}
+            variant="outline"
+            buttonClassName="theme-button"
+          />
         </div>
       </div>
 
@@ -2854,7 +3161,7 @@ function App() {
                 ? 'Map playback'
                 : feedTimestamp && !feedError
                   ? 'Live positions'
-                  : 'Bus stop network'}
+                  : 'Live buses'}
             </strong>
             <span>
               {mapTime !== null

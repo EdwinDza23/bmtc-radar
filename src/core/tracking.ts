@@ -140,6 +140,26 @@ function clampNumber(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
 }
 
+function rideEyeToCenterMeters(zoom: number, lat: number, fov: number, viewportHeight: number) {
+  const metersPerPxAtZoom0 = (EARTH_CIRCUMFERENCE_M * Math.cos((lat * Math.PI) / 180)) / 512
+  const cameraToCenterPx =
+    (0.5 / Math.tan(((fov * Math.PI) / 180) / 2)) * Math.max(320, viewportHeight)
+  return (cameraToCenterPx * metersPerPxAtZoom0) / 2 ** zoom
+}
+
+/**
+ * Metres to raise both the camera and the 3D scene so the eye clears sea level. MapLibre re-aims
+ * any lower camera, which made views inside the tunnels impossible; the basemap always draws
+ * behind the scene, so raising both leaves the picture unchanged.
+ */
+export function rideSceneLiftMeters(cam: RideCameraTarget, viewportHeight: number): number {
+  const eyeAlt =
+    cam.elevation +
+    rideEyeToCenterMeters(cam.zoom, cam.center[1], cam.fov, viewportHeight) *
+      Math.cos((cam.pitch * Math.PI) / 180)
+  return Math.max(0, 0.5 - eyeAlt)
+}
+
 function solveLookAtCamera(params: {
   eye: { lat: number; lon: number; alt: number }
   aim: { lat: number; lon: number; alt: number }
@@ -168,21 +188,42 @@ function solveLookAtCamera(params: {
       : 90 + (Math.atan2(dz, groundDist) * 180) / Math.PI
   const pitch = clampNumber(rawPitch, 5, maxPitch)
 
-  const metersPerPxAtZoom0 =
-    (EARTH_CIRCUMFERENCE_M * Math.cos((aim.lat * Math.PI) / 180)) / 512
-  const cameraToCenterPx =
-    (0.5 / Math.tan(((fov * Math.PI) / 180) / 2)) * Math.max(320, viewportHeight)
-  const rawZoom = Math.log2((cameraToCenterPx * metersPerPxAtZoom0) / Math.max(1, dist3D))
+  const zoom0Meters = rideEyeToCenterMeters(0, aim.lat, fov, viewportHeight)
+  const rawZoom = Math.log2(zoom0Meters / Math.max(1, dist3D))
+  const zoom = clampNumber(rawZoom, minZoom, maxZoom)
+
+  // MapLibre derives the eye from the center, so solve the center from the eye: clamping pitch or
+  // zoom then only tilts the view instead of lifting the eye out of the cab (or the tunnel).
+  const eyeToCenter = zoom0Meters / 2 ** zoom
+  const pitchFromNadirRad = (pitch * Math.PI) / 180
+  const center = advanceGeoPosition(
+    eye.lat,
+    eye.lon,
+    bearing,
+    eyeToCenter * Math.sin(pitchFromNadirRad),
+  )
 
   return {
-    center: [aim.lon, aim.lat],
-    zoom: clampNumber(rawZoom, minZoom, maxZoom),
+    center: [center.lon, center.lat],
+    zoom,
     bearing,
     pitch,
     fov,
-    elevation: aim.alt,
+    elevation: eye.alt - eyeToCenter * Math.cos(pitchFromNadirRad),
   }
 }
+
+/** Rear-car pose that anchors the metro Chase camera inside the bore while underground. */
+export type RideTunnelTail = {
+  lat: number
+  lon: number
+  bearing: number
+  elevationMeters: number
+  pitchRad: number
+}
+
+/** Rail depth below which the whole consist and the camera trailing it are inside the portal. */
+export const RIDE_TUNNEL_VIEW_DEPTH_METERS = -5
 
 export function computeRideCameraTarget(params: {
   point: { lat: number; lon: number; bearing?: number }
@@ -207,7 +248,85 @@ export function computeRideCameraTarget(params: {
   travelDistanceMeters?: number
   isMoving?: boolean
   reducedMotion?: boolean
+  tunnelTail?: RideTunnelTail
+  /** Zoom levels the viewer added with the wheel, a pinch, or the zoom buttons. */
+  zoomOffset?: number
 }): RideCameraTarget {
+  const target = computeBaseRideCameraTarget(params)
+  return applyRideZoom(target, params)
+}
+
+/** Closest and farthest zoom of each outside view; in-vehicle views change the lens instead. */
+const RIDE_ZOOM_LIMITS: Record<'follow' | 'map' | 'aerial' | 'outside', readonly [number, number]> = {
+  follow: [10, 18],
+  map: [11, 18],
+  aerial: [16, 20.2],
+  outside: [17, 22.4],
+}
+const RIDE_LENS_FOV_LIMITS = [22, 78] as const
+
+function usesRideLens(camera: RideCamera | undefined, tunnelTail: RideTunnelTail | undefined) {
+  return camera === 'front' || camera === 'window' || (camera === 'chase' && Boolean(tunnelTail))
+}
+
+function rideZoomLimits(camera: RideCamera | undefined): readonly [number, number] {
+  return RIDE_ZOOM_LIMITS[
+    !camera ? 'follow' : camera === 'map' || camera === 'aerial' ? camera : 'outside'
+  ]
+}
+
+/**
+ * Keeps a requested zoom inside what the current view can show, so scrolling back responds at once
+ * instead of first unwinding an offset that had no visible effect.
+ */
+export function clampRideZoomOffset(
+  offset: number,
+  base: Pick<RideCameraTarget, 'zoom' | 'fov'>,
+  camera: RideCamera | undefined,
+  tunnelTail?: RideTunnelTail,
+): number {
+  if (usesRideLens(camera, tunnelTail)) {
+    const lens = Math.tan((base.fov * Math.PI) / 360)
+    const offsetForFov = (fov: number) => Math.log2(lens / Math.tan((fov * Math.PI) / 360))
+    return clampNumber(
+      offset,
+      offsetForFov(RIDE_LENS_FOV_LIMITS[1]),
+      offsetForFov(RIDE_LENS_FOV_LIMITS[0]),
+    )
+  }
+  const [min, max] = rideZoomLimits(camera)
+  return clampNumber(offset, Math.min(0, min - base.zoom), Math.max(0, max - base.zoom))
+}
+
+/** Applies the viewer's zoom to a camera pose without moving an in-vehicle eye. */
+export function applyRideZoom(
+  target: RideCameraTarget,
+  params: { zoomOffset?: number; camera?: RideCamera; tunnelTail?: RideTunnelTail },
+): RideCameraTarget {
+  if (!params.zoomOffset) return target
+  const offset = clampRideZoomOffset(params.zoomOffset, target, params.camera, params.tunnelTail)
+  if (!usesRideLens(params.camera, params.tunnelTail)) {
+    return { ...target, zoom: target.zoom + offset }
+  }
+  // Moving the camera would push it out of the cab or the tunnel, so narrow or widen the lens.
+  // MapLibre derives the eye from zoom and lens together; adding the offset keeps it in place.
+  const lens = Math.tan((target.fov * Math.PI) / 360) / 2 ** offset
+  return { ...target, fov: (Math.atan(lens) * 360) / Math.PI, zoom: target.zoom + offset }
+}
+
+/** Zoom levels for one wheel event: the same feel for mouse wheels, trackpads and trackpad pinches. */
+export function rideWheelZoomDelta(event: {
+  deltaY: number
+  deltaMode: number
+  ctrlKey: boolean
+}): number {
+  const pixels = event.deltaY * (event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? 800 : 1)
+  return clampNumber(-pixels * (event.ctrlKey ? 0.01 : 0.0028), -0.5, 0.5)
+}
+
+type BaseRideCameraParams = Omit<Parameters<typeof computeRideCameraTarget>[0], 'zoomOffset'>
+
+function computeBaseRideCameraTarget(params: BaseRideCameraParams): RideCameraTarget {
   const {
     point,
     camera,
@@ -231,6 +350,7 @@ export function computeRideCameraTarget(params: {
     travelDistanceMeters = 0,
     isMoving = false,
     reducedMotion = false,
+    tunnelTail,
   } = params
 
   const heading = point.bearing ?? currentBearing
@@ -271,17 +391,14 @@ export function computeRideCameraTarget(params: {
     )
     const swayZ =
       isMoving && !reducedMotion ? 0.015 * Math.sin(travelDistanceMeters * 0.22) : 0
-    const gradeAimDelta = mode === 'metro' ? Math.sin(pitchRad) * 76 : 0
+    const eyeAlt = baseElevationMeters + (mode === 'metro' ? 2.95 : 3.15) + swayZ
+    // Metro looks 5.5 degrees below the track plane, so ramps tilt the view with the train.
     const aimAlt =
-      pitchRad === 0
-        ? Math.max(baseElevationMeters + 0.35, baseElevationMeters + 1.05 + pitchOffset * 0.35)
-        : baseElevationMeters + 1.05 + gradeAimDelta + pitchOffset * 0.35
+      mode === 'metro'
+        ? eyeAlt + Math.tan(pitchRad + ((pitchOffset - 5.5) * Math.PI) / 180) * 76
+        : Math.max(baseElevationMeters + 0.35, baseElevationMeters + 1.05 + pitchOffset * 0.35)
     return solveLookAtCamera({
-      eye: {
-        lat: eyeGeo.lat,
-        lon: eyeGeo.lon,
-        alt: baseElevationMeters + (mode === 'metro' ? 2.95 : 3.15) + swayZ,
-      },
+      eye: { lat: eyeGeo.lat, lon: eyeGeo.lon, alt: eyeAlt },
       aim: {
         lat: aimGeo.lat,
         lon: aimGeo.lon,
@@ -290,7 +407,7 @@ export function computeRideCameraTarget(params: {
       fov: mode === 'metro' ? 54 : 55,
       viewportHeight,
       maxZoom: 21.3,
-      maxPitch: 84.5,
+      maxPitch: mode === 'metro' ? 88 : 84.5,
     })
   }
 
@@ -338,6 +455,35 @@ export function computeRideCameraTarget(params: {
   }
 
   if (camera === 'chase') {
+    if (mode === 'metro' && tunnelTail) {
+      // Trail the rear cab inside the bore, over the track and nudged toward the tunnel center.
+      const trailMeters = 24
+      const behind = advanceGeoPosition(
+        tunnelTail.lat,
+        tunnelTail.lon,
+        tunnelTail.bearing,
+        -trailMeters,
+      )
+      const eyeGeo = advanceGeoPosition(behind.lat, behind.lon, tunnelTail.bearing + 90, 1.2)
+      const eyeAlt =
+        tunnelTail.elevationMeters + 4.1 - Math.tan(tunnelTail.pitchRad) * trailMeters
+      const lookUpRad =
+        tunnelTail.pitchRad + ((clampNumber(lookPitch, -10, 8) - 7) * Math.PI) / 180
+      const aimGeo = advanceGeoPosition(
+        eyeGeo.lat,
+        eyeGeo.lon,
+        tunnelTail.bearing + clampNumber(lookYaw, -35, 35),
+        60,
+      )
+      return solveLookAtCamera({
+        eye: { lat: eyeGeo.lat, lon: eyeGeo.lon, alt: eyeAlt },
+        aim: { lat: aimGeo.lat, lon: aimGeo.lon, alt: eyeAlt + Math.tan(lookUpRad) * 60 },
+        fov: 54,
+        viewportHeight,
+        maxZoom: 21.3,
+        maxPitch: 88,
+      })
+    }
     if (mode === 'metro') {
       // Close, dramatic rear three-quarter view keeping the 50m consist prominent above the bottom HUD.
       const narrowPullback = viewportWidth !== undefined && viewportWidth < 520 ? 0.38 : 0
@@ -356,7 +502,7 @@ export function computeRideCameraTarget(params: {
     const midGeo = advanceGeoPosition(point.lat, point.lon, heading, consistMidOffsetMeters * 0.3)
     return {
       center: [midGeo.lon, midGeo.lat],
-      zoom: 19.45,
+      zoom: 20.7,
       bearing: shortestAngleDelta(heading + 12 + lookYaw),
       pitch: clampNumber(69 + lookPitch, 30, 82),
       fov: 46,
@@ -368,7 +514,7 @@ export function computeRideCameraTarget(params: {
     const midGeo = advanceGeoPosition(point.lat, point.lon, heading, consistMidOffsetMeters)
     return {
       center: [midGeo.lon, midGeo.lat],
-      zoom: 19.35,
+      zoom: mode === 'metro' ? 19.35 : 20.8,
       bearing: shortestAngleDelta(heading - 82 + lookYaw),
       pitch: clampNumber(72 + lookPitch, 28, 82),
       fov: 44,
@@ -403,11 +549,27 @@ export function computeRideCameraTarget(params: {
   }
   return {
     center: [midGeo.lon, midGeo.lat],
-    zoom: orbitZoom !== undefined ? clampNumber(orbitZoom, 17.2, 20.8) : 19.2,
+    zoom: orbitZoom !== undefined ? clampNumber(orbitZoom, 17.2, 20.8) : 20.4,
     bearing: shortestAngleDelta(heading + orbitOffset + orbitSpinDegrees),
     pitch: orbitPitch !== undefined ? clampNumber(orbitPitch, 22, 80) : 62,
     fov: 45,
     elevation: baseElevationMeters + 1.5,
+  }
+}
+
+/**
+ * Moves the smoothed camera rigidly with its vehicle, so damping only eases framing changes and
+ * never trails the train by a distance that varies with speed and frame time.
+ */
+export function carryRideCameraPose(
+  cam: RideCameraTarget,
+  from: { lat: number; lon: number; elevation: number },
+  to: { lat: number; lon: number; elevation: number },
+): RideCameraTarget {
+  return {
+    ...cam,
+    center: [cam.center[0] + to.lon - from.lon, cam.center[1] + to.lat - from.lat],
+    elevation: cam.elevation + to.elevation - from.elevation,
   }
 }
 
@@ -435,16 +597,22 @@ export function smoothRideCameraPose(
   }
 }
 
+let webGLSupported = false
+
 export function isWebGLAvailable(): boolean {
+  if (webGLSupported) return true
   if (typeof document === 'undefined') return false
   try {
     const canvas = document.createElement('canvas')
-    return Boolean(
-      window.WebGLRenderingContext &&
-      (canvas.getContext('webgl2') ||
-        canvas.getContext('webgl') ||
-        canvas.getContext('experimental-webgl')),
-    )
+    const context = window.WebGLRenderingContext
+      ? ((canvas.getContext('webgl2') ??
+          canvas.getContext('webgl') ??
+          canvas.getContext('experimental-webgl')) as WebGLRenderingContext | null)
+      : null
+    // Browsers drop the oldest context (the map) once too many are open, so free this one now
+    context?.getExtension('WEBGL_lose_context')?.loseContext()
+    webGLSupported = context !== null
+    return webGLSupported
   } catch {
     return false
   }

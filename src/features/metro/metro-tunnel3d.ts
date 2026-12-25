@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import type { ThreeResourceTracker } from '../../core/ride3d-utils.ts'
+import { createMeshBatcher, type ThreeResourceTracker } from '../../core/ride3d-utils.ts'
 import type { RideLightingMode } from '../../core/tracking.ts'
 import {
   buildCurvedBandGeometry,
@@ -17,15 +17,12 @@ import {
   METRO_PLATFORM_OUTER_OFFSET_METERS,
 } from './metro-track-geometry.ts'
 
-export type TunnelCutawayMode = 'enclosed' | 'chase' | 'cutaway'
-
 export const DEFAULT_TUNNEL_PROFILE: TunnelProfileSpec = {
   crossSection: 'twin_arch',
   interiorHeightMeters: 5.4,
   interiorHalfWidthMeters: 4.9,
   wallThicknessMeters: 0.55,
   lightSpacingMeters: 24,
-  hasCenterDivider: true,
   portalHeadwallHeightMeters: 1.35,
 }
 
@@ -37,18 +34,15 @@ export const TUNNEL_Z_DEEP_BUILDING_CLEAR = -5.0
 
 export type TunnelMaterials = {
   invert: THREE.MeshStandardMaterial
-  wallLower: THREE.MeshStandardMaterial
-  wallUpperCutaway: THREE.MeshStandardMaterial
-  roofCutaway: THREE.MeshStandardMaterial
-  cutRimAccent: THREE.MeshBasicMaterial
+  /** Walls and roof, drawn from inside only: solid around the train, open to a camera above. */
+  lining: THREE.MeshStandardMaterial
+  /** Depth-only ground over closed tunnels, so surface views never see through the street. */
+  groundLid: THREE.MeshBasicMaterial
   portalConcrete: THREE.MeshStandardMaterial
   portalFascia: THREE.MeshStandardMaterial
-  collar: THREE.MeshStandardMaterial
   walkway: THREE.MeshStandardMaterial
-  divider: THREE.MeshStandardMaterial
   stationWall: THREE.MeshStandardMaterial
-  stationRoofCutaway: THREE.MeshStandardMaterial
-  transferShaft: THREE.MeshStandardMaterial
+  stationRoof: THREE.MeshStandardMaterial
   ledStrip: THREE.MeshStandardMaterial
   stationLed: THREE.MeshStandardMaterial
   guardrail: THREE.MeshStandardMaterial
@@ -57,14 +51,11 @@ export type TunnelMaterials = {
 export type TunnelMaterialController = {
   materials: TunnelMaterials
   applyLighting: (mode: RideLightingMode) => void
-  setCutawayMode: (mode: TunnelCutawayMode) => void
 }
 
 export type TunnelSharedGeometries = {
-  dividerPier: THREE.BufferGeometry
   ledFixture: THREE.BufferGeometry
   stationColumn: THREE.BufferGeometry
-  transferShaftGeo: THREE.BufferGeometry
 }
 
 export function createTunnelConcreteTexture(): THREE.Texture {
@@ -78,7 +69,7 @@ export function createTunnelConcreteTexture(): THREE.Texture {
   canvas.height = 256
   const ctx = canvas.getContext('2d')
   if (ctx) {
-    ctx.fillStyle = '#9aa3ac'
+    ctx.fillStyle = '#cdd3d9'
     ctx.fillRect(0, 0, 256, 256)
 
     // Aggregate speckle for realistic bored precast concrete lining
@@ -87,21 +78,21 @@ export function createTunnelConcreteTexture(): THREE.Texture {
       s = (s * 1664525 + 1013904223) >>> 0
       return s / 4294967296
     }
-    for (let i = 0; i < 1200; i++) {
+    for (let i = 0; i < 260; i++) {
       const x = rand() * 256
       const y = rand() * 256
       const sz = 1 + rand() * 2.4
-      ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(24,30,36,0.16)'
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.1)' : 'rgba(24,30,36,0.07)'
       ctx.fillRect(x, y, sz, sz)
     }
 
     // Precast TBM segmental ring joints
-    ctx.fillStyle = 'rgba(20, 26, 32, 0.34)'
+    ctx.fillStyle = 'rgba(20, 26, 32, 0.24)'
     for (let y = 0; y < 256; y += 32) {
       ctx.fillRect(0, y, 256, 2)
       ctx.fillStyle = 'rgba(255, 255, 255, 0.06)'
       ctx.fillRect(0, y + 2, 256, 1)
-      ctx.fillStyle = 'rgba(20, 26, 32, 0.34)'
+      ctx.fillStyle = 'rgba(20, 26, 32, 0.24)'
     }
 
     // Staggered circumferential segment bolts/seams
@@ -164,57 +155,20 @@ export function createTunnelMaterials(
   const tileTex = tracker.trackTex(createTunnelTileTexture())
   const isDark = initialMode === 'night'
 
+  // Tunnel interiors never see daylight, so their finishes are the same in every lighting mode.
   const materials: TunnelMaterials = {
     invert: tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: liningTex,
-        color: isDark ? 0x26313c : 0x5d6770,
-        roughness: 0.9,
-        side: THREE.DoubleSide,
-      }),
+      new THREE.MeshStandardMaterial({ map: liningTex, color: 0x4c555e, roughness: 0.92 }),
     ),
-    wallLower: tracker.trackMat(
+    lining: tracker.trackMat(
       new THREE.MeshStandardMaterial({
         map: liningTex,
-        color: isDark ? 0x3b4856 : 0x6f7a84,
+        color: 0xc9d0d6,
         roughness: 0.86,
-        side: THREE.DoubleSide,
+        side: THREE.BackSide,
       }),
     ),
-    wallUpperCutaway: tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: liningTex,
-        color: isDark ? 0x35424f : 0x636e78,
-        roughness: 0.85,
-        transparent: true,
-        opacity: 0.22,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-      }),
-    ),
-    roofCutaway: tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: liningTex,
-        color: isDark ? 0x2c3844 : 0x525d68,
-        roughness: 0.88,
-        transparent: true,
-        opacity: 0.14,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-      }),
-    ),
-    cutRimAccent: tracker.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: isDark ? 0x6fb8d6 : 0x3a6a82,
-        transparent: true,
-        opacity: 0.55,
-        depthWrite: false,
-      }),
-    ),
+    groundLid: tracker.trackMat(new THREE.MeshBasicMaterial({ colorWrite: false })),
     portalConcrete: tracker.trackMat(
       new THREE.MeshStandardMaterial({
         map: liningTex,
@@ -228,60 +182,30 @@ export function createTunnelMaterials(
         roughness: 0.65,
       }),
     ),
-    collar: tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: isDark ? 0x111921 : 0x2e363e,
-        roughness: 0.94,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-      }),
-    ),
     walkway: tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: isDark ? 0x44515e : 0x9aa4ad,
-        roughness: 0.82,
-      }),
-    ),
-    divider: tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: liningTex,
-        color: isDark ? 0x3b4855 : 0x7c868f,
-        roughness: 0.84,
-      }),
+      new THREE.MeshStandardMaterial({ color: 0xa3adb6, roughness: 0.82 }),
     ),
     stationWall: tracker.trackMat(
       new THREE.MeshStandardMaterial({
         map: tileTex,
-        color: isDark ? 0x8d9aa6 : 0xe8edf1,
+        color: 0xf2f5f8,
         roughness: 0.72,
-        side: THREE.DoubleSide,
+        side: THREE.BackSide,
       }),
     ),
-    stationRoofCutaway: tracker.trackMat(
+    stationRoof: tracker.trackMat(
       new THREE.MeshStandardMaterial({
         map: liningTex,
-        color: isDark ? 0x3a4957 : 0xbcc4cc,
-        roughness: 0.78,
-        transparent: true,
-        opacity: 0.16,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      }),
-    ),
-    transferShaft: tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: liningTex,
-        color: isDark ? 0x526170 : 0x9aa7b3,
-        roughness: 0.78,
-        transparent: true,
-        opacity: 0.62,
+        color: 0xd3dae0,
+        roughness: 0.8,
+        side: THREE.BackSide,
       }),
     ),
     ledStrip: tracker.trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xeef6ff,
         emissive: 0xcbe4ff,
-        emissiveIntensity: 1.55,
+        emissiveIntensity: 1.6,
         roughness: 0.3,
       }),
     ),
@@ -302,128 +226,73 @@ export function createTunnelMaterials(
     ),
   }
 
-  let currentCutaway: TunnelCutawayMode = 'cutaway'
-
-  const setCutawayMode = (mode: TunnelCutawayMode) => {
-    currentCutaway = mode
-    if (mode === 'enclosed') {
-      materials.wallUpperCutaway.transparent = false
-      materials.wallUpperCutaway.opacity = 1.0
-      materials.wallUpperCutaway.depthWrite = true
-      materials.roofCutaway.transparent = false
-      materials.roofCutaway.opacity = 1.0
-      materials.roofCutaway.depthWrite = true
-      materials.stationRoofCutaway.transparent = false
-      materials.stationRoofCutaway.opacity = 1.0
-      materials.stationRoofCutaway.depthWrite = true
-      materials.cutRimAccent.opacity = 0.0
-    } else if (mode === 'chase') {
-      materials.wallUpperCutaway.transparent = true
-      materials.wallUpperCutaway.opacity = 0.52
-      materials.wallUpperCutaway.depthWrite = false
-      materials.roofCutaway.transparent = true
-      materials.roofCutaway.opacity = 0.26
-      materials.roofCutaway.depthWrite = false
-      materials.stationRoofCutaway.transparent = true
-      materials.stationRoofCutaway.opacity = 0.22
-      materials.stationRoofCutaway.depthWrite = false
-      materials.cutRimAccent.opacity = 0.32
-    } else {
-      materials.wallUpperCutaway.transparent = true
-      materials.wallUpperCutaway.opacity = 0.22
-      materials.wallUpperCutaway.depthWrite = false
-      materials.roofCutaway.transparent = true
-      materials.roofCutaway.opacity = 0.14
-      materials.roofCutaway.depthWrite = false
-      materials.stationRoofCutaway.transparent = true
-      materials.stationRoofCutaway.opacity = 0.14
-      materials.stationRoofCutaway.depthWrite = false
-      materials.cutRimAccent.opacity = 0.58
-    }
-    materials.wallUpperCutaway.needsUpdate = true
-    materials.roofCutaway.needsUpdate = true
-    materials.stationRoofCutaway.needsUpdate = true
-  }
-
   const applyLighting = (mode: RideLightingMode) => {
-    if (mode === 'day') {
-      materials.invert.color.setHex(0x5d6770)
-      materials.wallLower.color.setHex(0x6f7a84)
-      materials.wallUpperCutaway.color.setHex(0x636e78)
-      materials.roofCutaway.color.setHex(0x525d68)
-      materials.portalConcrete.color.setHex(0xc4cbd1)
-      materials.portalFascia.color.setHex(0x243442)
-      materials.collar.color.setHex(0x2e363e)
-      materials.walkway.color.setHex(0x9aa4ad)
-      materials.divider.color.setHex(0x7c868f)
-      materials.stationWall.color.setHex(0xe8edf1)
-      materials.stationRoofCutaway.color.setHex(0xbcc4cc)
-      materials.cutRimAccent.color.setHex(0x3a6a82)
-      materials.ledStrip.emissiveIntensity = 1.45
-      materials.stationLed.emissiveIntensity = 1.75
-    } else if (mode === 'sunset') {
-      materials.invert.color.setHex(0x454f59)
-      materials.wallLower.color.setHex(0x58636e)
-      materials.wallUpperCutaway.color.setHex(0x4d5863)
-      materials.roofCutaway.color.setHex(0x3f4954)
-      materials.portalConcrete.color.setHex(0xa8a4aa)
-      materials.portalFascia.color.setHex(0x202b36)
-      materials.collar.color.setHex(0x222930)
-      materials.walkway.color.setHex(0x7e8790)
-      materials.divider.color.setHex(0x636d78)
-      materials.stationWall.color.setHex(0xcfd4da)
-      materials.stationRoofCutaway.color.setHex(0x98a0a8)
-      materials.cutRimAccent.color.setHex(0x5aa4c2)
-      materials.ledStrip.emissiveIntensity = 1.65
-      materials.stationLed.emissiveIntensity = 1.9
-    } else {
-      materials.invert.color.setHex(0x26313c)
-      materials.wallLower.color.setHex(0x3b4856)
-      materials.wallUpperCutaway.color.setHex(0x35424f)
-      materials.roofCutaway.color.setHex(0x2c3844)
-      materials.portalConcrete.color.setHex(0x455463)
-      materials.portalFascia.color.setHex(0x1b2936)
-      materials.collar.color.setHex(0x111921)
-      materials.walkway.color.setHex(0x44515e)
-      materials.divider.color.setHex(0x3b4855)
-      materials.stationWall.color.setHex(0x8d9aa6)
-      materials.stationRoofCutaway.color.setHex(0x3a4957)
-      materials.cutRimAccent.color.setHex(0x6fb8d6)
-      materials.ledStrip.emissiveIntensity = 1.9
-      materials.stationLed.emissiveIntensity = 2.15
-    }
-    setCutawayMode(currentCutaway)
+    const [concrete, fascia] =
+      mode === 'day'
+        ? [0xc4cbd1, 0x243442]
+        : mode === 'sunset'
+          ? [0xa8a4aa, 0x202b36]
+          : [0x455463, 0x1b2936]
+    materials.portalConcrete.color.setHex(concrete)
+    materials.portalFascia.color.setHex(fascia)
   }
 
-  setCutawayMode('cutaway')
-  return { materials, applyLighting, setCutawayMode }
+  return { materials, applyLighting }
 }
 
 export function createTunnelSharedGeometries(
   tracker: ThreeResourceTracker,
 ): TunnelSharedGeometries {
   return {
-    dividerPier: tracker.trackGeo(new THREE.BoxGeometry(0.32, 2.8, 1.0)),
     ledFixture: tracker.trackGeo(new THREE.BoxGeometry(0.18, 2.2, 0.08)),
     stationColumn: tracker.trackGeo(new THREE.BoxGeometry(0.55, 0.55, 1.0)),
-    transferShaftGeo: tracker.trackGeo(new THREE.BoxGeometry(3.2, 6.2, 1.0)),
   }
 }
 
-function splitSpans<T>(items: readonly T[], pred: (item: T) => boolean): T[][] {
-  const spans: T[][] = []
-  let current: T[] = []
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i]!
-    if (pred(item)) {
-      current.push(item)
-    } else if (current.length > 0) {
-      if (current.length >= 2) spans.push(current)
-      current = []
+type TunnelSample = { frame: TrackFrameSample; elev: ElevationSample }
+
+/**
+ * Splits track samples into the spans matching `pred`, adding a sample at each exact boundary so
+ * neighbouring structures meet (samples alone are up to 36 m apart and would leave open gaps).
+ */
+function spansWhere(
+  samples: readonly TunnelSample[],
+  sampler: TrackFrameSampler,
+  elevSampler: TrackElevationSampler,
+  pred: (elev: ElevationSample, distMeters: number) => boolean,
+): TunnelSample[][] {
+  const at = (d: number): TunnelSample => ({
+    frame: sampler.sampleAt(d),
+    elev: elevSampler.sampleAt(d),
+  })
+  const boundary = (insideDist: number, outsideDist: number): TunnelSample => {
+    let inside = insideDist
+    let outside = outsideDist
+    for (let i = 0; i < 12; i++) {
+      const mid = (inside + outside) / 2
+      if (pred(elevSampler.sampleAt(mid), mid)) inside = mid
+      else outside = mid
+    }
+    return at(inside)
+  }
+  const spans: TunnelSample[][] = []
+  let current: TunnelSample[] | undefined
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i]!
+    const d = s.frame.distMeters
+    const prev = samples[i - 1]
+    if (pred(s.elev, d)) {
+      if (!current) {
+        current = prev ? [boundary(d, prev.frame.distMeters)] : []
+        spans.push(current)
+      }
+      current.push(s)
+    } else if (current) {
+      current.push(boundary(prev!.frame.distMeters, d))
+      current = undefined
     }
   }
-  if (current.length >= 2) spans.push(current)
-  return spans
+  return spans.filter((span) => span.length >= 2)
 }
 
 /**
@@ -443,6 +312,11 @@ function buildProfileShellGeometry(
 
   const ringCount = profile.length
   const d0 = samples[0]!.frame.distMeters
+  const girth = [0]
+  for (let j = 1; j < ringCount; j++) {
+    const [a, b] = [profile[j - 1]!, profile[j]!]
+    girth.push(girth[j - 1]! + Math.hypot(b[0] - a[0], b[1] - a[1]))
+  }
 
   for (let i = 0; i < samples.length; i++) {
     const { frame, metroZ } = samples[i]!
@@ -455,14 +329,14 @@ function buildProfileShellGeometry(
       const next = profile[Math.min(ringCount - 1, j + 1)]!
       const dLat = next[0] - prev[0]
       const dZ = next[1] - prev[1]
-      // Approximate inward normal perpendicular to profile tangent
+      // Front-face normal; profiles drawn left to right over the track therefore face outward
       const nLat = -dZ
       const nZ = dLat
       const nLen = Math.hypot(nLat, nZ) || 1
       const wLat = nLat / nLen
       const wZ = nZ / nLen
       normals.push(frame.nx * wLat, frame.ny * wLat, wZ)
-      uvs.push(j / (ringCount - 1), v)
+      uvs.push(girth[j]! / girth[ringCount - 1]!, v)
     }
   }
 
@@ -562,6 +436,38 @@ function buildSlopedWallGeometry(
   return geo
 }
 
+/** Solid wall across the track with an opening that exactly matches the tunnel lining. */
+function buildTunnelMouthGeometry(
+  profile: TunnelProfileSpec,
+  halfWidth: number,
+  bottom: number,
+  top: number,
+  thickness: number,
+): THREE.BufferGeometry {
+  const wall = new THREE.Shape([
+    new THREE.Vector2(-halfWidth, bottom),
+    new THREE.Vector2(halfWidth, bottom),
+    new THREE.Vector2(halfWidth, top),
+    new THREE.Vector2(-halfWidth, top),
+  ])
+  wall.holes.push(
+    new THREE.Path(
+      buildLiningProfile(
+        profile.interiorHalfWidthMeters,
+        profile.interiorHeightMeters,
+        profile.crossSection,
+      ).map(([x, z]) => new THREE.Vector2(x, z)),
+    ),
+  )
+  const geo = new THREE.ExtrudeGeometry(wall, { depth: thickness, bevelEnabled: false })
+  geo.translate(0, 0, -thickness / 2)
+  geo.rotateX(Math.PI / 2)
+  // Extruded UVs are in metres; one texture tile spans 8 m
+  const uv = geo.getAttribute('uv')
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / 8, uv.getY(i) / 8)
+  return geo
+}
+
 /**
  * Generates an architectural concrete tunnel portal headwall with beveled wing walls
  * framing the exact double-track opening (`2 * halfW` wide × `interiorH` tall).
@@ -587,19 +493,17 @@ function buildPortalHeadwall(params: {
   const faceThick = 1.4
   const wingLen = 10.5
   const totalOuterW = halfW + wallT + 1.25
-  const totalWallH = headTopZ - (metroZ - 0.25)
 
-  // Left & right thick portal jamb pillars flanking the opening
-  const jambGeo = tracker.trackGeo(new THREE.BoxGeometry(wallT + 1.25, faceThick, totalWallH))
+  const mouth = new THREE.Mesh(
+    tracker.trackGeo(
+      buildTunnelMouthGeometry(profile, totalOuterW, -0.25, headTopZ - metroZ, faceThick),
+    ),
+    materials.portalConcrete,
+  )
+  mouth.position.z = metroZ
+  portalGroup.add(mouth)
+
   for (const side of [-1, 1] as const) {
-    const jamb = new THREE.Mesh(jambGeo, materials.portalConcrete)
-    jamb.position.set(
-      side * (halfW + (wallT + 1.25) * 0.5),
-      0,
-      metroZ - 0.25 + totalWallH * 0.5,
-    )
-    portalGroup.add(jamb)
-
     // Beveled wing walls extending outward along the open ramp
     const wingH = Math.max(1.2, headTopZ - (metroZ - 0.2))
     const wingGeo = tracker.trackGeo(new THREE.BoxGeometry(wallT + 0.3, wingLen, wingH))
@@ -612,22 +516,12 @@ function buildPortalHeadwall(params: {
     portalGroup.add(wing)
   }
 
-  // Overhead portal lintel wall rising cleanly to surface parapet
-  const lintelBotZ = metroZ + innerH - 0.05
-  const lintelH = Math.max(1.05, headTopZ - lintelBotZ)
-  const lintelGeo = tracker.trackGeo(
-    new THREE.BoxGeometry(totalOuterW * 2, faceThick + 0.16, lintelH),
-  )
-  const lintel = new THREE.Mesh(lintelGeo, materials.portalConcrete)
-  lintel.position.set(0, 0, lintelBotZ + lintelH * 0.5)
-  portalGroup.add(lintel)
-
   // Dark architectural portal fascia stripe framing the tunnel mouth
   const fasciaGeo = tracker.trackGeo(
     new THREE.BoxGeometry(halfW * 2 + 0.8, faceThick + 0.34, 0.52),
   )
   const fascia = new THREE.Mesh(fasciaGeo, materials.portalFascia)
-  fascia.position.set(0, outwardSign * 0.04, lintelBotZ + 0.26)
+  fascia.position.set(0, outwardSign * 0.04, metroZ + innerH + 0.21)
   portalGroup.add(fascia)
 
   // Top parapet cap across headwall width
@@ -639,41 +533,35 @@ function buildPortalHeadwall(params: {
   group.add(portalGroup)
 }
 
-function buildRoofProfile(
+function buildLiningProfile(
   halfW: number,
   innerH: number,
   crossSection: 'twin_arch' | 'box',
 ): [number, number][] {
-  const splitZ = 2.35
   if (crossSection === 'box') {
     return [
-      [-halfW, splitZ],
+      [-halfW, -0.15],
       [-halfW, innerH],
       [halfW, innerH],
-      [halfW, splitZ],
+      [halfW, -0.15],
     ]
   }
   // Smooth twin-track segmental concrete arch crown
-  const pts: [number, number][] = [[-halfW, splitZ]]
-  const wallTopZ = innerH - 1.35
-  pts.push([-halfW, wallTopZ])
+  const crown = 1.35
+  const pts: [number, number][] = [[-halfW, -0.15]]
   const steps = 10
   for (let i = 0; i <= steps; i++) {
-    const t = i / steps
-    const theta = Math.PI * (1 - t)
-    const x = Math.cos(theta) * halfW
-    const z = wallTopZ + Math.sin(theta) * 1.35
-    pts.push([x, z])
+    const theta = Math.PI * (1 - i / steps)
+    pts.push([Math.cos(theta) * halfW, innerH - crown + Math.sin(theta) * crown])
   }
-  pts.push([halfW, wallTopZ])
-  pts.push([halfW, splitZ])
+  pts.push([halfW, -0.15])
   return pts
 }
 
 /**
  * Builds complete Zone 2 (retained approach embankment), Zone 3 (sloped open U-trough ramp),
  * Zone 4 (portal headwalls + ground cutout collar), and continuous double-track tunnel shells
- * with emergency walkways, center divider piers, and instanced LED lighting.
+ * with emergency walkways and instanced LED lighting.
  */
 export function buildCorridorTunnels(params: {
   group: THREE.Group
@@ -706,15 +594,16 @@ export function buildCorridorTunnels(params: {
   const halfW = profile.interiorHalfWidthMeters
   const wallT = profile.wallThicknessMeters
   const innerH = profile.interiorHeightMeters
-  const lowerSplitZ = 2.35
   let tunnelMeshCount = 0
   let portalCount = 0
 
   // ── Zone 2: Retained Approach Embankment (0.45m < metroZ < 2.8m) ──
   // Eliminates the floating viaduct gap between piers (metroZ >= 2.8m) and open ramp trough.
-  const embankmentSpans = splitSpans(
+  const embankmentSpans = spansWhere(
     samples,
-    (s) => s.elev.metroZ > TUNNEL_Z_EMBANKMENT_MIN && s.elev.metroZ < TUNNEL_Z_EMBANKMENT_MAX,
+    sampler,
+    elevSampler,
+    (e) => e.metroZ > TUNNEL_Z_EMBANKMENT_MIN && e.metroZ < TUNNEL_Z_EMBANKMENT_MAX,
   )
   for (const span of embankmentSpans) {
     const embHalfW = Math.max(METRO_DOUBLE_TRACK_DECK_HALF_WIDTH_METERS, halfW * 0.94)
@@ -736,12 +625,14 @@ export function buildCorridorTunnels(params: {
   }
 
   // ── Zone 3: Open U-Trough Portal Ramp (-4.6m < metroZ <= 0.45m) ──
-  const rampSpans = splitSpans(
+  const rampSpans = spansWhere(
     samples,
-    (s) =>
-      s.elev.structure === 'underground' &&
-      s.elev.metroZ > TUNNEL_Z_PORTAL_CROSSING &&
-      s.elev.metroZ <= TUNNEL_Z_EMBANKMENT_MIN,
+    sampler,
+    elevSampler,
+    (e) =>
+      e.structure === 'underground' &&
+      e.metroZ > TUNNEL_Z_PORTAL_CROSSING &&
+      e.metroZ <= TUNNEL_Z_EMBANKMENT_MIN,
   )
   for (const span of rampSpans) {
     // Concrete trough floor slab
@@ -784,22 +675,6 @@ export function buildCorridorTunnels(params: {
       }
     }
 
-    // Dark recessed surface cutout collar flanking ramp opening at z = 0.04m
-    const collarSamples = span
-      .filter((s) => s.elev.metroZ <= 0.12)
-      .map((s) => ({ frame: s.frame, metroZ: 0.04 }))
-    if (collarSamples.length >= 2) {
-      for (const side of [-1, 1] as const) {
-        const collarGeo = buildProfileShellGeometry(collarSamples, [
-          [side * (halfW + wallT), 0],
-          [side * (halfW + wallT + 1.15), 0],
-        ])
-        if (collarGeo) {
-          group.add(new THREE.Mesh(tracker.trackGeo(collarGeo), materials.collar))
-          tunnelMeshCount++
-        }
-      }
-    }
   }
 
   // ── Zone 4: Portal Headwalls at exact metroZ = -4.6m crossings ──
@@ -831,103 +706,66 @@ export function buildCorridorTunnels(params: {
   }
 
   // ── Closed Double-Track Tunnel Core (metroZ <= -4.6m, outside station boxes) ──
-  const closedSpans = splitSpans(
+  const closedSpans = spansWhere(
     samples,
-    (s) =>
-      s.elev.metroZ <= TUNNEL_Z_PORTAL_CROSSING + 0.15 &&
-      !nearAnyStation(s.frame.distMeters, 27.5),
+    sampler,
+    elevSampler,
+    (e, d) => e.metroZ <= TUNNEL_Z_PORTAL_CROSSING && !nearAnyStation(d, 27.9),
   )
+  for (const span of spansWhere(
+    samples,
+    sampler,
+    elevSampler,
+    (e) => e.metroZ <= TUNNEL_Z_PORTAL_CROSSING,
+  )) {
+    const lidGeo = buildProfileShellGeometry(
+      span.map((s) => ({ frame: s.frame, metroZ: -0.02 })),
+      [
+        [-9.6, 0],
+        [9.6, 0],
+      ],
+    )
+    if (lidGeo) {
+      const lid = new THREE.Mesh(tracker.trackGeo(lidGeo), materials.groundLid)
+      lid.renderOrder = -5
+      group.add(lid)
+    }
+  }
 
-  const roofProfile = buildRoofProfile(halfW, innerH, profile.crossSection)
+  const liningProfile = buildLiningProfile(halfW, innerH, profile.crossSection)
   const invertProfile: [number, number][] = [
     [-halfW, -0.15],
     [halfW, -0.15],
   ]
-  const leftLowerWall: [number, number][] = [
-    [-halfW, -0.15],
-    [-halfW, lowerSplitZ],
-  ]
-  const rightLowerWall: [number, number][] = [
-    [halfW, lowerSplitZ],
-    [halfW, -0.15],
-  ]
-  const dividerSites: { x: number; y: number; z: number; h: number; angle: number }[] = []
   const ledSites: { x: number; y: number; z: number; angle: number }[] = []
   const lightStep = compact ? Math.max(36, profile.lightSpacingMeters * 1.5) : profile.lightSpacingMeters
 
   for (const span of closedSpans) {
     const shellSamples = span.map((s) => ({ frame: s.frame, metroZ: s.elev.metroZ }))
+    const batch = createMeshBatcher(group, tracker)
+    batch.add(buildProfileShellGeometry(shellSamples, invertProfile), materials.invert)
+    batch.add(buildProfileShellGeometry(shellSamples, liningProfile), materials.lining)
+    // Emergency evacuation walkways along both outer walls (above the 750V third rail)
+    batch.add(
+      buildProfileShellGeometry(shellSamples, [
+        [-(halfW - 0.02), 0.88],
+        [-3.92, 0.88],
+        [-3.92, -0.15],
+      ]),
+      materials.walkway,
+    )
+    batch.add(
+      buildProfileShellGeometry(shellSamples, [
+        [3.92, -0.15],
+        [3.92, 0.88],
+        [halfW - 0.02, 0.88],
+      ]),
+      materials.walkway,
+    )
+    tunnelMeshCount += batch.flush()
 
-    const invertGeo = buildProfileShellGeometry(shellSamples, invertProfile)
-    if (invertGeo) {
-      const m = new THREE.Mesh(tracker.trackGeo(invertGeo), materials.invert)
-      m.renderOrder = 1
-      group.add(m)
-      tunnelMeshCount++
-    }
-
-    for (const wallProf of [leftLowerWall, rightLowerWall]) {
-      const lwGeo = buildProfileShellGeometry(shellSamples, wallProf)
-      if (lwGeo) {
-        const m = new THREE.Mesh(tracker.trackGeo(lwGeo), materials.wallLower)
-        m.renderOrder = 1
-        group.add(m)
-        tunnelMeshCount++
-      }
-    }
-
-    // Upper cutaway arch/box roof + subtle cut-section rim accents
-    const roofGeo = buildProfileShellGeometry(shellSamples, roofProfile)
-    if (roofGeo) {
-      const m = new THREE.Mesh(tracker.trackGeo(roofGeo), materials.roofCutaway)
-      m.renderOrder = 3
-      group.add(m)
-      tunnelMeshCount++
-    }
-
-    for (const side of [-1, 1] as const) {
-      // Architectural cut-plane rim highlighting the tunnel section edge
-      const rimGeo = buildProfileShellGeometry(shellSamples, [
-        [side * (halfW - 0.04), lowerSplitZ - 0.05],
-        [side * (halfW + 0.14), lowerSplitZ + 0.05],
-      ])
-      if (rimGeo) {
-        const rim = new THREE.Mesh(tracker.trackGeo(rimGeo), materials.cutRimAccent)
-        rim.renderOrder = 4
-        group.add(rim)
-      }
-
-      // Emergency concrete evacuation walkway along outer tunnel wall (above 750V third rail)
-      const walkGeo = buildProfileShellGeometry(shellSamples, [
-        [side * 3.92, 0.88],
-        [side * (halfW - 0.02), 0.88],
-        [side * (halfW - 0.02), -0.15],
-        [side * 3.92, -0.15],
-      ])
-      if (walkGeo) {
-        group.add(new THREE.Mesh(tracker.trackGeo(walkGeo), materials.walkway))
-        tunnelMeshCount++
-      }
-    }
-
-    // Collect instanced twin-bore center divider piers & LED ceiling light fixtures
     const spanStart = span[0]!.frame.distMeters
     const spanEnd = span[span.length - 1]!.frame.distMeters
-    if (profile.hasCenterDivider) {
-      for (let d = spanStart + 16; d < spanEnd - 12; d += 32) {
-        if (nearAnyStation(d, 30)) continue
-        const f = sampler.sampleAt(d)
-        const e = elevSampler.sampleAt(d)
-        dividerSites.push({
-          x: f.x,
-          y: f.y,
-          z: e.metroZ + innerH * 0.45,
-          h: innerH * 0.9,
-          angle: f.angle,
-        })
-      }
-    }
-
     for (let d = spanStart + 8; d < spanEnd - 6; d += lightStep) {
       const f = sampler.sampleAt(d)
       const e = elevSampler.sampleAt(d)
@@ -943,25 +781,6 @@ export function buildCorridorTunnels(params: {
   }
 
   const dummy = new THREE.Object3D()
-  if (dividerSites.length > 0) {
-    const divInst = new THREE.InstancedMesh(
-      sharedGeos.dividerPier,
-      materials.divider,
-      dividerSites.length,
-    )
-    for (let i = 0; i < dividerSites.length; i++) {
-      const p = dividerSites[i]!
-      dummy.position.set(p.x, p.y, p.z)
-      dummy.rotation.set(0, 0, p.angle)
-      dummy.scale.set(1, 1, p.h)
-      dummy.updateMatrix()
-      divInst.setMatrixAt(i, dummy.matrix)
-    }
-    divInst.instanceMatrix.needsUpdate = true
-    divInst.computeBoundingSphere()
-    group.add(divInst)
-  }
-
   if (ledSites.length > 0) {
     const ledInst = new THREE.InstancedMesh(
       sharedGeos.ledFixture,
@@ -995,7 +814,6 @@ export function buildUndergroundStationBox(params: {
   materials: TunnelMaterials
   sharedGeos: TunnelSharedGeometries
   samples: readonly TrackFrameSample[]
-  centerSample: TrackFrameSample
   stationZ: number
   stationSpec?: MetroStationInfraSpec
   platformMat: THREE.Material
@@ -1003,9 +821,6 @@ export function buildUndergroundStationBox(params: {
   tactileMat: THREE.Material
   signMatFront: THREE.Material
   signPlaneGeo: THREE.BufferGeometry
-  roofSignGeo: THREE.BufferGeometry
-  roofSignCoreGeo: THREE.BufferGeometry
-  sharedSignBackMat: THREE.Material
   pillarMat: THREE.Material
 }): void {
   const {
@@ -1015,7 +830,6 @@ export function buildUndergroundStationBox(params: {
     materials,
     sharedGeos,
     samples,
-    centerSample,
     stationZ,
     stationSpec,
     platformMat,
@@ -1023,9 +837,6 @@ export function buildUndergroundStationBox(params: {
     tactileMat,
     signMatFront,
     signPlaneGeo,
-    roofSignGeo,
-    roofSignCoreGeo,
-    sharedSignBackMat,
     pillarMat,
   } = params
 
@@ -1037,80 +848,28 @@ export function buildUndergroundStationBox(params: {
   const wallX = platOuter + 0.18
   const boxHalfW = layout === 'island' ? 5.6 : wallX
 
-  // Concrete station box invert / floor slab spanning full width beneath tracks & platforms
-  const invertGeo = buildCurvedBandGeometry(
-    samples,
-    -boxHalfW - 0.35,
-    boxHalfW + 0.35,
-    stationZ - 0.32,
-    stationZ - 0.02,
-    1,
-  )
-  if (invertGeo) {
-    const invertMesh = new THREE.Mesh(tracker.trackGeo(invertGeo), materials.invert)
-    invertMesh.renderOrder = 1
-    stationGroup.add(invertMesh)
-  }
+  const batch = createMeshBatcher(stationGroup, tracker)
+  const band = (inner: number, outer: number, z0: number, z1: number, side: 1 | -1) =>
+    buildCurvedBandGeometry(samples, inner, outer, stationZ + z0, stationZ + z1, side)
+
+  // Concrete floor slab spanning full width beneath tracks & platforms
+  batch.add(band(-boxHalfW - 0.35, boxHalfW + 0.35, -0.32, -0.02, 1), materials.invert)
 
   // Platforms (side platforms match ±2.1m tracks; island option kept parameterized safely)
   if (layout === 'island') {
-    const islandGeo = buildCurvedBandGeometry(samples, -1.6, 1.6, stationZ, stationZ + 1.06, 1)
-    if (islandGeo) stationGroup.add(new THREE.Mesh(tracker.trackGeo(islandGeo), platformMat))
+    batch.add(band(-1.6, 1.6, 0, 1.06, 1), platformMat)
   } else {
     for (const side of [-1, 1] as const) {
-      const platGeo = buildCurvedBandGeometry(
-        samples,
-        platInner,
-        platOuter,
-        stationZ,
-        stationZ + 1.06,
-        side,
-      )
-      if (platGeo) stationGroup.add(new THREE.Mesh(tracker.trackGeo(platGeo), platformMat))
-
-      const edgeGeo = buildCurvedBandGeometry(
-        samples,
-        platInner - 0.03,
-        platInner + 0.24,
-        stationZ + 1.04,
-        stationZ + 1.1,
-        side,
-      )
-      if (edgeGeo) stationGroup.add(new THREE.Mesh(tracker.trackGeo(edgeGeo), edgeMat))
-
-      const tactileGeo = buildCurvedBandGeometry(
-        samples,
-        platInner + 0.28,
-        platInner + 0.56,
-        stationZ + 1.05,
-        stationZ + 1.09,
-        side,
-      )
-      if (tactileGeo) stationGroup.add(new THREE.Mesh(tracker.trackGeo(tactileGeo), tactileMat))
-
+      batch.add(band(platInner, platOuter, 0, 1.06, side), platformMat)
+      batch.add(band(platInner - 0.03, platInner + 0.24, 1.04, 1.1, side), edgeMat)
+      batch.add(band(platInner + 0.28, platInner + 0.56, 1.05, 1.09, side), tactileMat)
       // Line-identity colored accent band running along station wall
-      const wallAccentGeo = buildCurvedBandGeometry(
-        samples,
-        platOuter - 0.04,
-        platOuter + 0.06,
-        stationZ + 2.85,
-        stationZ + 3.22,
-        side,
+      batch.add(band(platOuter - 0.04, platOuter + 0.06, 3.42, 3.62, side), edgeMat)
+      // Bright always-on neutral-white LED ceiling strips
+      batch.add(
+        band(platInner + 1.2, platInner + 1.55, ceilingH - 0.12, ceilingH - 0.02, side),
+        materials.stationLed,
       )
-      if (wallAccentGeo) stationGroup.add(new THREE.Mesh(tracker.trackGeo(wallAccentGeo), edgeMat))
-
-      // Bright always-on neutral-white underground station LED ceiling strips
-      const ledStripGeo = buildCurvedBandGeometry(
-        samples.slice(1, -1),
-        platInner + 1.2,
-        platInner + 1.55,
-        stationZ + ceilingH - 0.34,
-        stationZ + ceilingH - 0.22,
-        side,
-      )
-      if (ledStripGeo) {
-        stationGroup.add(new THREE.Mesh(tracker.trackGeo(ledStripGeo), materials.stationLed))
-      }
 
       // Flush-mounted bilingual station nameboards along underground platform back walls
       const midCount = samples.length
@@ -1128,35 +887,53 @@ export function buildUndergroundStationBox(params: {
     }
   }
 
-  // Architectural tiled underground station box walls
+  // Tiled side walls and ceiling, single-sided so the platforms stay visible from above
   const shellSamples = samples.map((s) => ({ frame: s, metroZ: stationZ }))
-  for (const side of [-1, 1] as const) {
-    const wallProf: [number, number][] = [
-      [side * boxHalfW, -0.18],
-      [side * boxHalfW, ceilingH],
-    ]
-    const wGeo = buildProfileShellGeometry(shellSamples, wallProf, 14)
-    if (wGeo) {
-      const wm = new THREE.Mesh(tracker.trackGeo(wGeo), materials.stationWall)
-      wm.renderOrder = 1
-      stationGroup.add(wm)
+  const wallBottom = -0.18
+  for (const wallProfile of [
+    [
+      [-boxHalfW, wallBottom],
+      [-boxHalfW, ceilingH],
+    ],
+    [
+      [boxHalfW, ceilingH],
+      [boxHalfW, wallBottom],
+    ],
+  ] as [number, number][][]) {
+    const wallGeo = buildProfileShellGeometry(shellSamples, wallProfile, 14)
+    if (!wallGeo) continue
+    // Tile texture runs along the wall with its dark dado at platform level
+    const pos = wallGeo.getAttribute('position')
+    const uv = wallGeo.getAttribute('uv')
+    for (let i = 0; i < uv.count; i++) {
+      uv.setXY(i, uv.getY(i), (pos.getZ(i) - stationZ - wallBottom) / (ceilingH - wallBottom))
     }
+    batch.add(wallGeo, materials.stationWall)
   }
+  batch.add(
+    buildProfileShellGeometry(shellSamples, [
+      [-boxHalfW, ceilingH],
+      [boxHalfW, ceilingH],
+    ]),
+    materials.stationRoof,
+  )
+  batch.flush()
 
-  // Cutaway station box end-headwalls tying wide station box back into the tunnel shell
-  for (const endIdx of [0, samples.length - 1] as const) {
-    const endS = samples[endIdx]!
-    const endGroup = new THREE.Group()
-    endGroup.position.set(endS.x, endS.y, stationZ)
-    endGroup.rotation.z = endS.angle
-    const sideWingW = Math.max(0.5, boxHalfW - DEFAULT_TUNNEL_PROFILE.interiorHalfWidthMeters + 0.25)
-    const wingGeo = tracker.trackGeo(new THREE.BoxGeometry(sideWingW, 0.55, ceilingH + 0.2))
-    for (const side of [-1, 1] as const) {
-      const wing = new THREE.Mesh(wingGeo, materials.portalConcrete)
-      wing.position.set(side * (boxHalfW - sideWingW * 0.5), 0, ceilingH * 0.5 - 0.1)
-      endGroup.add(wing)
-    }
-    stationGroup.add(endGroup)
+  // End walls tie the wide station box into the tunnel mouth
+  const endWallGeo = tracker.trackGeo(
+    buildTunnelMouthGeometry(
+      DEFAULT_TUNNEL_PROFILE,
+      boxHalfW,
+      -0.2,
+      Math.max(ceilingH, DEFAULT_TUNNEL_PROFILE.interiorHeightMeters) + 0.1,
+      0.55,
+    ),
+  )
+  for (const endS of [samples[0]!, samples[samples.length - 1]!]) {
+    const endWall = new THREE.Mesh(endWallGeo, materials.portalConcrete)
+    endWall.position.set(endS.x, endS.y, stationZ)
+    endWall.rotation.z = endS.angle
+    stationGroup.add(endWall)
   }
 
   // Interior structural station columns placed safely on the back half of side platforms
@@ -1192,89 +969,5 @@ export function buildUndergroundStationBox(params: {
     colInst.instanceMatrix.needsUpdate = true
     colInst.computeBoundingSphere()
     stationGroup.add(colInst)
-  }
-
-  // Translucent cutaway coffered ceiling slab (opaque in Front/Window, translucent in Chase/Orbit)
-  const ceilingGeo = buildCurvedBandGeometry(
-    samples,
-    -boxHalfW - 0.2,
-    boxHalfW + 0.2,
-    stationZ + ceilingH - 0.2,
-    stationZ + ceilingH + 0.22,
-    1,
-  )
-  if (ceilingGeo) {
-    const ceilMesh = new THREE.Mesh(tracker.trackGeo(ceilingGeo), materials.stationRoofCutaway)
-    ceilMesh.renderOrder = 3
-    stationGroup.add(ceilMesh)
-  }
-
-  // Suspended cutaway rim highlight around station roof perimeter
-  for (const side of [-1, 1] as const) {
-    const rimGeo = buildCurvedBandGeometry(
-      samples,
-      boxHalfW - 0.08,
-      boxHalfW + 0.24,
-      stationZ + ceilingH - 0.04,
-      stationZ + ceilingH + 0.26,
-      side,
-    )
-    if (rimGeo) {
-      const rim = new THREE.Mesh(tracker.trackGeo(rimGeo), materials.cutRimAccent)
-      rim.renderOrder = 4
-      stationGroup.add(rim)
-    }
-  }
-
-  // Suspended underground concourse station header sign (positioned cleanly inside ceiling soffit, no sky billboard)
-  const rx = centerSample.x
-  const ry = centerSample.y
-  const headerZ = stationZ + ceilingH - 1.02
-  const signOut = new THREE.Mesh(roofSignGeo, signMatFront)
-  signOut.position.set(rx + centerSample.nx * 0.04, ry + centerSample.ny * 0.04, headerZ)
-  signOut.rotation.order = 'ZXY'
-  signOut.rotation.z = centerSample.angle + Math.PI / 2
-  signOut.rotation.x = Math.PI / 2
-  signOut.scale.set(0.86, 0.56, 1)
-  stationGroup.add(signOut)
-
-  const signIn = new THREE.Mesh(roofSignGeo, signMatFront)
-  signIn.position.set(rx - centerSample.nx * 0.04, ry - centerSample.ny * 0.04, headerZ)
-  signIn.rotation.order = 'ZXY'
-  signIn.rotation.z = centerSample.angle - Math.PI / 2
-  signIn.rotation.x = Math.PI / 2
-  signIn.scale.set(0.86, 0.56, 1)
-  stationGroup.add(signIn)
-
-  const signCore = new THREE.Mesh(roofSignCoreGeo, sharedSignBackMat)
-  signCore.position.set(rx, ry, headerZ)
-  signCore.rotation.z = centerSample.angle
-  signCore.scale.set(1, 0.86, 0.56)
-  stationGroup.add(signCore)
-
-  // Vertical interchange transfer shaft cue for stacked multi-level underground stations (e.g. Majestic lower tier)
-  if (stationSpec?.levelIndex !== undefined && stationSpec.levelIndex > 0) {
-    const shaftH = 7.4
-    const shaftDummy = new THREE.Object3D()
-    const shaftInst = new THREE.InstancedMesh(
-      sharedGeos.transferShaftGeo,
-      materials.transferShaft,
-      2,
-    )
-    for (let sIdx = 0; sIdx < 2; sIdx++) {
-      const side = sIdx === 0 ? -1 : 1
-      shaftDummy.position.set(
-        centerSample.x + centerSample.nx * side * (boxHalfW + 1.85),
-        centerSample.y + centerSample.ny * side * (boxHalfW + 1.85),
-        stationZ + ceilingH + shaftH * 0.5 - 0.5,
-      )
-      shaftDummy.rotation.set(0, 0, centerSample.angle)
-      shaftDummy.scale.set(1, 1, shaftH)
-      shaftDummy.updateMatrix()
-      shaftInst.setMatrixAt(sIdx, shaftDummy.matrix)
-    }
-    shaftInst.instanceMatrix.needsUpdate = true
-    shaftInst.computeBoundingSphere()
-    stationGroup.add(shaftInst)
   }
 }

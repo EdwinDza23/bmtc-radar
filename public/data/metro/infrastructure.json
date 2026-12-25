@@ -287,7 +287,6 @@
         "interiorHalfWidthMeters": 4.9,
         "wallThicknessMeters": 0.55,
         "lightSpacingMeters": 24,
-        "hasCenterDivider": true,
         "portalHeadwallHeightMeters": 1.35
       },
       "stations": [
@@ -466,7 +465,6 @@
         "interiorHalfWidthMeters": 4.9,
         "wallThicknessMeters": 0.55,
         "lightSpacingMeters": 24,
-        "hasCenterDivider": true,
         "portalHeadwallHeightMeters": 1.35
       },
       "stations": [

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
   Bird,
@@ -64,6 +64,8 @@ type MetroRideProps = {
 type Props = {
   mode?: TransportMode
   vehicle?: Vehicle
+  /** Speed the bus is drawn at, worked out from its GPS positions. */
+  speedMps?: number
   routeNumber?: string
   routeName?: string
   nextStop?: { name: string; distance: number }
@@ -72,6 +74,7 @@ type Props = {
   windowSide: WindowSide
   lighting: RideLightingMode
   visible: boolean
+  christmasControls?: ReactNode
   time: number | null
   playbackRate: number
   playbackSpeed: 1 | 2 | 4
@@ -133,6 +136,7 @@ function lightingLabel(mode: RideLightingMode): string {
 export function RidePanel({
   mode = 'bmtc',
   vehicle,
+  speedMps,
   routeNumber,
   routeName,
   nextStop,
@@ -141,6 +145,7 @@ export function RidePanel({
   windowSide,
   lighting,
   visible,
+  christmasControls,
   time,
   playbackRate,
   playbackSpeed,
@@ -386,11 +391,11 @@ export function RidePanel({
     ? metro?.tracking.estimatedSpeedKmh === undefined
       ? '—'
       : Math.round(metro.tracking.estimatedSpeedKmh)
-    : vehicle?.speed === undefined
+    : speedMps === undefined
       ? '—'
-      : Math.round(vehicle.speed * 3.6)
+      : Math.round(speedMps * 3.6)
 
-  const speedUnit = isMetro ? 'km/h est.' : 'km/h actual'
+  const speedUnit = 'km/h est.'
   const speedCaption = isMetro
     ? metro!.tracking.trackingSource === 'UNAVAILABLE'
       ? 'Unavailable'
@@ -407,9 +412,11 @@ export function RidePanel({
               : 'Schedule estimate'
     : !vehicle
       ? 'Waiting for GPS'
-      : vehicle.speed === undefined
+      : speedMps === undefined
         ? 'Speed unavailable'
-        : 'Live speed'
+        : speedMps < 0.5
+          ? 'Waiting'
+          : 'From live GPS'
 
   const primaryStopHeading = isMetro
     ? isCompleted
@@ -528,6 +535,7 @@ export function RidePanel({
           >
             <LightingIcon size={17} />
           </Button>
+          {christmasControls}
           <Button
             className="ride-top-btn"
             variant="ghost"

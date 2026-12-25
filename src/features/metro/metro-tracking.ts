@@ -280,6 +280,24 @@ export function sampleTrackPolyline(
   return { lat: center.lat, lon: center.lon, bearing, clampedMeters: clamped }
 }
 
+/** Part of a polyline between two along-track distances, with exact interpolated end points. */
+export function sliceGeoPolyline(
+  coords: readonly [number, number][],
+  cumDist: readonly number[],
+  from: number,
+  to: number,
+): [number, number][] {
+  const at = (d: number): [number, number] => {
+    const p = sampleTrackPolyline(coords, cumDist, d)
+    return [p.lon, p.lat]
+  }
+  return [
+    at(from),
+    ...coords.filter((_, i) => cumDist[i]! > from + 0.5 && cumDist[i]! < to - 0.5),
+    at(to),
+  ]
+}
+
 function resolveVerifiedLegGrade(
   line: MetroLine | undefined,
   network: MetroNetworkSnapshot,

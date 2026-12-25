@@ -414,12 +414,12 @@ describe('Metro 3D Ride camera math, consist orientation, and Three.js disposal'
     })
 
     // Each of the 7 views provides a distinct perspective, zoom, pitch, and FOV
-    assert.equal(chase.zoom, 19.45)
+    assert.equal(chase.zoom, 20.7)
     assert.equal(chase.pitch, 69)
     assert.ok(front.pitch > 80 && front.zoom > 18.5 && front.fov === 55)
     assert.ok(winRight.pitch > 78 && winRight.fov === 54)
     assert.notEqual(Math.round(winRight.bearing), Math.round(winLeft.bearing))
-    assert.equal(side.zoom, 19.35)
+    assert.equal(side.zoom, 20.8)
     assert.equal(side.pitch, 72)
     assert.equal(orbit.zoom, 19.6)
     assert.equal(orbit.pitch, 52)

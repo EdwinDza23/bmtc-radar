@@ -45,6 +45,8 @@
   --border: #dfe6e0;
   --input: #dfe6e0;
   --ring: #168567;
+  --festive-berry: #b3262e;
+  --festive-focus: #0c5945;
 }
 
 * {
@@ -634,6 +636,32 @@ a:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.journey-results .journey-walk {
+  white-space: normal;
+}
+.journey-results .route-badge {
+  height: auto;
+  min-height: 28px;
+  padding-block: 5px;
+  line-height: 1.25;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.journey-trip {
+  display: flex;
+  flex-direction: column;
+  margin-top: 4px;
+  border: 1px solid #e0e9e2;
+  border-radius: 10px;
+  padding: 4px;
+}
+.journey-trip > p {
+  margin: 4px 5px 2px !important;
+  color: #396c50;
+  font-size: 10px !important;
+  font-weight: 700;
+}
 .journey-results button > svg:last-child {
   flex: none;
   color: #90a096;
@@ -1094,6 +1122,17 @@ a:focus-visible {
   border-radius: 50%;
   background: #2ba878;
   box-shadow: 0 0 0 3px rgba(43, 168, 120, 0.13);
+}
+.live-count {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.live-count .live-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: 3px;
 }
 .vehicle-detail h1 {
   margin-top: 12px;
@@ -2116,6 +2155,12 @@ a:focus-visible {
 .dark .journey-results {
   border-top-color: #243830;
 }
+.dark .journey-trip {
+  border-color: #2d493d;
+}
+.dark .journey-trip > p {
+  color: #9ce0c3;
+}
 .dark .journey-results button:hover {
   background: #1b2f28;
 }
@@ -2462,6 +2507,43 @@ a:focus-visible {
 
 .map-canvas.is-riding .map-control-rail {
   display: none;
+}
+/* Ride gestures are handled by the app, so the browser must not scroll or zoom the page instead */
+.map-canvas.is-riding .maplibregl-canvas {
+  touch-action: none;
+}
+.ride-zoom-controls {
+  position: absolute;
+  z-index: 9;
+  top: 50%;
+  right: 14px;
+  display: grid;
+  gap: 8px;
+  transform: translateY(-50%);
+  transition: opacity 0.25s ease;
+}
+.ride-zoom-controls .ride-top-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
+  color: #dbe8f3;
+}
+.ride-zoom-controls .ride-top-btn:hover {
+  color: #ffffff;
+  background: rgba(24, 41, 58, 0.94);
+}
+.app-shell:has(.ride-minimal-dock) .ride-zoom-controls:not(:focus-within, :hover) {
+  opacity: 0;
+}
+@media (max-height: 480px) {
+  .ride-zoom-controls {
+    top: 40%;
+    gap: 5px;
+  }
+  .ride-zoom-controls .ride-top-btn {
+    width: 34px;
+    height: 34px;
+  }
 }
 .ride-model-status {
   position: absolute;
@@ -5177,5 +5259,133 @@ a:focus-visible {
   }
   .metro-fleet-strip-copy small {
     font-size: 10.5px !important;
+  }
+}
+
+/* Christmas Mode */
+.dark,
+.ride-hud {
+  --festive-berry: #cf3a42;
+  --festive-focus: #9fe3c6;
+}
+.christmas-button:focus-visible,
+.christmas-greeting button:focus-visible {
+  outline-color: var(--festive-focus);
+}
+.christmas-button.christmas-button[aria-pressed='true'] {
+  color: #fff !important;
+  background: var(--festive-berry) !important;
+}
+.theme-button + .christmas-button[aria-label='Christmas Mode'] {
+  margin-left: 4px;
+}
+.is-christmas .explorer:not(.is-collapsed) .brand-row {
+  position: relative;
+}
+.is-christmas .explorer:not(.is-collapsed) .brand-row::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: -3px;
+  left: 0;
+  height: 5px;
+  background:
+    radial-gradient(circle, #c8323b 2px, transparent 2.5px) 0 0 / 54px 5px,
+    radial-gradient(circle, #d99a2b 2px, transparent 2.5px) 18px 0 / 54px 5px,
+    radial-gradient(circle, #1f9a78 2px, transparent 2.5px) 36px 0 / 54px 5px;
+  pointer-events: none;
+}
+.christmas-greeting {
+  flex: none;
+  overflow: hidden;
+}
+.explorer.is-collapsed .christmas-greeting {
+  display: none;
+}
+.christmas-greeting-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 15px 0;
+  padding: 7px 6px 7px 11px;
+  border: 1px solid #f0d9d6;
+  border-radius: 12px;
+  color: var(--festive-berry);
+  background: #fdf5f3;
+}
+.christmas-greeting-strip svg {
+  flex: none;
+}
+.christmas-greeting-strip p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.christmas-greeting-strip strong,
+.christmas-greeting-strip small {
+  display: block;
+}
+.christmas-greeting-strip strong {
+  color: var(--ink);
+  font-size: 12px;
+}
+.christmas-greeting-strip small {
+  color: #506057;
+  font-size: 11px;
+}
+.christmas-greeting-strip button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  color: #506057;
+  background: transparent;
+  cursor: pointer;
+}
+.christmas-greeting-strip button:hover {
+  background: #f6e5e2;
+}
+.christmas-greeting-strip button:focus-visible {
+  outline-offset: -2px;
+}
+.dark .christmas-greeting-strip {
+  border-color: #4a2c2d;
+  color: #f0a3a3;
+  background: #271a1a;
+}
+.dark .christmas-greeting-strip strong {
+  color: #ebf3ef;
+}
+.dark .christmas-greeting-strip small,
+.dark .christmas-greeting-strip button {
+  color: #b9c7c0;
+}
+.dark .christmas-greeting-strip button:hover {
+  background: #3a2526;
+}
+@media (max-width: 700px) {
+  .christmas-greeting-strip {
+    margin: 6px 10px 0;
+    padding-block: 2px;
+  }
+  .christmas-greeting-strip small {
+    display: none;
+  }
+  /* The music button widens the top bar, so the live status moves below it */
+  .is-christmas .map-status {
+    top: 62px !important;
+  }
+  .ride-top-actions {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+}
+@media (max-height: 480px) {
+  .christmas-greeting {
+    display: none;
   }
 }
