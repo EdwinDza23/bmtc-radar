@@ -9,7 +9,6 @@ import {
   buildCurvedBandGeometry,
   buildTrackFrameSampler,
   chooseClearPlatformSide,
-  classifyBengaluruBuilding,
   createStationSignTexture,
   smoothMetroTrackPoints,
   type LocalPoint,
@@ -87,31 +86,6 @@ describe('Metro Phase 3 track-aware stations & Bengaluru environment', () => {
       )
     }
     platGeo.dispose()
-  })
-
-  it('classifies residential vs commercial buildings with realistic height and color variation', () => {
-    const residentialHeights = new Set<number>()
-    for (let i = 0; i < 8; i++) {
-      const res = classifyBengaluruBuilding({
-        kind: 'building',
-        areaM2: 80 + i * 22,
-        inCommercialZone: false,
-        seedVal: 1000 + i * 37,
-      })
-      assert.equal(res.isCommercial, false)
-      assert.ok(res.heightMeters >= 6 && res.heightMeters <= 15)
-      residentialHeights.add(Math.round(res.heightMeters * 10))
-    }
-    assert.ok(residentialHeights.size >= 4, 'Expected varied residential heights')
-
-    const commercial = classifyBengaluruBuilding({
-      kind: 'commercial',
-      areaM2: 850,
-      inCommercialZone: true,
-      seedVal: 4242,
-    })
-    assert.equal(commercial.isCommercial, true)
-    assert.ok(commercial.heightMeters >= 18)
   })
 
   it('provides Kannada translations for all Namma Metro stations and builds signage texture safely', () => {

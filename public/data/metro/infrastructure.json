@@ -18,9 +18,33 @@
           "pillarSpacingMeters": 28
         },
         {
+          "stationId": "rv_road",
+          "offsetMeters": 70,
+          "metroZ": 10.2,
+          "structure": "elevated_standard",
+          "viaductWidthMeters": 4.8,
+          "pillarSpacingMeters": 28
+        },
+        {
+          "stationId": "rv_road",
+          "offsetMeters": 340,
+          "metroZ": 18.2,
+          "structure": "elevated_standard",
+          "viaductWidthMeters": 4.8,
+          "pillarSpacingMeters": 48
+        },
+        {
+          "stationId": "rv_road",
+          "offsetMeters": 460,
+          "metroZ": 18.2,
+          "structure": "elevated_standard",
+          "viaductWidthMeters": 4.8,
+          "pillarSpacingMeters": 28
+        },
+        {
           "stationId": "ragigudda",
           "offsetMeters": -440,
-          "metroZ": 10.2,
+          "metroZ": 16.0,
           "roadFlyoverZ": 0.06,
           "structure": "elevated_standard",
           "roadWidthMeters": 17.6,

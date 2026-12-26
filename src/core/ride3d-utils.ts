@@ -93,23 +93,37 @@ export function createMeshBatcher(group: THREE.Group, tracker: ThreeResourceTrac
 }
 
 export type SightlineClip = {
-  /** Makes a material open up where it stands between the camera and the scene's origin. */
+  /** Makes a material open up where it stands between the camera and the vehicle. */
   apply: (material: THREE.Material) => void
-  aim: (eye: THREE.Vector3, enabled: boolean) => void
+  /**
+   * The vehicle stands at the scene's origin unless both ends of a `train` are given. `spread` is
+   * how many metres wider the opening gets towards the camera, to see past a building close by.
+   */
+  aim: (
+    eye: THREE.Vector3,
+    enabled: boolean,
+    train?: { front: THREE.Vector3; rear: THREE.Vector3; spread: number },
+  ) => void
 }
 
 /**
- * Cuts buildings and trees out of the line of sight to a vehicle at the scene's origin, so that an
- * outside camera never loses it behind a street front.
+ * Cuts buildings and trees out of the line of sight to a vehicle, so that an outside camera never
+ * loses it behind a street front.
  */
 export function createSightlineClip(): SightlineClip {
   const eye = { value: new THREE.Vector4() }
+  const front = { value: new THREE.Vector3(0, 0, 1.6) }
+  const rear = { value: new THREE.Vector3(0, 0, 1.6) }
+  const spread = { value: 0 }
   return {
     apply(material) {
       const { onBeforeCompile } = material
       material.onBeforeCompile = (shader, renderer) => {
         onBeforeCompile.call(material, shader, renderer)
         shader.uniforms.sightEye = eye
+        shader.uniforms.sightFront = front
+        shader.uniforms.sightRear = rear
+        shader.uniforms.sightSpread = spread
         shader.vertexShader = `varying vec3 vSight;\n${shader.vertexShader.replace(
           '#include <project_vertex>',
           `#include <project_vertex>
@@ -119,24 +133,71 @@ export function createSightlineClip(): SightlineClip {
           #endif
           vSight = (modelMatrix * sightPosition).xyz;`,
         )}`
-        shader.fragmentShader = `varying vec3 vSight; uniform vec4 sightEye;\n${shader.fragmentShader.replace(
-          '#include <clipping_planes_fragment>',
-          `#include <clipping_planes_fragment>
+        shader.fragmentShader = `varying vec3 vSight; uniform vec4 sightEye; uniform vec3 sightFront;
+          uniform vec3 sightRear; uniform float sightSpread;\n${shader.fragmentShader.replace(
+            '#include <clipping_planes_fragment>',
+            `#include <clipping_planes_fragment>
           if (sightEye.w > 0.5) {
-            vec3 target = vec3(0.0, 0.0, 1.6);
+            // The spot on the train that this fragment would hide, seen from the camera
+            vec3 target = sightRear;
             vec3 ray = sightEye.xyz - target;
+            vec3 train = sightFront - sightRear;
+            float square = dot(train, train);
+            if (square > 0.0) {
+              float lean = dot(ray, train);
+              vec2 along = vec2(dot(vSight - target, ray), dot(vSight - target, train));
+              float area = max(dot(ray, ray) * square - lean * lean, 1.0);
+              float depth = (along.x * square - along.y * lean) / area;
+              float spot = (along.y * dot(ray, ray) - along.x * lean) / area;
+              target += train * clamp(spot / max(1.0 - depth, 0.05), 0.0, 1.0);
+              ray = sightEye.xyz - target;
+            }
             float t = clamp(dot(vSight - target, ray) / dot(ray, ray), 0.0, 1.0);
             float gap = distance(vSight, target + ray * t);
             float edge = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-            if (gap < 7.5 + 3.0 * edge) discard;
+            if (gap < 7.5 + sightSpread * t + 3.0 * edge) discard;
           }`,
-        )}`
+          )}`
       }
       const { customProgramCacheKey } = material
       material.customProgramCacheKey = () => `${customProgramCacheKey.call(material)}:sightline`
     },
-    aim(position, enabled) {
+    aim(position, enabled, train) {
       eye.value.set(position.x, position.y, position.z, enabled ? 1 : 0)
+      if (!train) return
+      front.value.copy(train.front)
+      rear.value.copy(train.rear)
+      spread.value = train.spread
     },
   }
+}
+
+const basisRight = new THREE.Vector3()
+const basisUp = new THREE.Vector3()
+const basisBack = new THREE.Vector3()
+const eyePoint = new THREE.Vector4()
+
+/**
+ * Splits MapLibre's combined view-projection matrix into a posed camera. Reflections, fog and
+ * highlights are computed from the eye, so with the pose left inside the projection they are wrong.
+ */
+export function poseCameraFromViewProjection(camera: THREE.Camera, viewProjection: THREE.Matrix4) {
+  const m = viewProjection.elements
+  camera.matrixAutoUpdate = false
+  camera.matrixWorldAutoUpdate = false
+  // The eye is the one point that projects to x = y = w = 0
+  eyePoint
+    .set(0, 0, 1, 0)
+    .applyMatrix4(camera.projectionMatrixInverse.copy(viewProjection).invert())
+  eyePoint.divideScalar(eyePoint.w)
+  basisBack.set(-m[3]!, -m[7]!, -m[11]!).normalize()
+  basisRight.set(m[0]!, m[4]!, m[8]!)
+  basisRight.addScaledVector(basisBack, -basisBack.dot(basisRight)).normalize()
+  basisUp.crossVectors(basisBack, basisRight)
+  camera.matrixWorld
+    .makeBasis(basisRight, basisUp, basisBack)
+    .setPosition(eyePoint.x, eyePoint.y, eyePoint.z)
+  camera.matrixWorldInverse.copy(camera.matrixWorld).invert()
+  camera.projectionMatrix.multiplyMatrices(viewProjection, camera.matrixWorld)
+  camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
 }

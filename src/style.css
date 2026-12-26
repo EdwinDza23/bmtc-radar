@@ -2950,7 +2950,7 @@ a:focus-visible {
 .ride-minimal-dock {
   position: absolute;
   z-index: 8;
-  right: 16px;
+  left: 16px;
   bottom: 16px;
   display: flex;
   align-items: center;
@@ -3067,7 +3067,7 @@ a:focus-visible {
     font-size: 10px;
   }
   .ride-minimal-dock {
-    right: 10px;
+    left: 10px;
     bottom: calc(10px + env(safe-area-inset-bottom));
   }
 }

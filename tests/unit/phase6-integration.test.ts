@@ -166,7 +166,8 @@ describe('Phase 6 Unit Coverage: BMTC 3D, Camera Math & Error Boundaries', () =>
     }
     try {
       layer.onRemove?.(fakeMap, {} as WebGL2RenderingContext)
-      assert.ok(disposedGeos >= 12, `Expected BMTC bus geometries disposed, got ${disposedGeos}`)
+      // The bus is one merged body plus its boards, headlight pool, festive bulbs and snow
+      assert.ok(disposedGeos >= 5, `Expected BMTC bus geometries disposed, got ${disposedGeos}`)
     } finally {
       THREE.BufferGeometry.prototype.dispose = origDispose
     }

@@ -1,12 +1,12 @@
 {
-  "name": "bmtcradar",
+  "name": "namma-radar",
   "version": "0.1.0",
   "private": true,
   "engines": {
     "node": ">=24"
   },
   "type": "module",
-  "description": "Explore BMTC buses and routes across Bengaluru.",
+  "description": "Bengaluru's Connected Mobility Platform. Explore BMTC buses, Namma Metro lines, fares, routes, and stops across Bengaluru.",
   "scripts": {
     "dev": "vite",
     "build": "npm run typecheck && vite build",
