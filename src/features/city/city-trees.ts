@@ -159,7 +159,6 @@ export function createLeafTexture(): THREE.Texture {
   texture.minFilter = THREE.LinearMipmapLinearFilter
   texture.magFilter = THREE.LinearFilter
   texture.generateMipmaps = true
-  texture.anisotropy = 4
   texture.needsUpdate = true
   return texture
 }

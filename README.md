@@ -1,6 +1,8 @@
-# BmtcRadar
+# Namma Radar
 
-An interactive map for finding BMTC bus routes, stops, and currently reported vehicles across Bengaluru. Search by bus number, plan a direct trip between stops, filter buses by service type, and zoom in for route and stop detail. The app does not sell tickets or present schedule predictions as live arrivals.
+> **Your City. Your Movement.** — Bengaluru's Connected Mobility Platform.
+
+An interactive map for exploring BMTC bus routes, Namma Metro lines, fares, stops, and live reported vehicles across Bengaluru. Search by bus number or station, plan a trip, filter buses by service type, and zoom in for route and stop detail. The app does not sell tickets or present schedule predictions as live arrivals.
 
 ## Run locally
 

@@ -137,6 +137,7 @@ import {
 import { ChristmasControls } from './features/christmas/christmas-controls'
 import { useChristmasSound } from './features/christmas/christmas-sound'
 import { decodePolyline } from './core/polyline'
+import type { MapBounds } from './MapCanvas'
 import { Button } from './components/ui/button'
 import {
   Dialog,
@@ -566,6 +567,7 @@ function App() {
   const [playbackRate, setPlaybackRate] = useState(0)
   const [timeDialogOpen, setTimeDialogOpen] = useState(false)
   const [activeServices, setActiveServices] = useState<ServiceType[]>([])
+  const [mapBounds, setMapBounds] = useState<MapBounds | undefined>(undefined)
   const [showResults, setShowResults] = useState(false)
   const bmtcSearchWrapRef = useRef<HTMLDivElement>(null)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
@@ -1085,8 +1087,8 @@ function App() {
   useEffect(() => {
     document.title =
       transportMode === 'metro'
-        ? 'BmtcRadar — Namma Metro · Bengaluru'
-        : 'BmtcRadar — Bengaluru bus & Metro map'
+        ? 'Namma Radar — Namma Metro · Bengaluru'
+        : 'Namma Radar — Your City. Your Movement.'
   }, [transportMode])
 
   useEffect(() => {
@@ -1156,6 +1158,25 @@ function App() {
             activeServices.includes(serviceTypeFor(vehicle, routeMap.get(vehicle.routeId))),
           ),
     [activeServices, mapVehicles, routeMap],
+  )
+  const visibleMapVehicles = useMemo(() => {
+    if (!mapBounds) return mapVehicles
+    return mapVehicles.filter(
+      (vehicle) =>
+        vehicle.lat >= mapBounds.south &&
+        vehicle.lat <= mapBounds.north &&
+        vehicle.lon >= mapBounds.west &&
+        vehicle.lon <= mapBounds.east,
+    )
+  }, [mapBounds, mapVehicles])
+  const visibleFilteredMapVehicles = useMemo(
+    () =>
+      activeServices.length === 0
+        ? visibleMapVehicles
+        : visibleMapVehicles.filter((vehicle) =>
+            activeServices.includes(serviceTypeFor(vehicle, routeMap.get(vehicle.routeId))),
+          ),
+    [activeServices, routeMap, visibleMapVehicles],
   )
   const trackedMapVehicleId = rideVehicleId || followVehicleId || selectedVehicleId
   const vehiclesForMap = useMemo(() => {
@@ -1860,6 +1881,18 @@ function App() {
     [],
   )
 
+  const handleMapBoundsChange = useCallback((bounds: MapBounds) => {
+    setMapBounds((previous) =>
+      previous &&
+      previous.south === bounds.south &&
+      previous.north === bounds.north &&
+      previous.west === bounds.west &&
+      previous.east === bounds.east
+        ? previous
+        : bounds,
+    )
+  }, [])
+
   const locate = () => {
     setLocationError('')
     setLocating(true)
@@ -2022,6 +2055,7 @@ function App() {
           focusedStop={selectedStop}
           onStop={handleStopId}
           onVehicle={handleVehicleId}
+          onBoundsChange={handleMapBoundsChange}
           metro={
             transportMode === 'metro' && metroNetwork
               ? {
@@ -2095,13 +2129,13 @@ function App() {
           <button
             className="brand"
             onClick={transportMode === 'metro' ? clearMetroSelection : clearSelection}
-            aria-label="BmtcRadar home"
+            aria-label="Namma Radar home"
           >
             <span className="brand-mark">
               <Radio size={20} strokeWidth={2.25} />
             </span>
             <span className="brand-name">
-              bmtc<span>radar</span>
+              Namma<span>Radar</span>
             </span>
           </button>
           <span className="city-tag">BENGALURU</span>
@@ -3216,12 +3250,12 @@ function App() {
             <span>
               {mapTime !== null
                 ? mapVehicles.length
-                  ? `${filteredMapVehicles.length.toLocaleString()} buses at ${formatIstTime(mapTime)} IST`
+                  ? `${visibleFilteredMapVehicles.length.toLocaleString()} buses at ${formatIstTime(mapTime)} IST`
                   : 'No captured positions at this time'
                 : feedError
                   ? 'Realtime feed is unavailable'
                   : feedTimestamp
-                    ? `${filteredMapVehicles.length.toLocaleString()} buses shown`
+                    ? `${visibleFilteredMapVehicles.length.toLocaleString()} buses shown`
                     : 'Map data loaded'}
             </span>
             {refreshing && <RefreshCw className="status-spin" size={12} />}
@@ -3238,7 +3272,7 @@ function App() {
               aria-label="Bus service types"
             >
               {serviceTypes.map(({ id, label }) => {
-                const count = mapVehicles.filter(
+                const count = visibleMapVehicles.filter(
                   (vehicle) => serviceTypeFor(vehicle, routeMap.get(vehicle.routeId)) === id,
                 ).length
                 return (

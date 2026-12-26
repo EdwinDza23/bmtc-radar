@@ -456,13 +456,15 @@ function createTreeMaterial(leaves: THREE.Texture, photo: BlockPhoto, blockMeter
           `#include <begin_vertex>
           vPart = part;
           vRise = position.z / ${TREE_MODEL_HEIGHT.toFixed(1)};
-          vLeafAt = position.xy * 0.21 + position.z * 0.13;`,
+          // Trunk, core and leaves share no triangles, so each can read its own spot of the texture
+          vec2 around = position.xy * 0.21 + position.z * 0.13;
+          vLeafAt = part > 1.5 ? uv : part > 0.5 ? around : vec2(around.x * 3.1, vRise * 0.9);`,
         )}`
     shader.fragmentShader = `varying float vPart; varying float vRise; varying vec2 vLeafAt;
       ${shader.fragmentShader
         .replace(
           '#include <map_fragment>',
-          `vec4 leaf = texture2D(map, vPart > 1.5 ? vMapUv : vLeafAt);
+          `vec4 leaf = texture2D(map, vLeafAt);
           diffuseColor.a = vPart > 1.5 ? leaf.a : 1.0;`,
         )
         .replace(
@@ -471,10 +473,7 @@ function createTreeMaterial(leaves: THREE.Texture, photo: BlockPhoto, blockMeter
           // Leaves let light through at the top; the inside of the crown stays dark
           float open = smoothstep(0.3, 0.98, vRise);
           diffuseColor.rgb *= (0.3 + 1.7 * leaf.r) * mix(0.42, 1.12, open) * (vPart > 1.5 ? 1.0 : 0.6);
-          if (vPart < 0.5) {
-            float bark = texture2D(map, vec2(vLeafAt.x * 3.1, vRise * 0.9)).r;
-            diffuseColor.rgb = vec3(0.17, 0.14, 0.11) * (0.45 + 1.1 * bark);
-          }`,
+          if (vPart < 0.5) diffuseColor.rgb = vec3(0.17, 0.14, 0.11) * (0.45 + 1.1 * leaf.r);`,
         )
         .replace(
           '#include <normal_fragment_begin>',

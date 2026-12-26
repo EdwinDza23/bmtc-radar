@@ -13,7 +13,7 @@ import type {
 import type { MetroNetworkSnapshot } from './metro.types.ts'
 
 export const METRO_FARE_DISCLAIMER =
-  'Fare shown is an estimate based on the latest verified fare information. Final fare is subject to BMRCL ticketing rules. TrainRadar does not sell or issue Metro tickets.'
+  'Fare shown is an estimate based on the latest verified fare information. Final fare is subject to BMRCL ticketing rules. Namma Radar does not sell or issue Metro tickets.'
 
 let cachedCatalog: MetroFareCatalog | undefined
 let pendingCatalog: Promise<MetroFareCatalog> | undefined

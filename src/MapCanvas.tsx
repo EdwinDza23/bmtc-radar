@@ -89,6 +89,8 @@ const ChristmasSnowOverlay = lazy(() => import('./features/christmas/christmas-s
 
 export { decodePolyline }
 
+export type MapBounds = { south: number; north: number; west: number; east: number }
+
 type MetroMapProps = {
   lines: MetroLine[]
   stations: MetroStation[]
@@ -148,6 +150,7 @@ type Props = {
   focusedStop?: Stop
   onStop: (stopId: string) => void
   onVehicle: (vehicleId: string) => void
+  onBoundsChange?: (bounds: MapBounds) => void
   metro?: MetroMapProps
   locateRequest: number
   location?: { lat: number; lon: number }
@@ -555,6 +558,7 @@ export function MapCanvas({
   focusedStop,
   onStop,
   onVehicle,
+  onBoundsChange,
   metro,
   locateRequest,
   location,
@@ -574,7 +578,7 @@ export function MapCanvas({
   const viewRef = useRef<
     { center: [number, number]; zoom: number; bearing: number; pitch: number } | undefined
   >(undefined)
-  const callbacks = useRef({ onStop, onVehicle, onBusTelemetry })
+  const callbacks = useRef({ onStop, onVehicle, onBusTelemetry, onBoundsChange })
   const modeRef = useRef<TransportMode>(mode)
   const metroCallbacksRef = useRef({
     onSelectLine: metro?.onSelectLine,
@@ -718,7 +722,7 @@ export function MapCanvas({
   }
   // A ride started from a shared link can begin before the bus routes are loaded
   describeBusRef.current = describeBus
-  callbacks.current = { onStop, onVehicle, onBusTelemetry }
+  callbacks.current = { onStop, onVehicle, onBusTelemetry, onBoundsChange }
   modeRef.current = mode
   metroCallbacksRef.current = {
     onSelectLine: metro?.onSelectLine,
@@ -2790,6 +2794,35 @@ export function MapCanvas({
     if (!ready) return
     syncVehiclesRef.current?.()
   }, [highlightRouteId, ready, vehicles])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!ready || !map) return
+    let frame = 0
+    const emitBounds = () => {
+      frame = 0
+      const bounds = map.getBounds()
+      callbacks.current.onBoundsChange?.({
+        south: bounds.getSouth(),
+        north: bounds.getNorth(),
+        west: bounds.getWest(),
+        east: bounds.getEast(),
+      })
+    }
+    const scheduleEmit = () => {
+      if (!frame) frame = requestAnimationFrame(emitBounds)
+    }
+    emitBounds()
+    map.on('move', scheduleEmit)
+    map.on('moveend', emitBounds)
+    map.on('resize', scheduleEmit)
+    return () => {
+      if (frame) cancelAnimationFrame(frame)
+      map.off('move', scheduleEmit)
+      map.off('moveend', emitBounds)
+      map.off('resize', scheduleEmit)
+    }
+  }, [ready])
 
   useEffect(() => {
     if (!ready || !mapRef.current) return

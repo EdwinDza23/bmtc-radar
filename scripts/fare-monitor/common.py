@@ -32,7 +32,7 @@ APPROVED_GTFS_HOSTS = frozenset(
 )
 APPROVED_ALL_HOSTS = APPROVED_BMRCL_HOSTS | APPROVED_GTFS_HOSTS
 
-USER_AGENT = "TrainRadar-FareMonitor/1.0 (+https://github.com/reclaimchennai/India_GTFS)"
+USER_AGENT = "NammaRadar-FareMonitor/1.0 (+https://github.com/reclaimchennai/India_GTFS)"
 
 
 def utc_now_iso() -> str:

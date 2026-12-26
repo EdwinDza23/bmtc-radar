@@ -1,5 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
-  <rect width="48" height="48" rx="14" fill="#087d6a" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="Namma Radar">
+  <title>Namma Radar</title>
+  <rect width="48" height="48" rx="14" fill="#168567" />
   <circle cx="24" cy="24" r="13" fill="none" stroke="#f5f8f4" stroke-width="3" />
   <circle cx="24" cy="24" r="4" fill="#f5f8f4" />
   <path d="M24 5v7M24 36v7M5 24h7M36 24h7" stroke="#f5f8f4" stroke-width="3" stroke-linecap="round" />
